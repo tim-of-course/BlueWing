@@ -39,7 +39,7 @@ For longer requests, use `bluewing <command> --stdin` and send the same JSON thr
 
 `batch` takes `payload.commands`, an array of `{name,payload}` commands, and saves them as one revision and one undo step. `preview` evaluates the same array without saving. Its response data contains the ordered operation results in `data`, material deltas in `quantityChanges`, and the resulting `calculationComplete`, `constructionComplete`, and `diagnostics`. Set `payload.includeProject` to `true` for the temporary project. Neither command accepts nested batches or history operations. `history.undo` and `history.redo` use the shared UI history and advance the revision.
 
-A failed child is identified by its zero-based `commands` index and command name. Run application commands such as `assembly.import` on their own before a batch that uses their results. Final validation checks the combined draft before saving.
+A failed child is identified by its zero-based `commands` index and command name. `assembly.import` can run inside a batch or preview; Bluewing copies the library definition before the batch starts, so later children can assign it. Run other application commands, such as library edits, renders and exports, on their own. Final validation checks the combined draft before saving.
 
 Geometry points use unzoomed, rotated PDF viewport coordinates: origin at the top left, positive x rightward, positive y downward. Import stores the original PDF-to-page transform. Calibration changes physical measurements, never the authored points. `sheet.calibrate` accepts two page points and a known distance in `ft` or `in`.
 

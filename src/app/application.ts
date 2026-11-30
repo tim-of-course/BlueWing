@@ -451,7 +451,7 @@ export class Application {
         const result = await this.session
           .dispatch({
             ...this.observe(),
-            ...request,
+            ...(await this.resolveLibraryImports(request)),
           })
           .catch((error: unknown) => {
             if (
@@ -903,13 +903,13 @@ export class Application {
             break;
           case 'assembly.import': {
             if (!this.session) throw new Error('Open a project first');
-            const library = await this.libraryStore.read();
-            const original = library.assemblies[payload.libraryId as string];
-            if (!original) throw new Error('Library assembly not found');
-            const id = payload.id as string;
-            if (this.projectFor(request.takeoffId)?.recipes[id])
-              throw new Error('Project assembly id already exists');
-            const assembly = copyAssembly(original, id);
+            const assembly = this.importedAssembly(
+              await this.libraryStore.read(),
+              payload,
+              new Set(
+                Object.keys(this.projectFor(request.takeoffId)?.recipes ?? {}),
+              ),
+            );
             await this.session.dispatch({
               ...request,
               name: 'assembly.put',
@@ -1087,6 +1087,60 @@ export class Application {
         revision: observation?.expectedRevision ?? null,
       };
     });
+  }
+
+  private importedAssembly(
+    library: AssemblyLibrary,
+    payload: Record<string, unknown>,
+    projectIds: Set<string>,
+  ): Assembly {
+    const original = library.assemblies[payload.libraryId as string];
+    if (!original) throw new Error('Library assembly not found');
+    const id = payload.id as string;
+    if (projectIds.has(id))
+      throw new Error('Project assembly id already exists');
+    projectIds.add(id);
+    return copyAssembly(original, id);
+  }
+
+  /** The project session cannot read the device library, so batches receive the copies. */
+  private async resolveLibraryImports(
+    request: ApplicationRequest,
+  ): Promise<ApplicationRequest> {
+    if (request.name !== 'batch' && request.name !== 'preview') return request;
+    const payload = request.payload as { commands: CommandCall[] };
+    if (!payload.commands.some((call) => call.name === 'assembly.import'))
+      return request;
+    const library = await this.libraryStore.read();
+    const definition = applicationCommands.find(
+      (entry) => entry.name === 'assembly.import',
+    );
+    if (!definition) throw new Error('Unknown command assembly.import');
+    const ids = new Set(
+      Object.keys(this.projectFor(request.takeoffId)?.recipes ?? {}),
+    );
+    const commands = payload.commands.map((call, index) => {
+      if (call.name !== 'assembly.import') return call;
+      try {
+        validatePayload(definition.schema, call.payload ?? {});
+        return {
+          ...call,
+          name: 'assembly.put',
+          payload: this.importedAssembly(
+            library,
+            (call.payload ?? {}) as Record<string, unknown>,
+            ids,
+          ),
+        };
+      } catch (error) {
+        throw new BatchChildError(
+          index,
+          call.name,
+          error instanceof Error ? error.message : String(error),
+        );
+      }
+    });
+    return { ...request, payload: { ...payload, commands } };
   }
 
   private async dispatchPerformance(
