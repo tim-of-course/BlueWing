@@ -28,7 +28,15 @@ export function parseCli(args: string[], input?: string): ApplicationRequest {
     name === 'help' && input === undefined && args[1] && !json.startsWith('{')
       ? JSON.stringify({ payload: { command: args[1] } })
       : json;
-  const body: unknown = JSON.parse(source);
+  let body: unknown;
+  try {
+    body = JSON.parse(source);
+  } catch (error) {
+    if (input !== undefined) throw error;
+    throw new Error(
+      `Request argument is not JSON (${error instanceof Error ? error.message : String(error)}). Windows PowerShell 5.1 removes double quotes from native command arguments; pipe the request to bluewing ${name} --stdin.`,
+    );
+  }
   if (!body || typeof body !== 'object' || Array.isArray(body))
     throw new Error('Request must be a JSON object');
   const fields = body as Record<string, unknown>;

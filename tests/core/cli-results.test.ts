@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { Application } from '../../src/app/application';
 import { dispatchCli } from '../../src/app/cli';
+import { createLibrary } from '../../src/core/assemblies';
 import { ProjectSession } from '../../src/core/session';
 import { importFixture } from '../fixtures/quantity-project';
 
@@ -121,6 +122,7 @@ void test('project reads and file commands honor each optional observation guard
 
 void test('batch identifies an invalid, unknown or standalone child and rolls back', async () => {
   const { app, cli } = fixture();
+  app.libraryStore.read = () => Promise.resolve(createLibrary());
   const first = { name: 'project.rename', payload: { name: 'Unsaved' } };
   const cases: [object, RegExp][] = [
     [
@@ -137,8 +139,12 @@ void test('batch identifies an invalid, unknown or standalone child and rolls ba
     ],
     [{ name: 'invented' }, /commands\[1\] \(invented\).*Unknown command/],
     [
-      { name: 'assembly.import' },
-      /commands\[1\] \(assembly.import\).*on its own before the batch/,
+      { name: 'assembly.import', payload: { libraryId: 'absent', id: 'x' } },
+      /commands\[1\] \(assembly.import\).*Library assembly not found/,
+    ],
+    [
+      { name: 'project.backup', payload: { path: 'copy.bluewing' } },
+      /commands\[1\] \(project.backup\).*on its own before the batch/,
     ],
   ];
   for (const [child, message] of cases) {
@@ -153,6 +159,55 @@ void test('batch identifies an invalid, unknown or standalone child and rolls ba
     assert.equal(app.project?.name, 'Quantity contract');
     assert.equal(app.session?.canUndo, false);
   }
+});
+
+void test('batch imports a library assembly for later children in one undo step', async () => {
+  const { app, cli } = fixture();
+  app.libraryStore.read = () => Promise.resolve(createLibrary());
+  const imported = {
+    name: 'assembly.import',
+    payload: { libraryId: 'drywall-face', id: 'imported' },
+  };
+  const assign = {
+    name: 'assignment.put',
+    payload: {
+      id: 'imported-finish',
+      groupId: 'group',
+      recipeId: 'imported',
+      inputs: {},
+      allowances: {},
+    },
+  };
+  const duplicate = await cli(
+    'batch',
+    { commands: [imported, imported] },
+    app.observe(),
+  );
+  assert.ok('error' in duplicate.response);
+  assert.match(
+    duplicate.response.error.message,
+    /commands\[1\] \(assembly.import\).*already exists/,
+  );
+  const preview = await cli('preview', { commands: [imported, assign] });
+  assert.equal(preview.exitCode, 0);
+  assert.equal('imported' in (app.project?.recipes ?? {}), false);
+  const { exitCode } = await cli(
+    'batch',
+    { commands: [imported, assign] },
+    app.observe(),
+  );
+  assert.equal(exitCode, 0);
+  assert.equal(
+    app.project?.recipes.imported?.name,
+    createLibrary().assemblies['drywall-face']?.name,
+  );
+  assert.equal(
+    app.project?.assignments['imported-finish']?.recipeId,
+    'imported',
+  );
+  await cli('history.undo', {}, app.observe());
+  assert.equal('imported' in app.project.recipes, false);
+  assert.equal('imported-finish' in app.project.assignments, false);
 });
 
 void test('opening a project is not blocked by a guard from the previous project', async () => {

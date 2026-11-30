@@ -219,6 +219,33 @@ void test('count-only materials export ordinary descriptions and purchased numbe
   assert.equal(row.provenance.originalAmount, 75);
 });
 
+void test('inferred counts round up per group without a rounding child', () => {
+  const project = fixture();
+  delete definition(project).piece;
+  definition(project).allowance = { wastePercent: 10 };
+  const rows = () =>
+    takeoff(project).rows.map((r) => [
+      r.subItem.kind,
+      r.subItem.label,
+      r.quantity,
+      r.orderQuantity,
+    ]);
+  assert.deepEqual(rows(), [['group', 'Ceiling', 83, 83]]);
+  project.groups.other = { id: 'other', name: 'Corridor', geometryIds: ['g'] };
+  project.assignments.b = {
+    ...present(project.assignments.a),
+    id: 'b',
+    groupId: 'other',
+  };
+  const order = present(calculateProject(project).outputs[0]);
+  near(order.adjustedAmount, 165);
+  assert.equal(order.purchasedAmount, 166);
+  assert.deepEqual(rows(), [
+    ['group', 'Ceiling', 83, 166],
+    ['group', 'Corridor', 83, 166],
+  ]);
+});
+
 void test('producer prepares count and named zero area rows without a skipped import workflow', () => {
   const result = takeoff(importFixture());
   assert.deepEqual(result, countsContract);

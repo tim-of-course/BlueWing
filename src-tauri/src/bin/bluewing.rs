@@ -1,4 +1,21 @@
+use std::fmt::Write;
 use std::io::Read;
+
+/// Escapes non-ASCII text so shells decoding with any code page read the same JSON.
+fn ascii_json(value: &serde_json::Value) -> String {
+    let mut out = String::new();
+    for c in value.to_string().chars() {
+        if c.is_ascii() {
+            out.push(c);
+        } else {
+            for unit in c.encode_utf16(&mut [0; 2]) {
+                let _ = write!(out, "\\u{unit:04x}");
+            }
+        }
+    }
+    out
+}
+
 fn main() {
     let mut args: Vec<String> = std::env::args().skip(1).collect();
     let result = (|| {
@@ -16,12 +33,30 @@ fn main() {
     })();
     match result {
         Ok(reply) => {
-            println!("{}", reply.response);
+            println!("{}", ascii_json(&reply.response));
             std::process::exit(reply.exit_code.clamp(0, 255));
         }
         Err(e) => {
-            println!("{}", serde_json::json!({"error":e}));
+            println!("{}", ascii_json(&serde_json::json!({"error":e})));
             std::process::exit(1);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ascii_json;
+
+    #[test]
+    fn non_ascii_text_round_trips_as_ascii() {
+        let value = serde_json::json!({"name":"A101 · FLOOR","angle":"-π/2","icon":"📐"});
+        let text = ascii_json(&value);
+        assert!(text.is_ascii());
+        assert!(text.contains(r"A101 \u00b7 FLOOR"));
+        assert!(text.contains(r"\ud83d\udcd0"));
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&text).unwrap(),
+            value
+        );
     }
 }

@@ -2,6 +2,11 @@ import type { CalculationSnapshot } from './calculation-state';
 import type { CalculationOutput } from './types';
 import { aggregationOverflowDiagnostic, wholeQuantity } from './purchasing';
 
+/** Each group's inferred count rounds up, so their whole counts add to the order. */
+const wholeCount = (
+  output: Pick<CalculationOutput, 'unit' | 'role' | 'packageSize'>,
+) => output.unit === 'ea' && !output.role && output.packageSize === undefined;
+
 /** Requirements use the output unit. A stock cut contributes its fraction of a stick. */
 export function orderGroups(output: CalculationSnapshot['outputs'][number]) {
   if (output.groupRequirements) return output.groupRequirements;
@@ -16,7 +21,11 @@ export function orderGroups(output: CalculationSnapshot['outputs'][number]) {
         : count * (1 + output.wastePercent / 100);
       groups.set(id, (groups.get(id) ?? 0) + amount);
     }
-  } else groups.set(output.groupId, output.adjustedAmount);
+  } else
+    groups.set(
+      output.groupId,
+      wholeCount(output) ? output.purchasedAmount : output.adjustedAmount,
+    );
   return [...groups].map(([groupId, amount]) => ({ groupId, amount }));
 }
 
@@ -142,7 +151,9 @@ export function poolOrders(
         ? size * (order.packageCount ?? 0)
         : order.role
           ? wholeQuantity(order.adjustedAmount)
-          : order.adjustedAmount;
+          : wholeCount(order)
+            ? items.reduce((n, i) => n + i.purchasedAmount, 0)
+            : order.adjustedAmount;
     const length = order.stockLength ?? order.cutLength;
     if (length)
       order.purchasedLength = {
