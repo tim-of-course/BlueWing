@@ -406,6 +406,15 @@ void test('CLI parsing owns origin and validates the envelope cursor', () => {
     () => parseCli(['project.inspect', '{"messagesAfter":-1}']),
     /nonnegative integer/,
   );
+  // Windows PowerShell 5.1 passes '{"payload":{}}' as {payload:{}}.
+  assert.throws(
+    () => parseCli(['project.inspect', '{payload:{}}']),
+    /PowerShell 5\.1.*bluewing project\.inspect --stdin/,
+  );
+  assert.throws(
+    () => parseCli(['project.inspect'], '{payload:{}}'),
+    SyntaxError,
+  );
 });
 void test('CLI parses one leading UTF-8 BOM from stdin or argument JSON', () => {
   const source = '\uFEFF{"payload":{"text":"I’m measuring 8′"}}';
