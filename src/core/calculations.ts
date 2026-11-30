@@ -405,7 +405,11 @@ export function calculateProject(project: Project): CalculationResult {
           (sum, entry) => sum + (entry.value ?? 0),
           0,
         );
-        const amounts = purchaseAmount(baseAmount, allowance, !!output.piece);
+        const amounts = purchaseAmount(
+          baseAmount,
+          allowance,
+          output.unit === 'ea',
+        );
         diagnostics.push(...amounts.diagnostics);
         const commonCutLength = sources.every(
           (source) =>
