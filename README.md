@@ -75,6 +75,8 @@ src-tauri/target/release/bundle/macos/Bluewing.app/Contents/MacOS/bluewing comma
 
 Wingman’s right sidebar shows the project conversation and CLI activity. Click a live plan or 3D thumbnail to open its saved position. **Return to your view** restores your original workspace. Each AI reply folds the preceding work into an expandable elapsed-time summary. Choose **Copy AI prompt** in the empty chat or the **Wingman options** menu, then **Wingman + chat** or **Chat only**, and paste it into your AI's chat to get started. In Wingman chat, Enter sends and Shift+Enter adds a new line. **Pause CLI** stops new and queued CLI actions; **End conversation** ends an active message wait. Use **Attach screenshot** or Cmd/Ctrl+Shift+X to capture any rectangle inside the app for the next message. See [Wingman behavior and verification](docs/wingman.md).
 
+Agents working in parallel can each edit a private branch and merge it into the project when done; Wingman shows each merge as one change. A stale edit merges with later edits unless they changed the same fields. See [branches for parallel agents](docs/cli.md#branches-for-parallel-agents).
+
 See [CLI requests and coordinates](docs/cli.md) and [building web releases](docs/web-releases.md). A public web-release host is not configured in this repository.
 
 **Open handoff document** displays a standalone HTML file without importing it

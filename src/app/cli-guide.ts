@@ -66,6 +66,8 @@ export function cliIntroduction(
       : 'Open or create a project in Bluewing to begin.',
     skill:
       'Before any takeoff or estimating work, run estimating.skill and follow it. It holds our scopes, takeoff standards, and handoff document.',
+    parallelAgents:
+      'For parallel or sub-agent work, each agent runs branch.start {name} and adds "branch":"<name>" to every later request. Branch edits stay private until branch.merge.',
     workflows: {
       estimating: { title: 'Estimating skill', start: 'estimating.skill' },
       pageNaming: { title: 'AI Page Naming', start: 'sheet.naming.start' },
@@ -81,6 +83,7 @@ export function cliIntroduction(
       construction:
         'wall.put, wall.fromAssembly, opening.put, ceiling.fromAssembly, construction.inspect, construction.render',
       changes: 'preview, batch, history.undo',
+      branches: 'branch.start, branch.diff, branch.merge, branch.rebase',
       review: 'snippet.render, review.inspect, wingman.flash',
       notes: 'notes.read, notes.search, notes.write',
       conversation: 'messages.send, messages.read, messages.wait',

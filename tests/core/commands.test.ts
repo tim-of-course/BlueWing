@@ -147,6 +147,28 @@ void test('registry examples validate and mutating examples execute in an open p
     'history.undo',
     'history.redo',
   );
+  // Branch examples run on a branch started for each one.
+  for (const name of ['branch.rebase', 'branch.merge', 'branch.discard']) {
+    const definition = commandRegistry.find((entry) => entry.name === name);
+    assert.ok(definition, name);
+    const branch = name.replace('.', '-');
+    await session.dispatch({
+      ...session.observation,
+      name: 'branch.start',
+      payload: { name: branch },
+    });
+    for (const example of definition.examples)
+      await assert.doesNotReject(
+        session.dispatch({
+          projectId: session.observation.projectId,
+          expectedRevision: 0,
+          ...example,
+          branch,
+        }),
+        name,
+      );
+    pending.delete(name);
+  }
   assert.deepEqual(
     [...pending],
     [],

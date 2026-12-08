@@ -207,7 +207,12 @@ void test('alignment commands preserve cached quantities and review across previ
     fingerprint,
   );
   await assert.rejects(
-    session.dispatch({ projectId: 'p', expectedRevision: 0, ...put }),
+    session.dispatch({
+      projectId: 'p',
+      expectedRevision: 0,
+      ...put,
+      payload: { ...put.payload, rotation: 2 },
+    }),
     /conflict/i,
   );
   for (const name of ['history.undo', 'history.redo']) {

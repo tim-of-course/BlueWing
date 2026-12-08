@@ -1,7 +1,8 @@
 import { validateProject } from '../core/commands';
-import type { Project } from '../core/types';
+import type { BranchWrite, Project } from '../core/types';
 import {
   StagedStorage,
+  branchCollection,
   checkSave,
   collections,
   metadata,
@@ -128,9 +129,48 @@ export class BrowserStorage extends StagedStorage implements ProjectStorage {
     validateProject(project);
     return project;
   }
+  async loadBranches(): Promise<unknown[]> {
+    const transaction = this.transaction('readonly', ['records']);
+    const done = completion(transaction);
+    const rows = (await request(
+      transaction
+        .objectStore('records')
+        .getAll(
+          IDBKeyRange.bound(
+            [this.path, branchCollection, ''],
+            [this.path, branchCollection, []],
+          ),
+        ),
+    )) as unknown[];
+    await done;
+    return rows;
+  }
+  private writeBranches(records: IDBObjectStore, writes: BranchWrite[]) {
+    return writes.map(({ name, checkpoint }) => {
+      const key = [this.path, branchCollection, name];
+      return checkpoint === null
+        ? request(records.delete(key))
+        : request(records.put(checkpoint, key));
+    });
+  }
+  async saveBranches(writes: BranchWrite[]): Promise<void> {
+    if (!writes.length) return;
+    const transaction = this.transaction('readwrite', ['records']);
+    const done = completion(transaction);
+    try {
+      await Promise.all(
+        this.writeBranches(transaction.objectStore('records'), writes),
+      );
+      await done;
+    } catch (error) {
+      await abort(transaction, done);
+      throw error;
+    }
+  }
   private async persist(
     previous: Project | undefined,
     next: Project,
+    branches: BranchWrite[] = [],
   ): Promise<void> {
     const transaction = this.transaction(
       'readwrite',
@@ -163,6 +203,7 @@ export class BrowserStorage extends StagedStorage implements ProjectStorage {
             : request(records.put(change.value, key)),
         );
       }
+      pending.push(...this.writeBranches(records, branches));
       for (const asset of this.staged.values())
         pending.push(
           request(
@@ -181,9 +222,13 @@ export class BrowserStorage extends StagedStorage implements ProjectStorage {
     validateProject(project);
     return this.persist(undefined, project);
   }
-  save(previous: Project, next: Project): Promise<void> {
+  save(
+    previous: Project,
+    next: Project,
+    branches?: BranchWrite[],
+  ): Promise<void> {
     checkSave(previous, next);
-    return this.persist(previous, next);
+    return this.persist(previous, next, branches);
   }
   async readAsset(id: string): Promise<Uint8Array> {
     const transaction = this.transaction('readonly', ['assets']);

@@ -222,6 +222,7 @@ void test('opening a project is not blocked by a guard from the previous project
     Object.assign(app.storage, {
       open: () => Promise.resolve(),
       load: () => Promise.resolve(project),
+      loadBranches: () => Promise.resolve([]),
     });
     const opened = await dispatchCli(
       app,

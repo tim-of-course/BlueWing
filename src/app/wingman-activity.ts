@@ -96,7 +96,34 @@ export function changedTargets(
         label: 'name' in item && item.name ? item.name : id,
       });
   }
-  if (call.name === 'project.import' && Array.isArray(data)) {
+  if (call.name === 'branch.merge' && Array.isArray(result.changes)) {
+    const kinds: Record<string, ActivityTarget['kind']> = {
+      sheets: 'sheet',
+      geometries: 'geometry',
+      groups: 'group',
+      takeoffs: 'takeoff',
+      recipes: 'assembly',
+    };
+    for (const change of result.changes as {
+      path: string[];
+      change: string;
+    }[]) {
+      const [collection = '', id, nested] = change.path;
+      const kind = Object.hasOwn(kinds, collection) ? kinds[collection] : null;
+      // Most edits rewrite takeoff ownership lists; only new takeoffs matter.
+      if (kind && (kind !== 'takeoff' || change.change === 'added'))
+        add(kind, id);
+      else if (collection === 'review' && id === 'snippets')
+        add('snippet', nested);
+      else if (collection === 'construction') {
+        const kind = Object.entries(constructionTargets).find(
+          ([, plural]) => plural === id,
+        )?.[0];
+        if (kind) add(kind as keyof typeof constructionTargets, nested);
+      }
+      if (targets.length >= 50) break;
+    }
+  } else if (call.name === 'project.import' && Array.isArray(data)) {
     for (const sheet of data) add('sheet', record(sheet).id);
   } else if (
     kind === 'geometry' ||

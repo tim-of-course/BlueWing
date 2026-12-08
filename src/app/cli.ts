@@ -4,7 +4,7 @@ import type { Application, ApplicationRequest } from './application';
 import { wireMessage, type Message, type MessageWait } from './messaging';
 import { messageGuidance, type CliConnection } from './cli-guide';
 import { registry } from './registry';
-import { ProjectConflictError } from '../core/session';
+import { MergeConflictError, ProjectConflictError } from '../core/session';
 import type { FinishPerformanceSpan } from '../performance/recorder';
 
 interface CliRequest {
@@ -48,6 +48,7 @@ export function parseCli(args: string[], input?: string): ApplicationRequest {
         'takeoffId',
         'expectedRevision',
         'messagesAfter',
+        'branch',
       ].includes(key)
     )
       throw new Error(
@@ -57,6 +58,11 @@ export function parseCli(args: string[], input?: string): ApplicationRequest {
     throw new Error('takeoffId must be a string');
   if (fields.projectId !== undefined && typeof fields.projectId !== 'string')
     throw new Error('projectId must be a string');
+  if (
+    fields.branch !== undefined &&
+    (typeof fields.branch !== 'string' || !fields.branch)
+  )
+    throw new Error('branch must be a branch name from branch.start');
   if (
     fields.messagesAfter !== undefined &&
     (typeof fields.messagesAfter !== 'number' ||
@@ -83,6 +89,7 @@ export function parseCli(args: string[], input?: string): ApplicationRequest {
     ...(typeof fields.projectId === 'string'
       ? { projectId: fields.projectId }
       : {}),
+    ...(typeof fields.branch === 'string' ? { branch: fields.branch } : {}),
     ...(typeof fields.expectedRevision === 'number'
       ? { expectedRevision: fields.expectedRevision }
       : {}),
@@ -137,7 +144,9 @@ export async function connectCli(
 
 export async function dispatchCli(
   application: Pick<Application, 'dispatch' | 'messaging' | 'project'> &
-    Partial<Pick<Application, 'performance' | 'recordCliContact'>>,
+    Partial<
+      Pick<Application, 'performance' | 'recordCliContact' | 'branchInfo'>
+    >,
   args: string[],
   input?: string,
 ) {
@@ -238,11 +247,25 @@ export async function dispatchCli(
       error instanceof Error && 'code' in error
         ? String(error.code)
         : 'COMMAND_FAILED';
+    const conflicts =
+      error instanceof Error &&
+      'conflicts' in error &&
+      Array.isArray(error.conflicts)
+        ? (error.conflicts as unknown[])
+        : undefined;
+    // A failed merge reports the branch it compared, not a later state.
+    const branch =
+      error instanceof MergeConflictError
+        ? error.branch
+        : request?.branch === undefined
+          ? undefined
+          : application.branchInfo?.(request.branch);
     return {
-      exitCode: code === 'PROJECT_CONFLICT' ? 3 : 1,
+      exitCode:
+        code === 'PROJECT_CONFLICT' || code === 'MERGE_CONFLICT' ? 3 : 1,
       response: {
         ok: false,
-        error: { code, message },
+        error: { code, message, ...(conflicts ? { conflicts } : {}) },
         projectId:
           error instanceof ProjectConflictError
             ? error.projectId
@@ -250,7 +273,8 @@ export async function dispatchCli(
         revision:
           error instanceof ProjectConflictError
             ? error.revision
-            : (application.project?.revision ?? null),
+            : (branch?.revision ?? application.project?.revision ?? null),
+        ...(branch ? { branch } : {}),
         ...(request ? delivery() : {}),
       },
     };

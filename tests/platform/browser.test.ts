@@ -217,12 +217,21 @@ for (const browserType of [chromium, firefox, webkit]) {
           categoryColors: { Special: '#8236DC' },
         };
         await storage.save(initial, next);
+        await storage.saveBranches([
+          { name: 'framing', checkpoint: { name: 'framing' } },
+          { name: 'other', checkpoint: { name: 'other' } },
+        ]);
         let conflict = false;
         try {
-          await storage.save(initial, { ...next, name: 'Stale' });
+          // A failed save keeps the branch checkpoint it would delete.
+          await storage.save(initial, { ...next, name: 'Stale' }, [
+            { name: 'framing', checkpoint: null },
+          ]);
         } catch {
           conflict = true;
         }
+        await storage.saveBranches([{ name: 'other', checkpoint: null }]);
+        const branches = await storage.loadBranches();
         storage.stageAsset({
           id: 'pdf',
           name: 'duplicate.pdf',
@@ -244,6 +253,7 @@ for (const browserType of [chromium, firefox, webkit]) {
           createConflict = true;
         }
         return {
+          branches,
           bytes,
           retainedBytes,
           conflict,
@@ -252,6 +262,7 @@ for (const browserType of [chromium, firefox, webkit]) {
           saved,
         };
       }, companySizes());
+      assert.deepEqual(result.branches, [{ name: 'framing' }]);
       assert.deepEqual(result.bytes, [0, 255, 128]);
       assert.deepEqual(result.retainedBytes, [0, 255, 128]);
       assert.ok(result.conflict && result.duplicate && result.createConflict);

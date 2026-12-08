@@ -792,14 +792,14 @@ const definitions: [string, string, PayloadSchema, boolean, unknown][] = [
   ],
   [
     'history.undo',
-    'Undo the latest project-wide edit, including desktop edits. Ignores takeoffId and saves a new revision.',
+    'Undo the latest project-wide edit, including desktop edits. Ignores takeoffId and saves a new revision. With the branch request field, undoes the branch’s latest edit instead.',
     object({}),
     true,
     {},
   ],
   [
     'history.redo',
-    'Redo the last project-wide undo, including desktop edits. Ignores takeoffId and saves a new revision.',
+    'Redo the last project-wide undo, including desktop edits. Ignores takeoffId and saves a new revision. With the branch request field, redoes on that branch.',
     object({}),
     true,
     {},
@@ -817,6 +817,55 @@ const definitions: [string, string, PayloadSchema, boolean, unknown][] = [
     object({ commands, includeProject: { type: 'boolean' } }, ['commands']),
     false,
     { commands: [{ name: 'quantities.inspect' }] },
+  ],
+  [
+    'branch.start',
+    'Start a private branch of the live project for one agent. Send later requests with the branch request field set to its name; they read and edit the branch, starting at branch revision 0. Saved to the project file every 10 edits, within a minute of any edit, and on close.',
+    object({ name: string }, ['name']),
+    false,
+    { name: 'framing-level-2' },
+  ],
+  [
+    'branch.list',
+    'List open branches with their revisions, edit counts and unsaved edits.',
+    object({}),
+    false,
+    {},
+  ],
+  [
+    'branch.log',
+    'List the edits made on the branch named by the branch request field, newest last.',
+    object({}),
+    false,
+    {},
+  ],
+  [
+    'branch.diff',
+    'Compare the branch with live: changed records, field conflicts with live edits since the branch started, whether it can merge, and the quantity changes a merge would make to this takeoff.',
+    object({}),
+    false,
+    {},
+  ],
+  [
+    'branch.merge',
+    'Apply the branch to live as one revision and one undo step, then close it. Fields changed on only one side combine; ID lists merge additions and removals. Fields both sides changed differently return MERGE_CONFLICT and nothing is saved.',
+    object({}),
+    true,
+    {},
+  ],
+  [
+    'branch.rebase',
+    'Move the branch onto the current live project. Live edits since the branch started come in; where both changed a field, the branch value is kept and listed in conflicts. Where one side deleted what the other changed, the live version is kept. Clears the branch undo history.',
+    object({}),
+    true,
+    {},
+  ],
+  [
+    'branch.discard',
+    'Close the branch without applying it and delete its saved checkpoint.',
+    object({}),
+    true,
+    {},
   ],
 ];
 // Existing recipe commands remain compatible with saved scripts.
@@ -1172,8 +1221,14 @@ export function validateProject(
     }
     return;
   }
-  for (const [name, color] of Object.entries(project.categoryColors ?? {}))
+  // Category names match without regard to capitalization.
+  const categories = new Set<string>();
+  for (const [name, color] of Object.entries(project.categoryColors ?? {})) {
     validateCategoryColor(name, color);
+    if (categories.has(name.toLowerCase()))
+      throw new Error(`Category ${name} has two colors`);
+    categories.add(name.toLowerCase());
+  }
   validateDetailed(project);
   if (!Number.isInteger(project.revision) || project.revision < 0)
     throw new Error('Unsupported project format or revision');
@@ -1381,7 +1436,10 @@ export function executeCommandOnDraft(
       return { ...result, project: next };
     }
   }
-  if (['batch', 'preview', 'history.undo', 'history.redo'].includes(call.name))
+  if (
+    ['batch', 'preview', 'history.undo', 'history.redo'].includes(call.name) ||
+    call.name.startsWith('branch.')
+  )
     throw new Error(`${call.name} must run through ProjectSession`);
   const payload = (call.payload ?? {}) as Record<string, unknown>;
   const entityId = payload.id as string;

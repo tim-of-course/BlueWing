@@ -330,8 +330,30 @@ export interface CalculationResult {
   totals: QuantityTotal[];
   complete: boolean;
 }
+/** A branch checkpoint to save, or null to delete it. */
+export interface BranchWrite {
+  name: string;
+  checkpoint: object | null;
+}
 export interface PersistencePort {
-  save(previousProject: Project, nextProject: Project): Promise<void>;
+  /** Branch writes, when present, commit in the same transaction. */
+  save(
+    previousProject: Project,
+    nextProject: Project,
+    branches?: BranchWrite[],
+  ): Promise<void>;
+  /** Saves branch checkpoints without changing the project revision. */
+  saveBranches?(writes: BranchWrite[]): Promise<void>;
+}
+export interface BranchInfo {
+  name: string;
+  revision: number;
+  baseRevision: number;
+  liveRevision: number;
+  edits: number;
+  unsavedEdits: number;
+  takeoffId?: string;
+  problem?: string;
 }
 export interface CommandCall {
   takeoffId?: string;
@@ -342,6 +364,8 @@ export interface CommandRequest extends CommandCall {
   projectId: string;
   expectedRevision: number;
   origin?: string;
+  /** Run on this agent branch instead of the live project. */
+  branch?: string;
 }
 export interface CommandResult {
   project: Project;
@@ -357,4 +381,7 @@ export interface CommandResult {
     )[];
   };
   quantityChanges?: ReturnType<typeof quantityChanges>;
+  /** A stale request merged with the edits saved after this revision. */
+  mergedFromRevision?: number;
+  branch?: BranchInfo;
 }
