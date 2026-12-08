@@ -76,6 +76,7 @@ void test('project open tolerates missing images and protects unreadable transcr
       Object.assign(app.storage, {
         open: () => Promise.resolve(),
         load: () => Promise.resolve(project),
+        loadBranches: () => Promise.resolve([]),
       });
       await app.dispatch({ name: 'project.open', payload: { path: 'clinic' } });
       assert.equal(app.project?.id, project.id);

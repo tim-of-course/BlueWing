@@ -73,7 +73,17 @@ void test('reviewed sheet renames save atomically, preserve sheet data, and undo
     session.project.sheets.unselected,
     project.sheets.unselected,
   );
-  await assert.rejects(session.dispatch(batch), ProjectConflictError);
+  // Repeating the same rename from the old revision is already applied.
+  const repeated = await session.dispatch(batch);
+  assert.equal(repeated.changed, false);
+  assert.equal(saves, 1);
+  await assert.rejects(
+    session.dispatch({
+      ...batch,
+      payload: { sheets: [{ id: 'one', name: 'A1.1 · OTHER PLAN' }] },
+    }),
+    ProjectConflictError,
+  );
   await session.dispatch({
     name: 'history.undo',
     projectId: project.id,

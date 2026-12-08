@@ -1,0 +1,671 @@
+import assert from 'node:assert/strict';
+import { mock, test } from 'node:test';
+import {
+  MergeConflictError,
+  ProjectConflictError,
+  ProjectSession,
+} from '../../src/core/session';
+import type {
+  BranchWrite,
+  CommandCall,
+  Geometry,
+  PersistencePort,
+  Project,
+} from '../../src/core/types';
+import { fixture } from '../fixtures/quantity-project';
+
+function harness(project: Project = fixture(), historyLimit = 50) {
+  const saves: { after: Project; branches: BranchWrite[] | undefined }[] = [];
+  const writes: BranchWrite[] = [];
+  const checkpoints = new Map<string, object>();
+  const store = (branches: BranchWrite[]) => {
+    for (const { name, checkpoint } of branches)
+      if (checkpoint === null) checkpoints.delete(name);
+      else
+        checkpoints.set(name, JSON.parse(JSON.stringify(checkpoint)) as object);
+  };
+  const persistence: PersistencePort = {
+    save: (_before, after, branches) => {
+      saves.push({ after, branches });
+      store(branches ?? []);
+      return Promise.resolve();
+    },
+    saveBranches: (branches) => {
+      writes.push(...branches);
+      store(branches);
+      return Promise.resolve();
+    },
+  };
+  const session = new ProjectSession(project, persistence, historyLimit);
+  return {
+    session,
+    saves,
+    writes,
+    checkpoints,
+    persistence,
+    live: (call: CommandCall) =>
+      session.dispatch({ ...session.observation, ...call }),
+    on: (branch: string, call: CommandCall, target = session) =>
+      target.dispatch({
+        projectId: target.observation.projectId,
+        expectedRevision:
+          target.branches.find((entry) => entry.name === branch)?.revision ??
+          -1,
+        ...call,
+        branch,
+      }),
+  };
+}
+function trace(id: string): Geometry {
+  return {
+    id,
+    name: id,
+    sheetId: 's',
+    kind: 'count',
+    points: [{ x: 1, y: 1 }],
+  };
+}
+
+void test('stale edits merge with later edits to other fields as one undo step', async () => {
+  const { session, live } = harness();
+  const members = () => session.project.groups.group?.geometryIds;
+  const observed = session.observation;
+  await live({ name: 'geometry.put', payload: trace('h') });
+  await live({
+    name: 'group.members',
+    payload: { id: 'group', geometryIds: ['g', 'h'] },
+  });
+  const result = await session.dispatch({
+    ...observed,
+    name: 'batch',
+    payload: {
+      commands: [
+        { name: 'geometry.put', payload: trace('k') },
+        {
+          name: 'group.members',
+          payload: { id: 'group', geometryIds: ['g', 'k'] },
+        },
+      ],
+    },
+  });
+  assert.equal(result.mergedFromRevision, 0);
+  assert.equal(session.project.revision, 3);
+  assert.deepEqual(members(), ['g', 'h', 'k']);
+  await live({ name: 'history.undo' });
+  assert.deepEqual(members(), ['g', 'h']);
+  assert.equal(session.project.geometries.k, undefined);
+
+  // Identical changes are already applied.
+  const repeat = await session.dispatch({
+    ...observed,
+    name: 'geometry.put',
+    payload: trace('h'),
+  });
+  assert.equal(repeat.changed, false);
+  assert.equal(session.project.revision, 4);
+});
+
+void test('stale edits that conflict or no longer apply are rejected', async () => {
+  const { session, live } = harness();
+  const observed = session.observation;
+  await live({
+    name: 'group.put',
+    payload: { id: 'group', name: 'Live name', geometryIds: ['g'] },
+  });
+  const error = await session
+    .dispatch({
+      ...observed,
+      name: 'group.put',
+      payload: { id: 'group', name: 'Agent name', geometryIds: ['g'] },
+    })
+    .catch((caught: unknown) => caught);
+  assert.ok(error instanceof ProjectConflictError);
+  assert.match(error.message, /Stale expectedRevision 0.*groups\.group\.name/);
+  assert.deepEqual(error.conflicts, [
+    {
+      path: ['groups', 'group', 'name'],
+      base: 'Ceiling',
+      incoming: 'Agent name',
+      live: 'Live name',
+    },
+  ]);
+  await live({ name: 'geometry.put', payload: trace('h') });
+  await assert.rejects(
+    session.dispatch({
+      ...observed,
+      name: 'geometry.move',
+      payload: { ids: ['h'], dx: 1, dy: 0 },
+    }),
+    (caught: unknown) =>
+      caught instanceof ProjectConflictError &&
+      /failed against revision 0/.test(caught.message),
+  );
+  // The merged result must still be a valid project.
+  const sawTrace = session.observation;
+  await live({ name: 'geometry.delete', payload: { id: 'h' } });
+  await assert.rejects(
+    session.dispatch({
+      ...sawTrace,
+      name: 'group.members',
+      payload: { id: 'group', geometryIds: ['g', 'h'] },
+    }),
+    (caught: unknown) =>
+      caught instanceof ProjectConflictError &&
+      /invalid project/.test(caught.message),
+  );
+  await assert.rejects(
+    session.dispatch({
+      ...observed,
+      name: 'project.rename',
+      payload: { name: 'Too new' },
+      expectedRevision: 99,
+    }),
+    /Stale expectedRevision 99/,
+  );
+  assert.equal(session.project.name, 'Quantity contract');
+
+  const short = harness(fixture(), 2);
+  for (const name of ['One', 'Two', 'Three'])
+    await short.live({ name: 'project.rename', payload: { name } });
+  await assert.rejects(
+    short.session.dispatch({
+      ...short.session.observation,
+      expectedRevision: 0,
+      name: 'geometry.put',
+      payload: trace('old'),
+    }),
+    /Reread the records you are editing at revision 3/,
+  );
+});
+
+void test('branch edits stay private until merge, which saves one undo step', async () => {
+  const { session, live, on, saves, checkpoints } = harness();
+  const started = await live({
+    name: 'branch.start',
+    payload: { name: 'framing' },
+  });
+  assert.deepEqual(started.data, {
+    name: 'framing',
+    revision: 0,
+    baseRevision: 0,
+    liveRevision: 0,
+    edits: 0,
+    unsavedEdits: 0,
+  });
+  assert.ok(checkpoints.has('framing'));
+  await on('framing', {
+    name: 'group.put',
+    payload: { id: 'walls', name: 'Walls', geometryIds: ['g'] },
+  });
+  const assigned = await on('framing', {
+    name: 'assignment.put',
+    payload: {
+      id: 'b',
+      groupId: 'walls',
+      recipeId: 'tee',
+      inputs: {},
+      allowances: {},
+    },
+  });
+  assert.deepEqual(
+    { revision: assigned.branch?.revision, edits: assigned.branch?.edits },
+    { revision: 2, edits: 2 },
+  );
+  const read = await on('framing', { name: 'project.inspect' });
+  assert.ok((read.data as Project).groups.walls);
+  assert.equal(session.project.groups.walls, undefined);
+  assert.equal(saves.length, 0);
+
+  await live({ name: 'project.rename', payload: { name: 'Live name' } });
+  const diff = (await on('framing', { name: 'branch.diff' })).data as {
+    mergeable: boolean;
+    conflicts: unknown[];
+    changes: { path: string[]; change: string }[];
+    liveRevision: number;
+    quantityChanges: { materialId: string; delta: number }[];
+  };
+  assert.equal(diff.mergeable, true);
+  assert.equal(diff.liveRevision, 1);
+  assert.deepEqual(diff.conflicts, []);
+  const changes = diff.changes.map(
+    ({ path, change }) => `${path.join('.')} ${change}`,
+  );
+  for (const expected of ['assignments.b added', 'groups.walls added'])
+    assert.ok(changes.includes(expected), expected);
+  assert.ok(diff.quantityChanges.some((change) => change.delta > 0));
+
+  const merged = await on('framing', { name: 'branch.merge' });
+  assert.equal(merged.changed, true);
+  assert.equal(merged.branch, undefined);
+  assert.equal(session.project.revision, 2);
+  assert.equal(session.project.name, 'Live name');
+  const accepted = session.project;
+  assert.ok(accepted.groups.walls && accepted.assignments.b);
+  assert.deepEqual(saves.at(-1)?.branches, [
+    { name: 'framing', checkpoint: null },
+  ]);
+  assert.equal(checkpoints.has('framing'), false);
+  assert.deepEqual(session.branches, []);
+  assert.deepEqual(session.history.undo.at(-1), {
+    label: 'branch.merge',
+    origin: 'ui',
+  });
+  await live({ name: 'history.undo' });
+  assert.equal(session.project.groups.walls, undefined);
+  assert.equal(session.project.name, 'Live name');
+});
+
+void test('merge conflicts save nothing; rebase keeps branch values', async () => {
+  const { session, live, on } = harness();
+  await live({ name: 'branch.start', payload: { name: 'a' } });
+  await on('a', { name: 'project.rename', payload: { name: 'Branch name' } });
+  await on('a', { name: 'geometry.put', payload: trace('h') });
+  await live({ name: 'project.rename', payload: { name: 'Live name' } });
+  await live({ name: 'geometry.put', payload: trace('k') });
+  const error = await on('a', { name: 'branch.merge' }).catch(
+    (caught: unknown) => caught,
+  );
+  assert.ok(error instanceof MergeConflictError);
+  assert.equal(error.code, 'MERGE_CONFLICT');
+  assert.deepEqual(error.conflicts, [
+    {
+      path: ['name'],
+      base: 'Quantity contract',
+      incoming: 'Branch name',
+      live: 'Live name',
+    },
+  ]);
+  assert.equal(session.project.revision, 2);
+  assert.equal(session.branches.length, 1);
+
+  const rebased = await on('a', { name: 'branch.rebase' });
+  assert.deepEqual((rebased.data as { conflicts: unknown }).conflicts, [
+    {
+      path: ['name'],
+      base: 'Quantity contract',
+      incoming: 'Branch name',
+      live: 'Live name',
+    },
+  ]);
+  assert.deepEqual(
+    {
+      baseRevision: rebased.branch?.baseRevision,
+      revision: rebased.branch?.revision,
+    },
+    { baseRevision: 2, revision: 3 },
+  );
+  const head = (await on('a', { name: 'project.inspect' })).data as Project;
+  assert.equal(head.name, 'Branch name');
+  assert.ok(head.geometries.h && head.geometries.k);
+  await assert.rejects(on('a', { name: 'history.undo' }), /Nothing to undo/);
+  await on('a', { name: 'branch.merge' });
+  assert.equal(session.project.name, 'Branch name');
+  assert.ok(session.project.geometries.h && session.project.geometries.k);
+});
+
+void test('branches support undo, batches and previews and reject misuse', async () => {
+  const { session, live, on } = harness();
+  await live({ name: 'branch.start', payload: { name: 'b' } });
+  await on('b', {
+    name: 'batch',
+    payload: {
+      commands: [
+        { name: 'geometry.put', payload: trace('h') },
+        { name: 'project.rename', payload: { name: 'Branch' } },
+      ],
+    },
+  });
+  await on('b', { name: 'history.undo' });
+  const undone = (await on('b', { name: 'project.inspect' })).data as Project;
+  assert.equal(undone.geometries.h, undefined);
+  await on('b', { name: 'history.redo' });
+  const preview = await on('b', {
+    name: 'preview',
+    payload: {
+      commands: [{ name: 'project.rename', payload: { name: 'Preview' } }],
+    },
+  });
+  assert.equal(preview.project.name, 'Preview');
+  assert.equal(preview.branch?.revision, 3);
+  const log = (await on('b', { name: 'branch.log' })).data as {
+    entries: { revision: number; command: string; commands?: string[] }[];
+    omitted: number;
+  };
+  assert.deepEqual(
+    log.entries.map(({ revision, command, commands }) => ({
+      revision,
+      command,
+      ...(commands ? { commands } : {}),
+    })),
+    [
+      {
+        revision: 1,
+        command: 'batch',
+        commands: ['geometry.put', 'project.rename'],
+      },
+      { revision: 2, command: 'history.undo' },
+      { revision: 3, command: 'history.redo' },
+    ],
+  );
+  assert.equal(log.omitted, 0);
+  assert.equal(session.project.revision, 0);
+  assert.equal(session.project.name, 'Quantity contract');
+
+  await assert.rejects(
+    on('b', {
+      name: 'batch',
+      payload: { commands: [{ name: 'branch.merge' }] },
+    }),
+    /session control/,
+  );
+  await assert.rejects(
+    on('b', { name: 'branch.start', payload: { name: 'c' } }),
+    /without the branch request field/,
+  );
+  await assert.rejects(live({ name: 'branch.log' }), /needs the branch/);
+  await assert.rejects(on('missing', { name: 'project.inspect' }), /Unknown/);
+  await assert.rejects(
+    live({ name: 'branch.start', payload: { name: 'b' } }),
+    /already exists/,
+  );
+  await assert.rejects(
+    live({ name: 'branch.start', payload: { name: '../x' } }),
+    /Branch names/,
+  );
+  await assert.rejects(
+    session.dispatch({
+      ...session.observation,
+      expectedRevision: 9,
+      name: 'project.rename',
+      payload: { name: 'Stale branch' },
+      branch: 'b',
+    }),
+    ProjectConflictError,
+  );
+  await on('b', { name: 'branch.discard' });
+  assert.deepEqual(session.branches, []);
+});
+
+void test('checkpoints save every ten edits and restore onto the reopened project', async () => {
+  const { session, live, on, writes, checkpoints } = harness();
+  await live({ name: 'branch.start', payload: { name: 'c' } });
+  for (let index = 0; index < 11; index++)
+    await on('c', {
+      name: 'geometry.put',
+      payload: trace(`p${String(index)}`),
+    });
+  assert.deepEqual(
+    writes.map((write) => write.name),
+    ['c', 'c'],
+  );
+  const unsaved = () => session.branches[0]?.unsavedEdits;
+  assert.equal(unsaved(), 1);
+  await session.flushBranches();
+  assert.equal(unsaved(), 0);
+  await live({ name: 'project.rename', payload: { name: 'After crash' } });
+
+  const reopened = harness(session.project);
+  reopened.session.restoreBranches([
+    ...checkpoints.values(),
+    { version: 1, name: 'broken' },
+    {
+      version: 1,
+      name: 'nulls',
+      revision: 0,
+      baseRevision: 0,
+      edits: 0,
+      log: [],
+      changes: { beforeName: 'a', afterName: 'a', records: [null] },
+    },
+  ]);
+  // Live changed after the checkpoint, so reloading advances the revision.
+  assert.deepEqual(reopened.session.branches, [
+    {
+      name: 'c',
+      revision: 12,
+      baseRevision: 0,
+      liveRevision: 1,
+      edits: 11,
+      unsavedEdits: 0,
+    },
+  ]);
+  const head = (await reopened.on('c', { name: 'project.inspect' }))
+    .data as Project;
+  assert.ok(head.geometries.p10);
+  assert.equal(head.name, 'After crash');
+  await reopened.on('c', { name: 'branch.merge' });
+  assert.ok(reopened.session.project.geometries.p0);
+  assert.equal(reopened.session.project.name, 'After crash');
+});
+
+void test('branches beyond eight unload to checkpoints and reload on use', async () => {
+  const { live, on, checkpoints } = harness();
+  for (let index = 0; index < 9; index++) {
+    const name = `u${String(index)}`;
+    await live({ name: 'branch.start', payload: { name } });
+    await on(name, { name: 'geometry.put', payload: trace(name) });
+  }
+  const unloaded = checkpoints.get('u0') as {
+    changes: { records: { collection: string; id: string }[] };
+  };
+  assert.ok(
+    unloaded.changes.records.some(
+      (record) => record.collection === 'geometries' && record.id === 'u0',
+    ),
+  );
+  const head = (await on('u0', { name: 'project.inspect' })).data as Project;
+  assert.ok(head.geometries.u0);
+  assert.equal(head.geometries.u1, undefined);
+  // Unloading keeps the work but not its undo history.
+  await assert.rejects(on('u0', { name: 'history.undo' }), /Nothing to undo/);
+});
+
+void test('merges that would break references are refused until the branch is fixed', async () => {
+  const { session, live, on, checkpoints } = harness();
+  await live({ name: 'branch.start', payload: { name: 'd' } });
+  await on('d', {
+    name: 'assignment.put',
+    payload: {
+      id: 'd1',
+      groupId: 'group',
+      recipeId: 'tee',
+      inputs: {},
+      allowances: {},
+    },
+  });
+  await live({ name: 'group.delete', payload: { id: 'group' } });
+  const diff = (await on('d', { name: 'branch.diff' })).data as {
+    mergeable: boolean;
+    invalid: string;
+  };
+  assert.equal(diff.mergeable, false);
+  assert.match(diff.invalid, /Group/);
+  await assert.rejects(
+    on('d', { name: 'branch.merge' }),
+    (caught: unknown) =>
+      caught instanceof MergeConflictError &&
+      /invalid project/.test(caught.message),
+  );
+  await session.flushBranches();
+
+  const reopened = harness(session.project);
+  reopened.session.restoreBranches([...checkpoints.values()]);
+  await reopened.on('d', { name: 'project.inspect' });
+  assert.match(reopened.session.branches[0]?.problem ?? '', /does not fit/);
+  await assert.rejects(
+    reopened.on('d', { name: 'project.rename', payload: { name: 'X' } }),
+    /does not fit the current project/,
+  );
+  await reopened.on('d', { name: 'assignment.delete', payload: { id: 'd1' } });
+  assert.equal(reopened.session.branches[0]?.problem, undefined);
+  const merged = await reopened.on('d', { name: 'branch.merge' });
+  assert.equal(merged.changed, false);
+  assert.deepEqual(reopened.session.branches, []);
+});
+
+void test('a reloaded branch takes in live edits, keeps its conflicts and advances its revision', async () => {
+  const { session, live, on, checkpoints } = harness();
+  await live({
+    name: 'takeoff.create',
+    payload: { id: 'phase', name: 'Phase', kind: 'phase' },
+  });
+  await live({ name: 'branch.start', payload: { name: 'r' } });
+  await on('r', {
+    name: 'takeoff.rename',
+    payload: { id: 'phase', name: 'Renamed' },
+  });
+  await on('r', { name: 'notes.write', payload: { markdown: 'Branch' } });
+  const observed = session.branches[0]?.revision ?? -1;
+  await live({
+    name: 'geometry.put',
+    takeoffId: 'phase',
+    payload: trace('t'),
+  });
+  await live({ name: 'notes.write', payload: { markdown: 'Live' } });
+  await session.flushBranches();
+
+  const reopened = harness(session.project);
+  reopened.session.restoreBranches([...checkpoints.values()]);
+  assert.equal(reopened.session.branches[0]?.revision, observed + 1);
+  await assert.rejects(
+    reopened.session.dispatch({
+      ...reopened.session.observation,
+      expectedRevision: observed,
+      name: 'notes.write',
+      payload: { markdown: 'Late' },
+      branch: 'r',
+    }),
+    ProjectConflictError,
+  );
+  const head = (await reopened.on('r', { name: 'project.inspect' }))
+    .data as Project;
+  assert.equal(head.notes, 'Branch');
+  // The live trace stays in its phase rather than falling to Main.
+  assert.deepEqual(
+    [head.takeoffs.phase?.name, head.takeoffs.phase?.owned.geometries],
+    ['Renamed', ['t']],
+  );
+  await assert.rejects(
+    reopened.on('r', { name: 'branch.merge' }),
+    (caught: unknown) =>
+      caught instanceof MergeConflictError &&
+      caught.conflicts.map((c) => c.path.join('.')).join() === 'notes' &&
+      caught.branch.revision === observed + 1,
+  );
+});
+
+void test('rebase keeps live drawing in a phase the branch deleted', async () => {
+  const { session, live, on } = harness();
+  await live({
+    name: 'takeoff.create',
+    payload: { id: 'phase', name: 'Phase', kind: 'phase' },
+  });
+  await live({ name: 'branch.start', payload: { name: 'x' } });
+  await on('x', { name: 'takeoff.delete', payload: { id: 'phase' } });
+  await live({
+    name: 'geometry.put',
+    takeoffId: 'phase',
+    payload: trace('t'),
+  });
+  const rebased = (await on('x', { name: 'branch.rebase' })).data as {
+    conflicts: { path: string[] }[];
+  };
+  assert.deepEqual(
+    rebased.conflicts.map((conflict) => conflict.path),
+    [['takeoffs', 'phase']],
+  );
+  await on('x', { name: 'branch.merge' });
+  assert.deepEqual(session.project.takeoffs.phase?.owned.geometries, ['t']);
+});
+
+void test('a reused branch name does not accept requests meant for the earlier branch', async () => {
+  const { session, live, on } = harness();
+  await live({ name: 'branch.start', payload: { name: 'b' } });
+  await on('b', { name: 'project.rename', payload: { name: 'First' } });
+  const late = {
+    ...session.observation,
+    expectedRevision: 1,
+    name: 'branch.merge',
+    branch: 'b',
+  };
+  await on('b', { name: 'branch.discard' });
+  await live({ name: 'branch.start', payload: { name: 'b' } });
+  assert.equal(session.branches[0]?.revision, 2);
+  await on('b', { name: 'project.rename', payload: { name: 'Second' } });
+  await assert.rejects(session.dispatch(late), ProjectConflictError);
+  assert.equal(session.project.name, 'Quantity contract');
+});
+
+void test('flushing saves every branch it can and names the ones it could not', async () => {
+  const { session, live, on, persistence, checkpoints } = harness();
+  for (const name of ['a', 'b']) {
+    await live({ name: 'branch.start', payload: { name } });
+    await on(name, { name: 'geometry.put', payload: trace(name) });
+  }
+  const save = persistence.saveBranches?.bind(persistence);
+  assert.ok(save);
+  persistence.saveBranches = (writes) =>
+    writes[0]?.name === 'a'
+      ? Promise.reject(new Error('disk full'))
+      : save(writes);
+  await assert.rejects(session.flushBranches(), /saved for a: disk full/);
+  assert.deepEqual(
+    session.branches.map((branch) => [branch.name, branch.unsavedEdits]),
+    [
+      ['a', 1],
+      ['b', 0],
+    ],
+  );
+  assert.equal((checkpoints.get('b') as { edits: number }).edits, 1);
+});
+
+void test('an idle branch edit is saved within a minute', async () => {
+  mock.timers.enable({ apis: ['setTimeout'] });
+  try {
+    const { session, live, on, checkpoints } = harness();
+    const unsaved = () => session.branches[0]?.unsavedEdits;
+    await live({ name: 'branch.start', payload: { name: 'i' } });
+    await on('i', { name: 'geometry.put', payload: trace('i') });
+    assert.equal(unsaved(), 1);
+    mock.timers.tick(60_000);
+    await session.branchView('i');
+    assert.equal(unsaved(), 0);
+    assert.equal((checkpoints.get('i') as { edits: number }).edits, 1);
+  } finally {
+    mock.timers.reset();
+  }
+});
+
+void test('a branch saves its takeoff selection and forgets a takeoff that no longer exists', async () => {
+  const { session, live, on, checkpoints } = harness();
+  await live({ name: 'branch.start', payload: { name: 's' } });
+  await on('s', {
+    name: 'takeoff.create',
+    payload: { id: 'phase', name: 'Phase', kind: 'phase' },
+  });
+  await session.selectBranchTakeoff('s', 'phase');
+  assert.equal(
+    (checkpoints.get('s') as { takeoffId?: string }).takeoffId,
+    'phase',
+  );
+  await on('s', { name: 'history.undo' });
+  assert.equal((await session.branchView('s')).takeoffId, undefined);
+  assert.equal(session.branches[0]?.takeoffId, undefined);
+});
+
+void test('stale category colors that differ only by capitalization do not merge', async () => {
+  const { session, live } = harness();
+  const observed = session.observation;
+  await live({
+    name: 'project.category.put',
+    payload: { name: 'Test Red', color: '#aa0000' },
+  });
+  await assert.rejects(
+    session.dispatch({
+      ...observed,
+      name: 'project.category.put',
+      payload: { name: 'test red', color: '#bb0000' },
+    }),
+    /invalid project: Category .+ has two colors/,
+  );
+});

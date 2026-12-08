@@ -97,8 +97,10 @@ with tempfile.TemporaryDirectory(prefix="bluewing-product-") as temporary:
         assert abs(wall["baseAmount"] - 384) < 1e-8 and wall["packageCount"] == 14 and wall["purchasedAmount"] == 448
         old_revision = revision
         call("geometry.move", {"ids": ["wall"], "dx": 12, "dy": 0}, True)
-        stale = call("project.rename", {"name": "stale"}, True, expected=old_revision, succeeds=False)
+        # A stale edit to another field merges; moving the same points differently conflicts.
+        stale = call("geometry.move", {"ids": ["wall"], "dx": 6, "dy": 0}, True, expected=old_revision, succeeds=False)
         assert stale["error"]["code"] == "PROJECT_CONFLICT"
+        assert stale["error"]["conflicts"][0]["path"] == ["geometries", "wall", "points"], stale
         call("history.undo", mutates=True)
         assert call("project.inspect")["geometries"]["wall"]["points"][0]["x"] == 72
         annotation = call("annotation.add", {

@@ -239,6 +239,62 @@ void test('SQLite persists changed records only and rejects stale revisions atom
   database.close();
 });
 
+void test('SQLite branch checkpoints save beside the project and close with a merge', async () => {
+  const { storage, database } = fixture();
+  await storage.open('branches', true);
+  const initial = project();
+  await storage.initialize(initial);
+  await storage.saveBranches([
+    { name: 'framing', checkpoint: { name: 'framing' } },
+    { name: 'other', checkpoint: { name: 'other' } },
+  ]);
+  assert.deepEqual(await storage.load(), initial);
+  const next = { ...initial, revision: 1, name: 'Merged' };
+  await storage.save(initial, next, [{ name: 'framing', checkpoint: null }]);
+  // A rejected save keeps the checkpoint it would have deleted.
+  await assert.rejects(
+    storage.save(initial, { ...next, name: 'Stale' }, [
+      { name: 'other', checkpoint: null },
+    ]),
+    /CHECK/,
+  );
+  database
+    .prepare(
+      "INSERT INTO records(collection,id,data) VALUES('branches','bad','{')",
+    )
+    .run();
+  assert.deepEqual(await storage.loadBranches(), [{ name: 'other' }]);
+  assert.deepEqual(await storage.load(), next);
+
+  // A session restores saved branch work onto the reopened project.
+  await storage.saveBranches([{ name: 'other', checkpoint: null }]);
+  const session = new ProjectSession(next, storage);
+  await session.dispatch({
+    ...session.observation,
+    name: 'branch.start',
+    payload: { name: 'agent' },
+  });
+  await session.dispatch({
+    projectId: next.id,
+    expectedRevision: 0,
+    name: 'project.rename',
+    payload: { name: 'From branch' },
+    branch: 'agent',
+  });
+  await session.flushBranches();
+  const reopened = new ProjectSession(await storage.load(), storage);
+  reopened.restoreBranches(await storage.loadBranches());
+  await reopened.dispatch({
+    projectId: next.id,
+    expectedRevision: 1,
+    name: 'branch.merge',
+    branch: 'agent',
+  });
+  assert.equal((await storage.load()).name, 'From branch');
+  assert.deepEqual(await storage.loadBranches(), []);
+  database.close();
+});
+
 void test('project-only category colors survive SQLite reopen and extension removal', async () => {
   const { storage, database } = fixture();
   await storage.open('categories', true);

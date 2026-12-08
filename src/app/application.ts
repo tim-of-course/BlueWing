@@ -7,6 +7,7 @@ import {
   BatchChildError,
   checkObservation,
   validatePayload,
+  type BranchView,
 } from '../core';
 import { copyAssembly } from '../core/assemblies';
 import { estiMakerTakeoff } from '../core/quantity-presentation';
@@ -17,6 +18,7 @@ import {
 import type {
   Assembly,
   AssemblyLibrary,
+  BranchInfo,
   CommandCall,
   Project,
   Sheet,
@@ -77,17 +79,20 @@ export interface ApplicationRequest extends CommandCall {
   expectedRevision?: number;
   origin?: string;
   messagesAfter?: number;
+  branch?: string;
 }
 export interface ApplicationResult {
   takeoff?: Pick<Project['takeoffs'][string], 'id' | 'name' | 'kind'>;
   data: unknown;
   projectId: string | null;
   revision: number | null;
+  branch?: BranchInfo;
+  mergedFromRevision?: number;
 }
 
 function isTakeoffScoped(request: ApplicationRequest) {
   return (
-    !/^(project\.|takeoff\.(list|create|rename|delete|select)$|sheet\.(put|delete|naming\.)|library\.|messages\.|performance\.|wingman\.|help$|connect$|commands\.list$|history\.|web\.)/.test(
+    !/^(project\.|takeoff\.(list|create|rename|delete|select)$|sheet\.(put|delete|naming\.)|library\.|messages\.|performance\.|wingman\.|help$|connect$|commands\.list$|history\.|web\.|branch\.(list|log|merge|rebase|discard)$)/.test(
       request.name,
     ) ||
     (request.name === 'sheet.put' &&
@@ -96,6 +101,9 @@ function isTakeoffScoped(request: ApplicationRequest) {
       'calibration' in request.payload)
   );
 }
+/** These act on the project file, the app or the device library, so a branch cannot run them. */
+const liveOnly =
+  /^(project\.(create|open|close|import|backup)|web\.(stage|activate)|branch\.(start|list)|messages\.\w+|wingman\.\w+|performance\.\w+|library\.(put|delete|addStarters|sizes\.put))$/;
 
 export class Application {
   readonly performance = new PerformanceRecorder();
@@ -168,10 +176,15 @@ export class Application {
     const id = this.activeTakeoffId ?? mainId(project);
     return takeoffProject(project, project.takeoffs[id] ? id : mainId(project));
   }
-  private projectFor(id?: string): Project | null {
+  private projectFor(id?: string, branch?: BranchView): Project | null {
+    if (branch)
+      return takeoffProject(branch.session.project, id ?? branch.takeoffId);
     if (!id) return this.project;
     const project = this.session?.project;
     return project ? takeoffProject(project, id) : null;
+  }
+  branchInfo(name: string): BranchInfo | undefined {
+    return this.session?.branches.find((branch) => branch.name === name);
   }
   get recentBrowserProject(): string | null {
     if (this.recentBrowserPath) return this.recentBrowserPath;
@@ -227,12 +240,13 @@ export class Application {
     this.lastCliContact = Date.now();
     this.publish();
   }
-  private attach(project: Project) {
+  private attach(project: Project, branches: readonly unknown[] = []) {
     this.textPrefetch.clear();
     this.annotationsVisible = true;
     this.activeTakeoffId = mainId(project);
     this.cliTakeoffId = mainId(project);
     this.session = new ProjectSession(project, this.storage);
+    this.session.restoreBranches(branches);
     this.session.subscribe((accepted) => {
       if (!this.activeTakeoffId || !accepted.takeoffs[this.activeTakeoffId]) {
         this.activeTakeoffId = mainId(accepted);
@@ -249,8 +263,13 @@ export class Application {
     this.queue = pending.catch(() => undefined);
     return pending;
   }
-  private check(request: ApplicationRequest, required = true) {
-    checkObservation(this.session?.observation, request, required);
+  private check(
+    request: ApplicationRequest,
+    required = true,
+    allowStale = false,
+    observation = this.session?.observation,
+  ) {
+    checkObservation(observation, request, required, allowStale);
   }
   private checkWingmanProject(request: ApplicationRequest) {
     if (
@@ -263,9 +282,12 @@ export class Application {
   }
   async dispatch(submitted: ApplicationRequest): Promise<ApplicationResult> {
     const request = structuredClone(submitted);
+    // Branch work is private until it merges, so only the merge is logged.
     if (
       request.origin !== 'cli' ||
-      ['messages.wait', 'messages.send'].includes(request.name)
+      ['messages.wait', 'messages.send'].includes(request.name) ||
+      ((request.branch !== undefined || request.name.startsWith('branch.')) &&
+        request.name !== 'branch.merge')
     )
       return this.execute(request);
     const definition = registry.find((entry) => entry.name === request.name);
@@ -296,6 +318,9 @@ export class Application {
       category,
       outcome: 'working',
       description: (
+        (request.name === 'branch.merge'
+          ? `Merged ${request.branch ?? ''}`
+          : undefined) ??
         [payload.caption, payload.name, payload.id].find(
           (value): value is string => typeof value === 'string',
         ) ??
@@ -366,6 +391,13 @@ export class Application {
       onVisual?.(visual);
       return this.shown(data, visual);
     };
+    const branchName = request.branch;
+    if (branchName !== undefined && liveOnly.test(request.name))
+      return Promise.reject(
+        new Error(
+          `${request.name} does not run on a branch. Send it without the branch request field.`,
+        ),
+      );
     if (
       request.name === 'messages.read' ||
       request.name === 'messages.send' ||
@@ -405,6 +437,16 @@ export class Application {
       const isApplication = applicationCommands.some(
         (entry) => entry.name === request.name,
       );
+      if (branchName !== undefined && !this.session)
+        throw new Error('Open or create a project first');
+      const view =
+        branchName !== undefined && this.session
+          ? await this.session.branchView(branchName)
+          : undefined;
+      let branchTakeoffId = view?.takeoffId;
+      const projectFor = (id?: string) => this.projectFor(id, view);
+      const calculationFor = (id: string) =>
+        (view?.session ?? this.session)?.calculationFor(id);
       // Opening or creating a project chooses the project, so a guard left
       // over from the previous one does not apply.
       const opensProject =
@@ -413,16 +455,37 @@ export class Application {
         !opensProject &&
         (!definition.mutates || !request.name.startsWith('library.'))
       )
-        this.check(request, definition.mutates && this.session !== null);
+        this.check(
+          request,
+          definition.mutates && this.session !== null,
+          // The session merges a stale edit with later edits when it can.
+          (!isApplication || request.name === 'assembly.import') &&
+            definition.mutates &&
+            !/^(history|branch)\./.test(request.name),
+          view ? view.session.observation : this.session?.observation,
+        );
       const scoped = isTakeoffScoped(request);
       if (scoped && this.session) {
-        const root = this.session.project;
-        const selected =
-          request.origin === 'cli' ? this.cliTakeoffId : this.activeTakeoffId;
+        const root = view ? view.session.project : this.session.project;
+        const selected = view
+          ? view.takeoffId
+          : request.origin === 'cli'
+            ? this.cliTakeoffId
+            : this.activeTakeoffId;
         request.takeoffId ??=
           selected && root.takeoffs[selected] ? selected : mainId(root);
         requireTakeoff(root, request.takeoffId);
       }
+      let branchInfo: BranchInfo | undefined;
+      let mergedFromRevision: number | undefined;
+      /** A branch render writes its file but is not published to Wingman. */
+      const publish = (data: object, visual: WingmanVisual) =>
+        view
+          ? {
+              ...data,
+              notShownToUser: `Rendered from branch ${branchName ?? ''}. Wingman shows the live project, so this view was not published there. Merge first to show it.`,
+            }
+          : shown(data, visual);
 
       let data: unknown;
       const payload = (request.payload ?? {}) as Record<string, unknown>;
@@ -439,6 +502,8 @@ export class Application {
                 'optional one-request override of CLI current takeoff; use takeoff.list and takeoff.select',
               projectId: 'required for active project mutations',
               expectedRevision: 'required for active project mutations',
+              branch:
+                'optional branch name from branch.start; the request reads and edits that branch',
             },
             coordinates:
               'Rotated PDF viewport at scale 1; top-left origin, x right, y down.',
@@ -450,8 +515,8 @@ export class Application {
         if (!this.session) throw new Error('Open or create a project first');
         const result = await this.session
           .dispatch({
-            ...this.observe(),
-            ...(await this.resolveLibraryImports(request)),
+            ...(view ? view.session.observation : this.observe()),
+            ...(await this.resolveLibraryImports(request, projectFor)),
           })
           .catch((error: unknown) => {
             if (
@@ -465,6 +530,8 @@ export class Application {
               );
             throw error;
           });
+        branchInfo = result.branch;
+        mergedFromRevision = result.mergedFromRevision;
         data = result.preview
           ? {
               preview: true,
@@ -479,7 +546,7 @@ export class Application {
           case 'sheet.naming.start':
           case 'sheet.naming.read':
           case 'sheet.naming.cancel': {
-            const project = this.projectFor(request.takeoffId);
+            const project = projectFor(request.takeoffId);
             if (!project) throw new Error('Open or create a project first');
             const ids = payload.sheetIds as string[] | undefined;
             if (ids && new Set(ids).size !== ids.length)
@@ -541,12 +608,12 @@ export class Application {
                   `Unknown command ${command}. Use bluewing help.`,
                 );
               data = found;
-            } else data = cliIntroduction(this.projectFor(request.takeoffId));
+            } else data = cliIntroduction(projectFor(request.takeoffId));
             break;
           }
           case 'connect':
             data = cliIntroduction(
-              this.projectFor(request.takeoffId),
+              projectFor(request.takeoffId),
               (payload.mode as ConversationMode | undefined) ?? 'chat',
             );
             break;
@@ -580,10 +647,13 @@ export class Application {
           case 'takeoff.select': {
             if (!this.session) throw new Error('Open a project first');
             const selected = requireTakeoff(
-              this.session.project,
+              view ? view.session.project : this.session.project,
               payload.id as string,
             );
-            this.cliTakeoffId = selected.id;
+            if (branchName !== undefined) {
+              await this.session.selectBranchTakeoff(branchName, selected.id);
+              branchTakeoffId = selected.id;
+            } else this.cliTakeoffId = selected.id;
             data = {
               id: selected.id,
               name: selected.name,
@@ -592,7 +662,7 @@ export class Application {
             break;
           }
           case 'quantities.exportEstiMaker': {
-            const project = this.projectFor(request.takeoffId);
+            const project = projectFor(request.takeoffId);
             if (!project) throw new Error('Open or create a project first');
             const path = payload.path as string | undefined;
             if (
@@ -602,7 +672,7 @@ export class Application {
               throw new Error(
                 'Supply an explicit output path for the EstiMaker export',
               );
-            const calculation = this.session?.calculationFor(
+            const calculation = calculationFor(
               project.takeoffId ?? mainId(project),
             );
             if (!calculation) throw new Error('Open a project first');
@@ -623,7 +693,7 @@ export class Application {
             break;
           }
           case 'snippet.render': {
-            const project = this.projectFor(request.takeoffId);
+            const project = projectFor(request.takeoffId);
             const snippet = project?.review?.snippets[payload.id as string];
             if (!project || !snippet) throw new Error('Snippet not found');
             const image = await renderImage(project, this.pdf, {
@@ -641,7 +711,7 @@ export class Application {
             );
             data = { path, snippetId: snippet.id, ...image.metadata };
             if (request.origin === 'cli')
-              data = shown(data as object, {
+              data = publish(data as object, {
                 projectId: project.id,
                 takeoffId: project.takeoffId ?? mainId(project),
                 revision: project.revision,
@@ -659,7 +729,7 @@ export class Application {
             break;
           }
           case 'construction.render': {
-            const project = this.projectFor(request.takeoffId);
+            const project = projectFor(request.takeoffId);
             if (!project) throw new Error('Open a project first');
             if (
               payload.view !== undefined &&
@@ -689,8 +759,8 @@ export class Application {
             )
               throw new Error('Level not found');
             const result =
-              this.session?.calculationFor(project.takeoffId ?? mainId(project))
-                .model ?? calculateSnapshot(project).model;
+              calculationFor(project.takeoffId ?? mainId(project))?.model ??
+              calculateSnapshot(project).model;
             const resolved = resolveConstruction(project);
             const requestedSheets = payload.sheetIds as string[] | undefined;
             for (const id of requestedSheets ?? [])
@@ -831,7 +901,7 @@ export class Application {
               omittedObjects: scene.omitted,
             };
             if (request.origin === 'cli')
-              data = shown(data as object, {
+              data = publish(data as object, {
                 projectId: project.id,
                 takeoffId: project.takeoffId ?? mainId(project),
                 revision: project.revision,
@@ -907,15 +977,17 @@ export class Application {
               await this.libraryStore.read(),
               payload,
               new Set(
-                Object.keys(this.projectFor(request.takeoffId)?.recipes ?? {}),
+                Object.keys(projectFor(request.takeoffId)?.recipes ?? {}),
               ),
             );
-            await this.session.dispatch({
+            const imported = await this.session.dispatch({
+              ...(view ? view.session.observation : this.observe()),
               ...request,
               name: 'assembly.put',
               payload: assembly,
-              ...this.observe(),
             });
+            branchInfo = imported.branch;
+            mergedFromRevision = imported.mergedFromRevision;
             data = assembly;
             break;
           }
@@ -934,10 +1006,20 @@ export class Application {
                       (await this.libraryStore.read()).standardSizes,
                     )
                   : await this.storage.load();
+              // Agent branches are secondary; they never block opening.
+              const branches =
+                request.name === 'project.open'
+                  ? await this.storage
+                      .loadBranches()
+                      .catch((error: unknown) => {
+                        console.error('Saved branches were not read', error);
+                        return [];
+                      })
+                  : [];
               if (request.name === 'project.create')
                 await this.storage.initialize(project);
               await this.messaging.bind(project.id);
-              this.attach(project);
+              this.attach(project, branches);
               this.projectPath = path;
               if (!this.native) {
                 this.recentBrowserPath = path;
@@ -961,6 +1043,12 @@ export class Application {
               throw new Error(
                 'Finish or cancel the current drawing or editor draft before closing the project',
               );
+            // Keep the project open rather than drop agent branch edits.
+            await this.session?.flushBranches().catch((error: unknown) => {
+              throw new Error(
+                `${error instanceof Error ? error.message : String(error)}. The project stays open so those edits are kept. Try closing again, or quit Bluewing to drop them.`,
+              );
+            });
             // Capture workers before UI teardown aborts its renders, then detach
             // immediately so queued previews cannot reopen PDFs during cleanup.
             this.pageImages.clear();
@@ -986,7 +1074,7 @@ export class Application {
             break;
           }
           case 'sheet.render': {
-            const project = this.projectFor(request.takeoffId);
+            const project = projectFor(request.takeoffId);
             if (!project) throw new Error('Open a project first');
             const rendered = await renderImage(project, this.pdf, {
               ...(payload as unknown as RenderOptions),
@@ -1000,7 +1088,7 @@ export class Application {
             );
             data = { path, ...rendered.metadata };
             if (request.origin === 'cli')
-              data = shown(data as object, {
+              data = publish(data as object, {
                 projectId: project.id,
                 takeoffId: project.takeoffId ?? mainId(project),
                 revision: project.revision,
@@ -1058,17 +1146,29 @@ export class Application {
             throw new Error('Unknown application command');
         }
       const observation = this.session?.observation;
+      // Merging or discarding closes the branch, so those report live.
+      if (
+        !branchInfo &&
+        branchName !== undefined &&
+        !['branch.merge', 'branch.discard'].includes(request.name)
+      )
+        branchInfo = this.branchInfo(branchName);
       const reportSelection = [
         'connect',
         'takeoff.list',
         'takeoff.select',
       ].includes(request.name);
+      const onBranch = view && branchInfo;
       const root =
-        reportSelection || scoped ? this.session?.project : undefined;
+        reportSelection || scoped
+          ? onBranch
+            ? view.session.project
+            : this.session?.project
+          : undefined;
+      const selection = onBranch ? branchTakeoffId : this.cliTakeoffId;
       const contextTakeoff =
         reportSelection && root
-          ? (root.takeoffs[this.cliTakeoffId ?? ''] ??
-            root.takeoffs[mainId(root)])
+          ? (root.takeoffs[selection ?? ''] ?? root.takeoffs[mainId(root)])
           : request.takeoffId
             ? root?.takeoffs[request.takeoffId]
             : undefined;
@@ -1084,7 +1184,9 @@ export class Application {
             }
           : {}),
         projectId: observation?.projectId ?? null,
-        revision: observation?.expectedRevision ?? null,
+        revision: branchInfo?.revision ?? observation?.expectedRevision ?? null,
+        ...(branchInfo ? { branch: branchInfo } : {}),
+        ...(mergedFromRevision === undefined ? {} : { mergedFromRevision }),
       };
     });
   }
@@ -1106,6 +1208,7 @@ export class Application {
   /** The project session cannot read the device library, so batches receive the copies. */
   private async resolveLibraryImports(
     request: ApplicationRequest,
+    projectFor: (id?: string) => Project | null,
   ): Promise<ApplicationRequest> {
     if (request.name !== 'batch' && request.name !== 'preview') return request;
     const payload = request.payload as { commands: CommandCall[] };
@@ -1117,7 +1220,7 @@ export class Application {
     );
     if (!definition) throw new Error('Unknown command assembly.import');
     const ids = new Set(
-      Object.keys(this.projectFor(request.takeoffId)?.recipes ?? {}),
+      Object.keys(projectFor(request.takeoffId)?.recipes ?? {}),
     );
     const commands = payload.commands.map((call, index) => {
       if (call.name !== 'assembly.import') return call;

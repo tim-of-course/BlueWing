@@ -1,5 +1,5 @@
 import { validateProject } from '../core/commands';
-import type { PersistencePort, Project } from '../core/types';
+import type { BranchWrite, PersistencePort, Project } from '../core/types';
 
 /** Random access to a source asset without transferring its complete contents. */
 export interface AssetRange {
@@ -18,12 +18,17 @@ export interface Asset {
 export interface ProjectStorage extends PersistencePort {
   open(path: string, create: boolean): Promise<void>;
   load(): Promise<Project>;
+  /** Saved agent branch checkpoints; unreadable rows are skipped. */
+  loadBranches(): Promise<unknown[]>;
+  saveBranches(writes: BranchWrite[]): Promise<void>;
   initialize(project: Project): Promise<void>;
   stageAsset(asset: Asset): void;
   discardStagedAssets(): void;
   readAsset(id: string): Promise<Uint8Array>;
   close(): Promise<void>;
 }
+/** Branch checkpoints share the records table but are not project records. */
+export const branchCollection = 'branches';
 export const collections = [
   'takeoffs',
   'sheets',

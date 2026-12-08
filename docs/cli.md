@@ -35,9 +35,11 @@ bluewing project.rename '{"projectId":"PROJECT_ID","expectedRevision":0,"payload
 bluewing project.import '{"projectId":"PROJECT_ID","expectedRevision":1,"payload":{"path":"/absolute/path/plans.pdf"}}'
 ```
 
-For longer requests, use `bluewing <command> --stdin` and send the same JSON through standard input. A success response includes `ok`, `data`, `projectId`, and `revision`. A `PROJECT_CONFLICT` exits with status 3 and reports the current project ID and revision. Supply any missing mutation fields from your observation. For a stale revision, reread the records you are editing, merge your changes, and submit with the new revision. If the project ID differs, stop and reconnect to the intended project. Other command errors exit with status 1.
+For longer requests, use `bluewing <command> --stdin` and send the same JSON through standard input. A success response includes `ok`, `data`, `projectId`, and `revision`. A `PROJECT_CONFLICT` exits with status 3 and reports the current project ID and revision. Supply any missing mutation fields from your observation. If the project ID differs, stop and reconnect to the intended project. Other command errors exit with status 1.
 
-`batch` takes `payload.commands`, an array of `{name,payload}` commands, and saves them as one revision and one undo step. `preview` evaluates the same array without saving. Its response data contains the ordered operation results in `data`, material deltas in `quantityChanges`, and the resulting `calculationComplete`, `constructionComplete`, and `diagnostics`. Set `payload.includeProject` to `true` for the temporary project. Neither command accepts nested batches or history operations. `history.undo` and `history.redo` use the shared UI history and advance the revision.
+An edit with a stale `expectedRevision` from the last 50 revisions runs against the revision you observed and merges with the edits saved since. It succeeds when no later edit changed the same fields, and the response includes `mergedFromRevision`. Group memberships and other ID lists merge additions and removals. The merged edit is one undo step. A conflict lists each field in `error.conflicts` as `path`, `base`, `incoming` (your value) and `live`. It also occurs when your edit fails against the older revision or the combined result would be invalid. Reread those records, merge your changes, and submit with the new revision. Undo, redo and older revisions always conflict.
+
+`batch` takes `payload.commands`, an array of `{name,payload}` commands, and saves them as one revision and one undo step. `preview` evaluates the same array without saving. Its response data contains the ordered operation results in `data`, material deltas in `quantityChanges`, and the resulting `calculationComplete`, `constructionComplete`, and `diagnostics`. Set `payload.includeProject` to `true` for the temporary project. Neither command accepts nested batches, history operations or branch commands. `history.undo` and `history.redo` use the shared UI history and advance the revision.
 
 A failed child is identified by its zero-based `commands` index and command name. `assembly.import` can run inside a batch or preview; Bluewing copies the library definition before the batch starts, so later children can assign it. Run other application commands, such as library edits, renders and exports, on their own. Final validation checks the combined draft before saving.
 
@@ -60,6 +62,28 @@ bluewing quantities.exportEstiMaker '{"payload":{"path":"/absolute/path/estimate
 `web.stage` accepts a manifest URL and verifies the complete web release before caching it. `web.activate` accepts the staged version and reloads the web application after acknowledging the terminal response. Close the project and finish or cancel drafts first. These commands do not rebuild the Rust shell.
 
 Assembly definitions, the device-local global library, per-object inputs, and piece schedules are documented in [Assemblies](assemblies.md#cli-and-storage). `assembly.put` and `assembly.delete` extend the existing recipe command path. `library.inspect` works without a project; library writes use `expectedLibraryRevision` in their payload.
+
+## Branches for parallel agents
+
+Agents working at the same time, such as sub-agents of one lead agent, can each edit a private branch and merge it into the live project when done. The user does not approve merges; Wingman lists each merge as one change.
+
+```sh
+bluewing branch.start '{"projectId":"PROJECT_ID","payload":{"name":"framing-l2"}}'
+bluewing group.put '{"branch":"framing-l2","projectId":"PROJECT_ID","expectedRevision":0,"payload":{"id":"walls-l2","name":"Level 2 walls","geometryIds":[]}}'
+bluewing branch.diff '{"branch":"framing-l2"}'
+bluewing branch.merge '{"branch":"framing-l2","projectId":"PROJECT_ID","expectedRevision":1}'
+```
+
+Add `"branch"` to every request after `branch.start`, including reads, quantities, exports and renders. Branch revisions start at 0 and count the branch's own edits, so `expectedRevision` and the response `revision` refer to the branch. Responses also include a `branch` object with `baseRevision`, `liveRevision`, `edits` and `unsavedEdits`. `takeoff.select` sets the branch's own takeoff. `history.undo` and `history.redo` undo and redo the branch's edits. Branch renders write their files but are not published to Wingman. PDF import, project create/open/close/backup, web updates, messages, Wingman and performance commands, and device library changes run only on live, so send them without `branch`.
+
+- `branch.diff` lists changed records in `changes`, field `conflicts` with live edits made since the branch started, and `mergeable`. It includes `invalid` when merging would break a reference, and the `quantityChanges` a merge would make to the request's takeoff.
+- `branch.merge` saves the branch as one live revision and one undo step labelled `branch.merge`, then closes the branch. Fields changed on only one side combine, and ID lists merge additions and removals. Fields that both sides changed to different values return `MERGE_CONFLICT` (exit status 3) with `error.conflicts`, and nothing is saved. Edit the branch and merge again, or run `branch.rebase`.
+- `branch.rebase` moves the branch onto the current live project, keeping the branch's value for each conflicting field. Where one side deleted a record or field that the other changed, the live version stays, so deleting a phase never moves live drawing into Main. It returns those fields in `conflicts` and clears the branch's undo history.
+- `branch.discard` closes a branch without applying it. `branch.list` shows open branches and `branch.log` lists a branch's edits.
+
+Branches are saved in the project file as checkpoints: when started, after every 10 edits, within a minute of any unsaved edit, on rebase and takeoff selection, and when the project closes. If a checkpoint cannot be saved, `project.close` fails and the project stays open. After a crash, reopening restores each branch from its last checkpoint; later edits are lost. Up to eight branches stay in memory. Others are saved and reload on their next request without their undo history.
+
+A reloaded branch takes in live edits made since it was saved, keeping the branch's values, and the conflicts still show in `branch.diff` and `branch.merge`. When live has changed, reloading adds one to the branch revision, so requests based on earlier reads fail as stale. A restored branch that refers to records since removed from live reports a `problem` until an edit fixes it. A new branch that reuses a closed branch's name continues from that branch's revision. Up to 50 branches can be open.
 
 ## Permanent sheet annotations
 

@@ -167,7 +167,7 @@ void test('short introduction points to real commands without the full schemas',
   for (const group of Object.values(guide.commands))
     for (const command of group.split(', '))
       assert.ok(names.has(command), command);
-  assert.ok(JSON.stringify(guide).length < 3000);
+  assert.ok(JSON.stringify(guide).length < 3300);
   assert.match(cliIntroduction(null).start, /Open or create/);
 });
 void test('estimating skill resolves the project file folder', () => {

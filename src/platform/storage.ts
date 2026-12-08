@@ -1,12 +1,13 @@
 import { invoke } from '@tauri-apps/api/core';
 import { validateProject } from '../core/commands';
-import type { Project } from '../core/types';
+import type { BranchWrite, Project } from '../core/types';
 import { encodeBase64 } from './base64';
 import { BrowserStorage } from './browser-storage';
 import { nativeRange } from './native-bytes';
 
 import {
   StagedStorage,
+  branchCollection,
   checkSave,
   collections,
   recordChanges,
@@ -164,6 +165,37 @@ export class NativeStorage extends StagedStorage implements ProjectStorage {
       );
     return statements;
   }
+  private branchWrites(writes: BranchWrite[] = []): Statement[] {
+    return writes.map(({ name, checkpoint }) =>
+      checkpoint === null
+        ? {
+            sql: 'DELETE FROM records WHERE collection=? AND id=?',
+            params: [branchCollection, name],
+          }
+        : {
+            sql: 'INSERT INTO records(collection,id,data) VALUES(?,?,?) ON CONFLICT(collection,id) DO UPDATE SET data=excluded.data',
+            params: [branchCollection, name, JSON.stringify(checkpoint)],
+          },
+    );
+  }
+  async loadBranches(): Promise<unknown[]> {
+    const rows = await this.query(
+      'SELECT data FROM records WHERE collection=?',
+      [branchCollection],
+    );
+    return rows.flatMap((row) => {
+      try {
+        return typeof row.data === 'string'
+          ? [JSON.parse(row.data) as unknown]
+          : [];
+      } catch {
+        return [];
+      }
+    });
+  }
+  async saveBranches(writes: BranchWrite[]): Promise<void> {
+    if (writes.length) await this.transaction(this.branchWrites(writes));
+  }
   async initialize(project: Project): Promise<void> {
     validateProject(project);
     await this.transaction([
@@ -180,7 +212,11 @@ export class NativeStorage extends StagedStorage implements ProjectStorage {
     ]);
     this.discardStagedAssets();
   }
-  async save(previous: Project, next: Project): Promise<void> {
+  async save(
+    previous: Project,
+    next: Project,
+    branches?: BranchWrite[],
+  ): Promise<void> {
     checkSave(previous, next);
     // CHECK rejects stale revisions (and missing metadata) inside the same transaction.
     await this.transaction([
@@ -196,6 +232,7 @@ export class NativeStorage extends StagedStorage implements ProjectStorage {
         ],
       },
       ...this.writes(previous, next),
+      ...this.branchWrites(branches),
     ]);
     this.discardStagedAssets();
   }
