@@ -3,7 +3,7 @@ use serde_json::{Value, json};
 use std::{
     collections::HashMap,
     fs::{self, File, OpenOptions},
-    io::{self, BufRead, BufReader, Write},
+    io::{self, BufRead, BufReader, BufWriter, Write},
     net::{TcpListener, TcpStream},
     path::PathBuf,
     sync::{
@@ -84,6 +84,14 @@ pub struct Reply {
     pub response: Value,
     pub exit_code: i32,
 }
+
+fn write_reply(stream: &mut TcpStream, reply: &Reply) -> Result<(), String> {
+    let mut writer = BufWriter::new(stream);
+    serde_json::to_writer(&mut writer, reply).map_err(|e| e.to_string())?;
+    writer.write_all(b"\n").map_err(|e| e.to_string())?;
+    writer.flush().map_err(|e| e.to_string())
+}
+
 pub struct Bridge {
     pub ready: AtomicBool,
     pub data_dir: PathBuf,
@@ -175,8 +183,7 @@ impl Bridge {
             response: json!({"error":error}),
             exit_code: 1,
         });
-        serde_json::to_writer(&mut stream, &reply).map_err(|e| e.to_string())?;
-        stream.write_all(b"\n").map_err(|e| e.to_string())
+        write_reply(&mut stream, &reply)
     }
     pub fn respond(&self, id: &str, reply: Reply) -> Result<(), String> {
         self.pending
@@ -227,7 +234,11 @@ fn exchange(
     stream
         .set_write_timeout(Some(timeout))
         .map_err(|e| e.to_string())?;
-    write_request(&mut stream, &request)?;
+    {
+        let mut writer = BufWriter::new(&mut stream);
+        write_request(&mut writer, &request)?;
+        writer.flush().map_err(|e| e.to_string())?;
+    }
     let mut line = String::new();
     BufReader::new(stream)
         .read_line(&mut line)
@@ -238,6 +249,42 @@ fn exchange(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn buffered_frames_round_trip_before_either_peer_disconnects() {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let endpoint = Endpoint {
+            port: listener.local_addr().unwrap().port(),
+            token: "session".into(),
+        };
+        let timeout = Duration::from_secs(5);
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            stream.set_read_timeout(Some(timeout)).unwrap();
+            stream.set_write_timeout(Some(timeout)).unwrap();
+            let request = read_request(BufReader::new(&stream)).unwrap();
+            assert_eq!(request.token, "session");
+            assert_eq!(request.args, ["echo"]);
+            let reply = Reply {
+                response: json!({"echo": request.input.unwrap()}),
+                exit_code: 3,
+            };
+            write_reply(&mut stream, &reply).unwrap();
+            // Keep the socket open so only the reply newline can complete the exchange.
+            assert!(BufReader::new(stream).fill_buf().unwrap().is_empty());
+        });
+        let payload = "a quoted \"line\"\n".repeat(1024);
+        let reply = exchange(
+            &endpoint,
+            vec!["echo".into()],
+            Some(payload.clone()),
+            timeout,
+        )
+        .unwrap();
+        assert_eq!(reply.response, json!({"echo": payload}));
+        assert_eq!(reply.exit_code, 3);
+        server.join().unwrap();
+    }
 
     #[test]
     fn launcher_counts_escaped_utf8_json_and_the_newline() {

@@ -149,10 +149,13 @@ function cancel(id: number): void {
   if (job.stage === 'queued') post({ type: 'render-settled', id });
 }
 
+/** A busy encoder holds back only jobs that will also need to encode. */
 function nextJob(): RenderJob | undefined {
+  const encoding = encodingJobs < MAX_ENCODING_JOBS;
   let next: RenderJob | undefined;
   for (const job of jobs.values()) {
     if (job.stage !== 'queued' || job.paused || job.cancelled) continue;
+    if (job.encode && !encoding) continue;
     if (!next || job.priority > next.priority) next = job;
   }
   return next;
@@ -336,7 +339,8 @@ async function pump(): Promise<void> {
     let job: RenderJob | undefined;
     // Cancelled encoders retain their slot until convertToBlob releases pixels.
     // Bound canvas memory while delivering each raster before its own PNG work.
-    while (encodingJobs < MAX_ENCODING_JOBS && (job = nextJob())) {
+    // Raster-only crops never encode, so they proceed beside a busy encoder.
+    while ((job = nextJob())) {
       active = job;
       job.preempted = false;
       job.stage = 'drawing';

@@ -99,6 +99,7 @@ export class PageImages {
   private backgroundRunning = false;
   private foreground = 0;
   private suspended = false;
+  private held = false;
   private userPaused = false;
   private notBefore = 0;
   private epoch = 0;
@@ -122,7 +123,8 @@ export class PageImages {
       total: this.total,
       completed: this.prepared.size,
       failed: this.failed.size,
-      running: this.backgroundRunning || this.queue.length > 0,
+      // Held work waits for a person, so nothing is running or about to run.
+      running: this.backgroundRunning || (this.queue.length > 0 && !this.held),
       paused: this.userPaused,
     };
   }
@@ -297,8 +299,15 @@ export class PageImages {
     }
   }
 
-  prepare(sheets: Sheet[], activeId: string | null, suspended = false) {
+  /** `suspended` briefly defers queued work; `held` waits until a person is present. */
+  prepare(
+    sheets: Sheet[],
+    activeId: string | null,
+    suspended = false,
+    held = false,
+  ) {
     this.suspended = suspended;
+    this.held = held;
     const ordered = [...sheets].sort(
       (a, b) => (a.order ?? a.pageIndex) - (b.order ?? b.pageIndex),
     );
@@ -603,6 +612,7 @@ export class PageImages {
   private paused() {
     return (
       this.suspended ||
+      this.held ||
       this.userPaused ||
       this.foreground > 0 ||
       performance.now() < this.notBefore
@@ -613,6 +623,7 @@ export class PageImages {
       this.backgroundRunning ||
       this.foreground ||
       this.suspended ||
+      this.held ||
       this.userPaused ||
       this.cancelScheduled ||
       !this.queue.length

@@ -327,19 +327,25 @@ export function createWorkspace(
         ),
     },
   );
+  // Unattended sessions prepare only pages that are actually displayed.
+  const [humanPresent, setHumanPresent] = createSignal(false, {
+    name: 'workspace.humanPresent',
+  });
   createEffect(
     () => ({
       sheets: cacheSheets(),
       activeId: activeSheetId(),
       suspended: busy(),
+      held: !humanPresent(),
     }),
-    ({ sheets, activeId, suspended }) => {
-      app.pageImages.prepare(sheets, activeId, suspended);
+    ({ sheets, activeId, suspended, held }) => {
+      app.pageImages.prepare(sheets, activeId, suspended, held);
     },
     { name: 'workspace.preparePages' },
   );
   onSettled(() => {
     const defer = () => {
+      setHumanPresent(true);
       app.pageImages.deferPreparation();
     };
     const events = ['pointerdown', 'keydown', 'wheel'] as const;

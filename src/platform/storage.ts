@@ -217,7 +217,11 @@ export class NativeStorage extends StagedStorage implements ProjectStorage {
     next: Project,
     branches?: BranchWrite[],
   ): Promise<void> {
-    checkSave(previous, next);
+    checkSave(
+      previous,
+      next,
+      this.save === NativeStorage.prototype.save ? this : undefined,
+    );
     // CHECK rejects stale revisions (and missing metadata) inside the same transaction.
     await this.transaction([
       {

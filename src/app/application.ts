@@ -1,4 +1,4 @@
-import { takeoffProject, mainId, requireTakeoff } from '../core/takeoffs';
+import { takeoffProject, mainId } from '../core/takeoffs';
 import { calculateSnapshot } from '../core/calculation-state';
 import { invoke } from '@tauri-apps/api/core';
 import {
@@ -20,6 +20,7 @@ import type {
   AssemblyLibrary,
   BranchInfo,
   CommandCall,
+  CommandResult,
   Project,
   Sheet,
 } from '../core/types';
@@ -101,6 +102,15 @@ function isTakeoffScoped(request: ApplicationRequest) {
       'calibration' in request.payload)
   );
 }
+/** Checks a takeoff like requireTakeoff, without copying the project. */
+function requireTakeoffIn(
+  session: Pick<ProjectSession, 'takeoffInfo'>,
+  id: string,
+) {
+  const takeoff = session.takeoffInfo(id);
+  if (!takeoff) throw new Error(`Unknown takeoff ${id}`);
+  return takeoff;
+}
 /** These act on the project file, the app or the device library, so a branch cannot run them. */
 const liveOnly =
   /^(project\.(create|open|close|import|backup)|web\.(stage|activate)|branch\.(start|list)|messages\.\w+|wingman\.\w+|performance\.\w+|library\.(put|delete|addStarters|sizes\.put))$/;
@@ -110,6 +120,9 @@ export class Application {
   readonly messaging: Messaging;
   cliConnection: CliConnection | null = null;
   lastCliContact: number | null = null;
+  /** The contact time listeners last received. */
+  private publishedCliContact: number | null = null;
+  private cliContactTimer: ReturnType<typeof setTimeout> | undefined;
   private runningCliCommands = 0;
   get cliExecuting(): boolean {
     return this.runningCliCommands > 0;
@@ -133,7 +146,7 @@ export class Application {
       throw new Error(
         'Finish or cancel the current input before switching takeoffs',
       );
-    requireTakeoff(this.session.project, id);
+    requireTakeoffIn(this.session, id);
     this.activeTakeoffId = id;
     this.disposeConstructionRenderer();
     this.publish();
@@ -196,9 +209,15 @@ export class Application {
   }
   calculate() {
     if (!this.session) throw new Error('Open or create a project first');
-    const project = this.project;
-    if (!project) throw new Error('Open a project first');
-    return this.session.calculationFor(project.takeoffId ?? mainId(project));
+    const id =
+      this.activeTakeoffId && this.session.hasTakeoff(this.activeTakeoffId)
+        ? this.activeTakeoffId
+        : this.session.mainTakeoffId;
+    return this.session.calculationFor(id);
+  }
+  /** The open project's identity and revision, without copying it. */
+  get observation(): Observation | null {
+    return this.session?.observation ?? null;
   }
   observe(): Observation {
     const observation = this.session?.observation;
@@ -219,6 +238,7 @@ export class Application {
     this.constructionRenderer = null;
   }
   private publish() {
+    this.publishedCliContact = this.lastCliContact;
     this.listeners.forEach((listener) => {
       listener();
     });
@@ -227,33 +247,50 @@ export class Application {
   private shown(data: object, visual: WingmanVisual): object {
     this.presentation?.publish(visual);
     if (visual.takeoffId === this.activeTakeoffId) return data;
-    const takeoffs = this.session?.project.takeoffs;
-    const viewed = takeoffs?.[this.activeTakeoffId ?? '']?.name;
-    const rendered = takeoffs?.[visual.takeoffId]?.name;
+    const viewed = this.session?.takeoffName(this.activeTakeoffId ?? '');
+    const rendered = this.session?.takeoffName(visual.takeoffId);
     return {
       ...data,
       notShownToUser: `You rendered ${rendered ?? visual.takeoffId}. The estimator is viewing a different takeoff (${viewed ?? 'unknown'}). The view is logged under Rendered in Wingman and can be opened there.`,
     };
   }
+  /**
+   * Wingman shows contact to the second and refreshes every 5 seconds, so one
+   * status update can carry several contacts. A command that starts or
+   * finishes publishes the latest contact with its Working state.
+   */
   recordCliContact(): void {
     if (!this.session) return;
     this.lastCliContact = Date.now();
-    this.publish();
+    if (
+      this.cliExecuting ||
+      this.cliContactTimer ||
+      (this.publishedCliContact !== null &&
+        this.lastCliContact - this.publishedCliContact < 1000)
+    )
+      return;
+    // Wait one task so a command that starts right away publishes once.
+    this.cliContactTimer = setTimeout(() => {
+      this.cliContactTimer = undefined;
+      if (this.session && this.lastCliContact !== this.publishedCliContact)
+        this.publish();
+    });
   }
   private attach(project: Project, branches: readonly unknown[] = []) {
     this.textPrefetch.clear();
     this.annotationsVisible = true;
     this.activeTakeoffId = mainId(project);
     this.cliTakeoffId = mainId(project);
-    this.session = new ProjectSession(project, this.storage);
-    this.session.restoreBranches(branches);
-    this.session.subscribe((accepted) => {
-      if (!this.activeTakeoffId || !accepted.takeoffs[this.activeTakeoffId]) {
-        this.activeTakeoffId = mainId(accepted);
+    const session = new ProjectSession(project, this.storage);
+    this.session = session;
+    session.restoreBranches(branches);
+    session.onChange(() => {
+      if (!this.activeTakeoffId || !session.hasTakeoff(this.activeTakeoffId)) {
+        this.activeTakeoffId = session.mainTakeoffId;
         this.disposeConstructionRenderer();
       }
-      if (!this.cliTakeoffId || !accepted.takeoffs[this.cliTakeoffId])
-        this.cliTakeoffId = mainId(accepted);
+      if (!this.cliTakeoffId || !session.hasTakeoff(this.cliTakeoffId))
+        this.cliTakeoffId = session.mainTakeoffId;
       this.publish();
     });
     this.publish();
@@ -411,20 +448,18 @@ export class Application {
       performance ? operation() : this.schedule(operation);
     const schedule =
       request.origin === 'cli'
-        ? (operation: () => Promise<ApplicationResult>) =>
-            this.messaging.scheduleCli(enqueue, async () => {
-              if (!session || session !== this.session) return operation();
-              this.runningCliCommands++;
-              this.publish();
-              try {
-                return await operation();
-              } finally {
-                if (session === this.session) {
-                  this.runningCliCommands--;
-                  this.publish();
-                }
-              }
-            })
+        ? async (operation: () => Promise<ApplicationResult>) => {
+            if (!session) return this.messaging.scheduleCli(enqueue, operation);
+            // Queued CLI work counts as Working, so overlapping requests
+            // publish one start and one finish.
+            if (this.runningCliCommands++ === 0) this.publish();
+            try {
+              return await this.messaging.scheduleCli(enqueue, operation);
+            } finally {
+              if (session === this.session && --this.runningCliCommands === 0)
+                this.publish();
+            }
+          }
         : enqueue;
     if (performance) return schedule(() => this.dispatchPerformance(request));
     return schedule(async () => {
@@ -466,15 +501,17 @@ export class Application {
         );
       const scoped = isTakeoffScoped(request);
       if (scoped && this.session) {
-        const root = view ? view.session.project : this.session.project;
+        const target = view ? view.session : this.session;
         const selected = view
           ? view.takeoffId
           : request.origin === 'cli'
             ? this.cliTakeoffId
             : this.activeTakeoffId;
         request.takeoffId ??=
-          selected && root.takeoffs[selected] ? selected : mainId(root);
-        requireTakeoff(root, request.takeoffId);
+          selected && target.hasTakeoff(selected)
+            ? selected
+            : target.mainTakeoffId;
+        requireTakeoffIn(target, request.takeoffId);
       }
       let branchInfo: BranchInfo | undefined;
       let mergedFromRevision: number | undefined;
@@ -513,23 +550,29 @@ export class Application {
         };
       else if (!isApplication) {
         if (!this.session) throw new Error('Open or create a project first');
-        const result = await this.session
-          .dispatch({
-            ...(view ? view.session.observation : this.observe()),
-            ...(await this.resolveLibraryImports(request, projectFor)),
-          })
-          .catch((error: unknown) => {
-            if (
-              error instanceof BatchChildError &&
-              applicationCommands.some((entry) => entry.name === error.command)
-            )
-              throw new BatchChildError(
-                error.index,
-                error.command,
-                `Run ${error.command} on its own before the batch.`,
-              );
-            throw error;
-          });
+        const call = {
+          ...(view ? view.session.observation : this.observe()),
+          ...(await this.resolveLibraryImports(request, projectFor)),
+        };
+        // Only a preview that asks for its project needs a copy of one.
+        const pending: Promise<
+          Omit<CommandResult, 'project'> & { project?: Project }
+        > =
+          request.name === 'preview' && payload.includeProject === true
+            ? this.session.dispatch(call)
+            : this.session.dispatchWithoutProject(call);
+        const result = await pending.catch((error: unknown) => {
+          if (
+            error instanceof BatchChildError &&
+            applicationCommands.some((entry) => entry.name === error.command)
+          )
+            throw new BatchChildError(
+              error.index,
+              error.command,
+              `Run ${error.command} on its own before the batch.`,
+            );
+          throw error;
+        });
         branchInfo = result.branch;
         mergedFromRevision = result.mergedFromRevision;
         data = result.preview
@@ -646,8 +689,8 @@ export class Application {
             break;
           case 'takeoff.select': {
             if (!this.session) throw new Error('Open a project first');
-            const selected = requireTakeoff(
-              view ? view.session.project : this.session.project,
+            const selected = requireTakeoffIn(
+              view ? view.session : this.session,
               payload.id as string,
             );
             if (branchName !== undefined) {
@@ -696,6 +739,8 @@ export class Application {
             const project = projectFor(request.takeoffId);
             const snippet = project?.review?.snippets[payload.id as string];
             if (!project || !snippet) throw new Error('Snippet not found');
+            // The CLI waits on this render, so background preparation yields.
+            this.pageImages.deferPreparation();
             const image = await renderImage(project, this.pdf, {
               ...snippet,
               highlightIds: snippet.geometryIds,
@@ -1076,6 +1121,8 @@ export class Application {
           case 'sheet.render': {
             const project = projectFor(request.takeoffId);
             if (!project) throw new Error('Open a project first');
+            // The CLI waits on this render, so background preparation yields.
+            this.pageImages.deferPreparation();
             const rendered = await renderImage(project, this.pdf, {
               ...(payload as unknown as RenderOptions),
               showSheetAnnotations: this.annotationsVisible,
@@ -1159,30 +1206,23 @@ export class Application {
         'takeoff.select',
       ].includes(request.name);
       const onBranch = view && branchInfo;
-      const root =
+      const target =
         reportSelection || scoped
           ? onBranch
-            ? view.session.project
-            : this.session?.project
+            ? view.session
+            : this.session
           : undefined;
       const selection = onBranch ? branchTakeoffId : this.cliTakeoffId;
       const contextTakeoff =
-        reportSelection && root
-          ? (root.takeoffs[selection ?? ''] ?? root.takeoffs[mainId(root)])
+        reportSelection && target
+          ? (target.takeoffInfo(selection ?? '') ??
+            target.takeoffInfo(target.mainTakeoffId))
           : request.takeoffId
-            ? root?.takeoffs[request.takeoffId]
+            ? target?.takeoffInfo(request.takeoffId)
             : undefined;
       return {
         data,
-        ...(contextTakeoff
-          ? {
-              takeoff: {
-                id: contextTakeoff.id,
-                name: contextTakeoff.name,
-                kind: contextTakeoff.kind,
-              },
-            }
-          : {}),
+        ...(contextTakeoff ? { takeoff: contextTakeoff } : {}),
         projectId: observation?.projectId ?? null,
         revision: branchInfo?.revision ?? observation?.expectedRevision ?? null,
         ...(branchInfo ? { branch: branchInfo } : {}),

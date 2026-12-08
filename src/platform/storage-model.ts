@@ -1,4 +1,5 @@
 import { validateProject } from '../core/commands';
+import { consumeValidatedProject } from '../core/session';
 import type { BranchWrite, PersistencePort, Project } from '../core/types';
 
 /** Random access to a source asset without transferring its complete contents. */
@@ -81,8 +82,14 @@ export function recordChanges(previous: Project | undefined, next: Project) {
       records.push({ collection: 'extensions', id, value: next[id] });
   return records;
 }
-export function checkSave(previous: Project, next: Project): void {
-  validateProject(next);
+/** Only the receiving adapter's original save method can reuse session validation. */
+export function checkSave(
+  previous: Project,
+  next: Project,
+  persistence?: PersistencePort,
+): void {
+  if (!persistence || !consumeValidatedProject(next, persistence))
+    validateProject(next);
   if (previous.id !== next.id || next.revision !== previous.revision + 1)
     throw new Error(
       'Save must retain project identity and advance revision by one',

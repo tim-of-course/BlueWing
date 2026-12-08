@@ -3,8 +3,12 @@ use std::io::Read;
 
 /// Escapes non-ASCII text so shells decoding with any code page read the same JSON.
 fn ascii_json(value: &serde_json::Value) -> String {
-    let mut out = String::new();
-    for c in value.to_string().chars() {
+    let text = value.to_string();
+    if text.is_ascii() {
+        return text;
+    }
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
         if c.is_ascii() {
             out.push(c);
         } else {
@@ -46,6 +50,12 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::ascii_json;
+
+    #[test]
+    fn ascii_json_preserves_escaped_ascii_text() {
+        let value = serde_json::json!({"text": "\"quote\"\\path\nline"});
+        assert_eq!(ascii_json(&value), r#"{"text":"\"quote\"\\path\nline"}"#);
+    }
 
     #[test]
     fn non_ascii_text_round_trips_as_ascii() {

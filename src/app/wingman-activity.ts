@@ -2,6 +2,7 @@ import { resolveConstruction } from '../core/applied-assemblies';
 import { registry } from './registry';
 import { constructionTargets } from './wingman-types';
 import type { CommandCall, Project } from '../core/types';
+import type { ConstructionData } from '../core/construction-types';
 import type {
   ActivityCategory,
   ActivityTarget,
@@ -42,10 +43,16 @@ export function constructionKind(kind: string) {
     ? constructionTargets[kind as keyof typeof constructionTargets]
     : undefined;
 }
+/** Resolves construction at most once, and only when a target needs it. */
+function lazyConstruction(project: Project) {
+  let resolved: ConstructionData | undefined;
+  return () => (resolved ??= resolveConstruction(project));
+}
 export function activityEntity(
   project: Project,
   kind: ActivityTarget['kind'],
   id: string,
+  construction: () => ConstructionData = () => resolveConstruction(project),
 ) {
   switch (kind) {
     case 'sheet':
@@ -66,13 +73,14 @@ export function activityEntity(
     case 'ceiling':
     case 'level':
     case 'placement':
-      return resolveConstruction(project)[constructionTargets[kind]][id];
+      return construction()[constructionTargets[kind]][id];
   }
 }
 export function changedTargets(
   call: CommandCall,
   data: unknown,
   project: Project,
+  construction = lazyConstruction(project),
 ): ActivityTarget[] {
   const payload = record(call.payload);
   const result = record(data);
@@ -80,7 +88,7 @@ export function changedTargets(
     const commands = payload.commands as CommandCall[];
     return data.flatMap((child, index) =>
       commands[index] && edits.has(commands[index].name)
-        ? changedTargets(commands[index], child, project)
+        ? changedTargets(commands[index], child, project, construction)
         : [],
     );
   }
@@ -88,7 +96,7 @@ export function changedTargets(
   const targets: ActivityTarget[] = [];
   function add(kind: ActivityTarget['kind'], id: unknown) {
     if (typeof id !== 'string') return;
-    const item = activityEntity(project, kind, id);
+    const item = activityEntity(project, kind, id, construction);
     if (item)
       targets.push({
         kind,

@@ -227,7 +227,11 @@ export class BrowserStorage extends StagedStorage implements ProjectStorage {
     next: Project,
     branches?: BranchWrite[],
   ): Promise<void> {
-    checkSave(previous, next);
+    checkSave(
+      previous,
+      next,
+      this.save === BrowserStorage.prototype.save ? this : undefined,
+    );
     return this.persist(previous, next, branches);
   }
   async readAsset(id: string): Promise<Uint8Array> {

@@ -26,6 +26,7 @@ import type {
   CommandResult,
   PersistencePort,
   Project,
+  Takeoff,
 } from './types';
 
 const collections = [
@@ -278,7 +279,21 @@ const branchLimit = 50;
 const checkpointEdits = 10;
 const checkpointMs = 60_000;
 const branchLogLimit = 200;
+// Execution retains its project internally until the public caller requests a snapshot.
+type SessionResult = [project: Project, result: Omit<CommandResult, 'project'>];
+
 const memory: PersistencePort = { save: () => Promise.resolve() };
+// Only the save implementation that received the validated copy can consume it.
+const validatedSaves = new WeakMap<Project, PersistencePort>();
+export function consumeValidatedProject(
+  project: Project,
+  persistence: PersistencePort,
+): boolean {
+  return (
+    validatedSaves.get(project) === persistence &&
+    validatedSaves.delete(project)
+  );
+}
 
 export interface BranchLogEntry {
   revision: number;
@@ -321,7 +336,16 @@ interface Branch {
   stored: BranchCheckpoint | undefined;
 }
 export interface BranchView {
-  session: Pick<ProjectSession, 'project' | 'observation' | 'calculationFor'>;
+  session: Pick<
+    ProjectSession,
+    | 'project'
+    | 'observation'
+    | 'calculationFor'
+    | 'mainTakeoffId'
+    | 'hasTakeoff'
+    | 'takeoffInfo'
+    | 'takeoffName'
+  >;
   takeoffId: string | undefined;
 }
 
@@ -370,6 +394,7 @@ export class ProjectSession {
   #closedBranches = new Map<string, number>();
   #branchUse = 0;
   #listeners = new Set<(project: Project) => void>();
+  #changeListeners = new Set<() => void>();
   readonly #persistence: PersistencePort;
   readonly #historyLimit: number;
 
@@ -406,6 +431,17 @@ export class ProjectSession {
   takeoffName(id: string): string | undefined {
     return this.#project.takeoffs[id]?.name;
   }
+  get mainTakeoffId(): string {
+    return mainId(this.#project);
+  }
+  hasTakeoff(id: string): boolean {
+    return Object.hasOwn(this.#project.takeoffs, id);
+  }
+  takeoffInfo(id: string): Pick<Takeoff, 'id' | 'name' | 'kind'> | undefined {
+    const takeoff = this.hasTakeoff(id) && this.#project.takeoffs[id];
+    if (!takeoff) return undefined;
+    return { id: takeoff.id, name: takeoff.name, kind: takeoff.kind };
+  }
   /** Command metadata does not need a copy of the project's drawing and recipes. */
   get observation(): Pick<CommandRequest, 'projectId' | 'expectedRevision'> {
     return {
@@ -435,7 +471,25 @@ export class ProjectSession {
       this.#listeners.delete(listener);
     };
   }
+  onChange(listener: () => void): () => void {
+    this.#changeListeners.add(listener);
+    return () => {
+      this.#changeListeners.delete(listener);
+    };
+  }
   dispatch(request: CommandRequest): Promise<CommandResult> {
+    return this.#dispatch(request).then(([project, result]) => ({
+      ...result,
+      // A preview is already a detached draft.
+      project: result.preview ? project : structuredClone(project),
+    }));
+  }
+  dispatchWithoutProject(
+    request: CommandRequest,
+  ): Promise<Omit<CommandResult, 'project'>> {
+    return this.#dispatch(request).then(([, result]) => result);
+  }
+  #dispatch(request: CommandRequest): Promise<SessionResult> {
     const captured = structuredClone(request);
     if (captured.name === 'takeoff.copyItems' && !captured.takeoffId)
       return Promise.reject(
@@ -548,7 +602,7 @@ export class ProjectSession {
     return this.#reconstruct(expectedRevision);
   }
 
-  async #execute(request: CommandRequest): Promise<CommandResult> {
+  async #execute(request: CommandRequest): Promise<SessionResult> {
     if (request.branch !== undefined || request.name.startsWith('branch.'))
       return this.#executeBranch(request);
     const base = this.#staleBase(request);
@@ -660,33 +714,36 @@ export class ProjectSession {
     }
     if (preview) {
       const after = readCalculation();
-      return {
-        project: next,
-        data,
-        changed,
-        preview,
-        previewStatus: {
-          calculationComplete: after.complete,
-          constructionComplete: after.model.complete,
-          diagnostics: [
-            ...structuredClone(after.model.diagnostics),
-            ...after.outputs
-              .filter(
-                (output) => output.modeling === 'estimate' && !output.complete,
-              )
-              .flatMap((output) =>
-                output.diagnostics.map((message) => ({
-                  assignmentId: output.assignmentId,
-                  outputId: output.outputId,
-                  message,
-                })),
-              ),
-          ],
+      return [
+        next,
+        {
+          data,
+          changed,
+          preview,
+          previewStatus: {
+            calculationComplete: after.complete,
+            constructionComplete: after.model.complete,
+            diagnostics: [
+              ...structuredClone(after.model.diagnostics),
+              ...after.outputs
+                .filter(
+                  (output) =>
+                    output.modeling === 'estimate' && !output.complete,
+                )
+                .flatMap((output) =>
+                  output.diagnostics.map((message) => ({
+                    assignmentId: output.assignmentId,
+                    outputId: output.outputId,
+                    message,
+                  })),
+                ),
+            ],
+          },
+          quantityChanges: structuredClone(
+            quantityChanges(beforePreview ?? this.calculation, after),
+          ),
         },
-        quantityChanges: structuredClone(
-          quantityChanges(beforePreview ?? this.calculation, after),
-        ),
-      };
+      ];
     }
     if (base && changed) {
       const { project: merged, conflicts } = mergeProjects(
@@ -716,11 +773,11 @@ export class ProjectSession {
       calculation = undefined;
     }
     if (!changed) {
-      if (base) return { project: this.project, data, changed, preview: false };
+      if (base) return [this.#project, { data, changed, preview: false }];
       if (!scoped) this.#calculation = calculation;
       else if (calculation && request.takeoffId)
         this.#takeoffCalculations.set(request.takeoffId, calculation);
-      return { project: structuredClone(next), data, changed, preview: false };
+      return [next, { data, changed, preview: false }];
     }
 
     const entry =
@@ -741,13 +798,15 @@ export class ProjectSession {
     if (scoped && calculation && request.takeoffId)
       this.#takeoffCalculations.set(request.takeoffId, calculation);
     this.#accepted(entry);
-    return {
-      project: this.project,
-      data,
-      changed: true,
-      preview: false,
-      ...(base ? { mergedFromRevision: base.revision } : {}),
-    };
+    return [
+      this.#project,
+      {
+        data,
+        changed: true,
+        preview: false,
+        ...(base ? { mergedFromRevision: base.revision } : {}),
+      },
+    ];
   }
 
   /** Records a saved edit for undo and stale-request merges. */
@@ -769,7 +828,7 @@ export class ProjectSession {
     if (this.#changes.length > this.#historyLimit) this.#changes.shift();
   }
 
-  async #travel(undo: boolean): Promise<CommandResult> {
+  async #travel(undo: boolean): Promise<SessionResult> {
     const source = undo ? this.#undo : this.#redo;
     const destination = undo ? this.#redo : this.#undo;
     const entry = source.at(-1);
@@ -781,12 +840,14 @@ export class ProjectSession {
     destination.push(entry);
     this.#log(entry, undo ? 'before' : 'after');
     this.#publish();
-    return {
-      project: this.project,
-      data: { label: entry.label, origin: entry.origin },
-      changed: true,
-      preview: false,
-    };
+    return [
+      this.#project,
+      {
+        data: { label: entry.label, origin: entry.origin },
+        changed: true,
+        preview: false,
+      },
+    ];
   }
 
   async #save(
@@ -796,10 +857,20 @@ export class ProjectSession {
     branches?: BranchWrite[],
   ): Promise<void> {
     next.revision = this.#project.revision + 1;
-    // Adapter code receives copies so it cannot alter accepted state or a pending history entry.
-    await (branches
-      ? this.#persistence.save(this.project, structuredClone(next), branches)
-      : this.#persistence.save(this.project, structuredClone(next)));
+    if (this.#persistence !== memory) {
+      // Keep accepted state and history isolated from the adapter.
+      const previous = this.project;
+      const copy = structuredClone(next);
+      if (next.takeoffId === undefined)
+        validatedSaves.set(copy, this.#persistence);
+      try {
+        await (branches
+          ? this.#persistence.save(previous, copy, branches)
+          : this.#persistence.save(previous, copy));
+      } finally {
+        validatedSaves.delete(copy);
+      }
+    }
     this.#project = next;
     // A reader may have warmed the accepted cache while persistence was pending.
     if (calculationChanged) this.#takeoffCalculations.clear();
@@ -820,6 +891,13 @@ export class ProjectSession {
         listener(this.project);
       } catch {
         /* A subscriber cannot turn an already committed save into a failed command. */
+      }
+    }
+    for (const listener of this.#changeListeners) {
+      try {
+        listener();
+      } catch {
+        /* The revision is already committed. */
       }
     }
   }
@@ -983,18 +1061,20 @@ export class ProjectSession {
     (branch.timer as unknown as { unref?: () => void }).unref?.();
   }
 
-  async #executeBranch(request: CommandRequest): Promise<CommandResult> {
+  async #executeBranch(request: CommandRequest): Promise<SessionResult> {
     const definition = validateCommand(request);
     if (request.branch === undefined) {
       checkObservation(this.observation, request);
       if (request.name === 'branch.start') return this.#startBranch(request);
       if (request.name === 'branch.list')
-        return {
-          project: this.project,
-          data: this.branches,
-          changed: false,
-          preview: false,
-        };
+        return [
+          this.#project,
+          {
+            data: this.branches,
+            changed: false,
+            preview: false,
+          },
+        ];
       throw new Error(
         `${request.name} needs the branch request field. Use branch.list to see open branches.`,
       );
@@ -1007,29 +1087,28 @@ export class ProjectSession {
     if (!request.name.startsWith('branch.')) {
       const call: CommandRequest = { ...request };
       delete call.branch;
-      const result = await head.dispatch(call).catch((error: unknown) => {
-        if (loaded.problem && error instanceof Error)
-          error.message += ` ${loaded.problem}`;
-        throw error;
-      });
+      const [project, result] = await head
+        .#enqueue(() => head.#execute(call))
+        .catch((error: unknown) => {
+          if (loaded.problem && error instanceof Error)
+            error.message += ` ${loaded.problem}`;
+          throw error;
+        });
       if (result.changed && !result.preview) {
         this.#record(branch, request, head.#project.revision);
         delete loaded.problem;
         if (branch.unsaved >= checkpointEdits)
           await this.#checkpoint(branch).catch(() => undefined);
       }
-      return { ...result, branch: this.#info(branch) };
+      return [project, { ...result, branch: this.#info(branch) }];
     }
     checkObservation(head.observation, request);
     const live = this.#project;
     const current = head.#project;
-    const unchanged = (data: unknown): CommandResult => ({
-      project: head.project,
-      data,
-      changed: false,
-      preview: false,
-      branch: this.#info(branch),
-    });
+    const unchanged = (data: unknown): SessionResult => [
+      current,
+      { data, changed: false, preview: false, branch: this.#info(branch) },
+    ];
     switch (request.name) {
       case 'branch.log':
         return unchanged({
@@ -1074,12 +1153,14 @@ export class ProjectSession {
       }
       case 'branch.discard':
         await this.#removeBranch(branch);
-        return {
-          project: this.project,
-          data: { discarded: branch.name, edits: branch.edits },
-          changed: false,
-          preview: false,
-        };
+        return [
+          this.#project,
+          {
+            data: { discarded: branch.name, edits: branch.edits },
+            changed: false,
+            preview: false,
+          },
+        ];
       case 'branch.rebase': {
         const { project: rebased, conflicts } = mergeProjects(
           loaded.base,
@@ -1105,13 +1186,15 @@ export class ProjectSession {
         branch.baseRevision = live.revision;
         this.#record(branch, request, head.#project.revision);
         await this.#checkpoint(branch).catch(() => undefined);
-        return {
-          project: head.project,
-          data: { ...this.#info(branch), conflicts },
-          changed: true,
-          preview: false,
-          branch: this.#info(branch),
-        };
+        return [
+          head.#project,
+          {
+            data: { ...this.#info(branch), conflicts },
+            changed: true,
+            preview: false,
+            branch: this.#info(branch),
+          },
+        ];
       }
       case 'branch.merge':
         return this.#merge(branch, loaded, request);
@@ -1120,7 +1203,7 @@ export class ProjectSession {
     }
   }
 
-  async #startBranch(request: CommandRequest): Promise<CommandResult> {
+  async #startBranch(request: CommandRequest): Promise<SessionResult> {
     const { name } = request.payload as { name: string };
     if (!branchNamePattern.test(name))
       throw new Error(
@@ -1165,13 +1248,15 @@ export class ProjectSession {
       this.#branches.delete(name);
       throw error;
     }
-    return {
-      project: branch.loaded.head.project,
-      data: this.#info(branch),
-      changed: false,
-      preview: false,
-      branch: this.#info(branch),
-    };
+    return [
+      branch.loaded.head.#project,
+      {
+        data: this.#info(branch),
+        changed: false,
+        preview: false,
+        branch: this.#info(branch),
+      },
+    ];
   }
 
   /** Applies a branch to live as one revision and one undo step, then closes it. */
@@ -1179,7 +1264,7 @@ export class ProjectSession {
     branch: Branch,
     loaded: LoadedBranch,
     request: CommandRequest,
-  ): Promise<CommandResult> {
+  ): Promise<SessionResult> {
     const live = this.#project;
     const head = loaded.head.#project;
     const changes = changedPaths(loaded.base, head);
@@ -1210,12 +1295,14 @@ export class ProjectSession {
     };
     if (sameValue(merged, live)) {
       await this.#removeBranch(branch);
-      return {
-        project: this.project,
-        data,
-        changed: false,
-        preview: false,
-      };
+      return [
+        this.#project,
+        {
+          data,
+          changed: false,
+          preview: false,
+        },
+      ];
     }
     const entry =
       this.#historyLimit > 0
@@ -1226,7 +1313,7 @@ export class ProjectSession {
     ]);
     this.#closeBranch(branch);
     this.#accepted(entry);
-    return { project: this.project, data, changed: true, preview: false };
+    return [this.#project, { data, changed: true, preview: false }];
   }
 }
 

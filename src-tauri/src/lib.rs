@@ -7,10 +7,22 @@ use base64::{Engine, engine::general_purpose::STANDARD};
 use serde_json::{Value, json};
 use std::{
     borrow::Cow,
-    path::Path,
+    path::{Path, PathBuf},
     sync::{Arc, Mutex, atomic::Ordering},
 };
 use tauri::{Manager, State};
+use tauri_plugin_dialog::{DialogExt, MessageDialogKind};
+
+// Custom args replace wry's defaults. Chromium reads one --disable-features list,
+// and every instance sharing the WebView2 user-data folder needs matching args.
+#[cfg(any(windows, test))]
+const WINDOWS_WEBVIEW2_BROWSER_ARGS: &str = concat!(
+    "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection,IntensiveWakeUpThrottling",
+    " --disable-background-timer-throttling",
+    " --disable-renderer-backgrounding",
+    " --disable-backgrounding-occluded-windows",
+);
+
 struct Native {
     database: Option<storage::Database>,
     snapshots: storage::Snapshots,
@@ -269,8 +281,97 @@ fn cli_respond(
         },
     )
 }
+fn setup_desktop(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
+    let data_dir = transport::data_dir()?;
+    let cache = cache::Cache::new(&data_dir)?;
+    app.manage(Mutex::new(Native {
+        database: None,
+        snapshots: storage::Snapshots::new(),
+        cache,
+    }));
+    let bridge = transport::Bridge::start(app.handle().clone())?;
+    #[cfg(windows)]
+    let webview_data_dir = webview2_data_directory(
+        &bridge.data_dir,
+        std::env::var_os("BLUEWING_DATA_DIR").is_some(),
+    );
+    app.manage(bridge);
+    let handle = app.handle().clone();
+    let page_handle = app.handle().clone();
+    let window =
+        tauri::WebviewWindowBuilder::new(app, "main", tauri::WebviewUrl::App("index.html".into()));
+    #[cfg(windows)]
+    let window = {
+        let window = window.additional_browser_args(WINDOWS_WEBVIEW2_BROWSER_ARGS);
+        if let Some(dir) = webview_data_dir {
+            window.data_directory(dir)
+        } else {
+            window
+        }
+    };
+    window
+        .title("Bluewing")
+        .inner_size(1400.0, 900.0)
+        // Terminal commands and release downloads must finish while another app is active.
+        .background_throttling(tauri::utils::config::BackgroundThrottlingPolicy::Disabled)
+        .on_page_load(move |_, payload| {
+            if matches!(payload.event(), tauri::webview::PageLoadEvent::Started) {
+                page_handle
+                    .state::<Arc<transport::Bridge>>()
+                    .ready
+                    .store(false, Ordering::SeqCst);
+            }
+        })
+        .on_web_resource_request(move |request, response| {
+            let state = handle.state::<Shared>();
+            let s = state.lock().unwrap();
+            if let Some(resource) = s.cache.resource(request.uri().path()) {
+                let (status, data, mime) = match resource {
+                    Ok((data, mime)) => (200, data, mime),
+                    Err(_) => (
+                        404,
+                        b"Asset missing from active web bundle".to_vec(),
+                        "text/plain".into(),
+                    ),
+                };
+                *response = tauri::http::Response::builder()
+                    .status(status)
+                    .header("content-type", mime)
+                    .header("cache-control", "no-store")
+                    .body(Cow::Owned(data))
+                    .unwrap();
+            }
+        })
+        .build()?;
+    app.set_menu(tauri::menu::Menu::default(app.handle())?)?;
+    Ok(())
+}
+
+#[cfg(any(windows, test))]
+fn webview2_data_directory(data_dir: &Path, has_data_dir_override: bool) -> Option<PathBuf> {
+    if !has_data_dir_override {
+        return None;
+    }
+    // Keep isolated WebView2 profiles outside BLUEWING_DATA_DIR so Windows test
+    // harnesses can delete their temp data dir immediately after stopping desktop.
+    let mut hash: u64 = 0xcbf29ce484222325;
+    for byte in data_dir.to_string_lossy().as_bytes() {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x100000001b3);
+    }
+    Some(
+        std::env::temp_dir()
+            .join("bluewing-webview2")
+            .join(format!("{hash:016x}")),
+    )
+}
+
+fn should_show_startup_dialog(has_data_dir_override: bool, is_ci: bool) -> bool {
+    !has_data_dir_override && !is_ci
+}
+
 pub fn run() {
-    tauri::Builder::default()
+    let result = tauri::Builder::default()
         .manage(Arc::new(page_cache::Writes::default()))
         .plugin(tauri_plugin_dialog::init())
         .invoke_handler(tauri::generate_handler![
@@ -299,63 +400,86 @@ pub fn run() {
             cli_respond
         ])
         .setup(|app| {
-            let cache = cache::Cache::new(&transport::data_dir()?)?;
-            app.manage(Mutex::new(Native {
-                database: None,
-                snapshots: storage::Snapshots::new(),
-                cache,
-            }));
-            app.manage(transport::Bridge::start(app.handle().clone())?);
-            let handle = app.handle().clone();
-            let page_handle = app.handle().clone();
-            tauri::WebviewWindowBuilder::new(
-                app,
-                "main",
-                tauri::WebviewUrl::App("index.html".into()),
-            )
-            .title("Bluewing")
-            .inner_size(1400.0, 900.0)
-            // Terminal commands and release downloads must finish while another app is active.
-            .background_throttling(tauri::utils::config::BackgroundThrottlingPolicy::Disabled)
-            .on_page_load(move |_, payload| {
-                if matches!(payload.event(), tauri::webview::PageLoadEvent::Started) {
-                    page_handle
-                        .state::<Arc<transport::Bridge>>()
-                        .ready
-                        .store(false, Ordering::SeqCst);
+            if let Err(error) = setup_desktop(app) {
+                let message = format!("Unable to start Bluewing desktop: {error}");
+                eprintln!("{message}");
+                if !should_show_startup_dialog(
+                    std::env::var_os("BLUEWING_DATA_DIR").is_some(),
+                    std::env::var_os("CI").is_some(),
+                ) {
+                    std::process::exit(1);
                 }
-            })
-            .on_web_resource_request(move |request, response| {
-                let state = handle.state::<Shared>();
-                let s = state.lock().unwrap();
-                if let Some(resource) = s.cache.resource(request.uri().path()) {
-                    let (status, data, mime) = match resource {
-                        Ok((data, mime)) => (200, data, mime),
-                        Err(_) => (
-                            404,
-                            b"Asset missing from active web bundle".to_vec(),
-                            "text/plain".into(),
-                        ),
-                    };
-                    *response = tauri::http::Response::builder()
-                        .status(status)
-                        .header("content-type", mime)
-                        .header("cache-control", "no-store")
-                        .body(Cow::Owned(data))
-                        .unwrap();
-                }
-            })
-            .build()?;
-            app.set_menu(tauri::menu::Menu::default(app.handle())?)?;
+                // blocking_show needs the main event loop to keep processing events.
+                let handle = app.handle().clone();
+                std::thread::spawn(move || {
+                    handle
+                        .dialog()
+                        .message(message)
+                        .title("Bluewing")
+                        .kind(MessageDialogKind::Error)
+                        .blocking_show();
+                    std::process::exit(1);
+                });
+            }
             Ok(())
         })
-        .run(tauri::generate_context!())
-        .expect("Unable to start Bluewing desktop");
+        .run(tauri::generate_context!());
+    if let Err(error) = result {
+        eprintln!("Unable to start Bluewing desktop: {error}");
+        std::process::exit(1);
+    }
 }
 
 #[cfg(test)]
-mod frontend_tests {
+mod tests {
     use super::*;
+
+    #[test]
+    fn webview2_data_directory_isolates_overridden_instances() {
+        let one = Path::new("isolated-one");
+        let two = Path::new("isolated-two");
+        assert_eq!(webview2_data_directory(one, false), None);
+        let dir_one = webview2_data_directory(one, true).unwrap();
+        let dir_two = webview2_data_directory(two, true).unwrap();
+        assert_eq!(dir_one, webview2_data_directory(one, true).unwrap());
+        assert_ne!(dir_one, dir_two);
+        assert!(!dir_one.starts_with(one));
+    }
+
+    #[test]
+    fn startup_dialog_is_only_for_interactive_launches() {
+        assert!(should_show_startup_dialog(false, false));
+        assert!(!should_show_startup_dialog(true, false));
+        assert!(!should_show_startup_dialog(false, true));
+        assert!(!should_show_startup_dialog(true, true));
+    }
+
+    #[test]
+    fn webview2_args_disable_throttling_and_preserve_wry_defaults() {
+        let args: Vec<_> = WINDOWS_WEBVIEW2_BROWSER_ARGS
+            .split_ascii_whitespace()
+            .collect();
+        let mut feature_lists = args
+            .iter()
+            .filter_map(|arg| arg.strip_prefix("--disable-features="));
+        let features: Vec<_> = feature_lists.next().unwrap().split(',').collect();
+        assert!(feature_lists.next().is_none());
+        for feature in [
+            "msWebOOUI",
+            "msPdfOOUI",
+            "msSmartScreenProtection",
+            "IntensiveWakeUpThrottling",
+        ] {
+            assert!(features.contains(&feature), "missing {feature}");
+        }
+        for flag in [
+            "--disable-background-timer-throttling",
+            "--disable-renderer-backgrounding",
+            "--disable-backgrounding-occluded-windows",
+        ] {
+            assert!(args.contains(&flag), "missing {flag}");
+        }
+    }
 
     #[test]
     fn running_source_uses_the_window_url_without_changing_the_cached_choice() {

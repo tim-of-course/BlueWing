@@ -995,7 +995,10 @@ function removeGeometry(project: Project, geometryId: string): void {
 }
 export function validateAssembly(input: unknown): asserts input is Recipe {
   validatePayload(assemblySchema, input);
-  const entry = input as Recipe;
+  validateAssemblyDefinition(input as Recipe);
+}
+
+function validateAssemblyDefinition(entry: Recipe): void {
   if (
     !entry.id ||
     ['__proto__', 'constructor', 'prototype'].includes(entry.id) ||
@@ -1067,7 +1070,7 @@ export function validateAssembly(input: unknown): asserts input is Recipe {
     throw new Error('Assembly needs outputs with unique ids');
   validateSystem(entry);
   for (const component of entry.components ?? [])
-    validateAssembly(component.assembly);
+    validateAssemblyDefinition(component.assembly);
   for (const output of entry.outputs) {
     if (!output.id || !output.name.trim() || !output.materialId.trim())
       throw new Error('Output needs an id, name and material');
@@ -1100,6 +1103,71 @@ export function validateAssemblyInputs(
   }
 }
 
+const projectSchema = object(
+  {
+    formatVersion: { type: 'number', enum: [10] },
+    standardSizes: standardSizesSchema,
+    allowSpecialOrderStuds: { type: 'boolean' },
+    takeoffs: {
+      type: 'object',
+      additionalProperties: object(
+        {
+          id: string,
+          name: string,
+          kind: { type: 'string', enum: ['main', 'phase', 'change-order'] },
+          mainTakeoffId: string,
+          owned: {
+            type: 'object',
+            properties: Object.fromEntries(
+              ownedCollections.map((key) => [key, array(string)]),
+            ),
+            additionalProperties: false,
+          },
+          construction: constructionSchema,
+          review: reviewSchema,
+          copies: array(
+            object({
+              sourceTakeoffId: string,
+              sourceRevision: number,
+              ids: { type: 'object', additionalProperties: string },
+            }),
+          ),
+        },
+        ['id', 'name', 'kind', 'owned'],
+      ),
+    },
+    takeoffId: string,
+    id: string,
+    name: string,
+    revision: { type: 'number', minimum: 0 },
+    sheets: { type: 'object', additionalProperties: sheet },
+    annotations: { type: 'object', additionalProperties: annotation },
+    geometries: { type: 'object', additionalProperties: geometry },
+    groups: { type: 'object', additionalProperties: group },
+    recipes: { type: 'object', additionalProperties: recipe },
+    assignments: { type: 'object', additionalProperties: assignment },
+    construction: constructionSchema,
+    review: reviewSchema,
+    categoryColors: { type: 'object', additionalProperties: string },
+    notes: string,
+  },
+  [
+    'formatVersion',
+    'standardSizes',
+    'allowSpecialOrderStuds',
+    'takeoffs',
+    'id',
+    'name',
+    'revision',
+    'sheets',
+    'annotations',
+    'geometries',
+    'groups',
+    'recipes',
+    'assignments',
+  ],
+);
+
 export function validateProject(
   input: unknown,
   view = false,
@@ -1113,92 +1181,23 @@ export function validateProject(
     throw new Error(
       'Unsupported project format. Create a new takeoff with this version of Bluewing.',
     );
-  validatePayload(
-    object(
-      {
-        formatVersion: { type: 'number', enum: [10] },
-        standardSizes: standardSizesSchema,
-        allowSpecialOrderStuds: { type: 'boolean' },
-        takeoffs: {
-          type: 'object',
-          additionalProperties: object(
-            {
-              id: string,
-              name: string,
-              kind: { type: 'string', enum: ['main', 'phase', 'change-order'] },
-              mainTakeoffId: string,
-              owned: {
-                type: 'object',
-                properties: Object.fromEntries(
-                  ownedCollections.map((key) => [key, array(string)]),
-                ),
-                additionalProperties: false,
-              },
-              construction: constructionSchema,
-              review: reviewSchema,
-              copies: array(
-                object({
-                  sourceTakeoffId: string,
-                  sourceRevision: number,
-                  ids: { type: 'object', additionalProperties: string },
-                }),
-              ),
-            },
-            ['id', 'name', 'kind', 'owned'],
-          ),
-        },
-        takeoffId: string,
-        id: string,
-        name: string,
-        revision: { type: 'number', minimum: 0 },
-        sheets: { type: 'object', additionalProperties: sheet },
-        annotations: { type: 'object', additionalProperties: annotation },
-        geometries: { type: 'object', additionalProperties: geometry },
-        groups: { type: 'object', additionalProperties: group },
-        recipes: { type: 'object', additionalProperties: recipe },
-        assignments: { type: 'object', additionalProperties: assignment },
-        construction: constructionSchema,
-        review: reviewSchema,
-        categoryColors: { type: 'object', additionalProperties: string },
-        notes: string,
-      },
-      [
-        'formatVersion',
-        'standardSizes',
-        'allowSpecialOrderStuds',
-        'takeoffs',
-        'id',
-        'name',
-        'revision',
-        'sheets',
-        'annotations',
-        'geometries',
-        'groups',
-        'recipes',
-        'assignments',
-      ],
-    ),
-    input,
-    'project',
-  );
+  validatePayload(projectSchema, input, 'project');
   const project = input as Project;
   checkSizes(project.standardSizes);
-  if (project.takeoffId && !view)
+  if (project.takeoffId !== undefined && !view)
     throw new Error('Derived takeoff views cannot be persisted');
   if (
     Object.values(project.takeoffs).filter((t) => t.kind === 'main').length !==
     1
   )
     throw new Error('Exactly one Main takeoff is required');
-  if (!project.takeoffId) {
-    for (const takeoff of Object.values(project.takeoffs)) {
+  if (project.takeoffId === undefined) {
+    for (const [id, takeoff] of Object.entries(project.takeoffs)) {
       if (
-        takeoff.id !==
-          Object.keys(project.takeoffs).find(
-            (key) => project.takeoffs[key] === takeoff,
-          ) ||
-        !takeoff.name.trim() ||
-        !['main', 'phase', 'change-order'].includes(takeoff.kind)
+        takeoff.id !== id ||
+        !id ||
+        ['__proto__', 'constructor', 'prototype'].includes(id) ||
+        !takeoff.name.trim()
       )
         throw new Error('Invalid takeoff');
       if (
@@ -1206,8 +1205,7 @@ export function validateProject(
         takeoff.mainTakeoffId !== mainId(project)
       )
         throw new Error('Change order must reference Main');
-      const view = takeoffProject(project, takeoff.id);
-      validateProject(view, true);
+      validateTakeoffView(takeoffProject(project, id));
     }
     for (const collection of ownedCollections) {
       const ids = Object.values(project.takeoffs).flatMap(
@@ -1215,12 +1213,19 @@ export function validateProject(
       );
       if (
         new Set(ids).size !== ids.length ||
-        ids.some((id) => !project[collection][id])
+        ids.some((id) => !Object.hasOwn(project[collection], id))
       )
         throw new Error('Invalid takeoff ownership');
     }
     return;
   }
+  if (!project.takeoffId || !Object.hasOwn(project.takeoffs, project.takeoffId))
+    throw new Error(`Unknown takeoff ${project.takeoffId}`);
+  validateTakeoffView(project);
+}
+
+// Projection selects records and extensions whose shapes the project schema checked.
+function validateTakeoffView(project: Project): void {
   // Category names match without regard to capitalization.
   const categories = new Set<string>();
   for (const [name, color] of Object.entries(project.categoryColors ?? {})) {
@@ -1232,18 +1237,10 @@ export function validateProject(
   validateDetailed(project);
   if (!Number.isInteger(project.revision) || project.revision < 0)
     throw new Error('Unsupported project format or revision');
-  for (const [key, entries, schema] of [
-    ['sheets', project.sheets, sheet],
-    ['annotations', project.annotations, annotation],
-    ['geometries', project.geometries, geometry],
-    ['groups', project.groups, group],
-    ['recipes', project.recipes, recipe],
-    ['assignments', project.assignments, assignment],
-  ] as const) {
+  for (const key of ['sheets', 'annotations', ...ownedCollections] as const) {
     for (const [entityId, entity] of Object.entries(
-      entries as Record<string, { id: string }>,
+      project[key] as Record<string, { id: string }>,
     )) {
-      validatePayload(schema, entity, key);
       if (
         entity.id !== entityId ||
         !entityId ||
@@ -1272,7 +1269,8 @@ export function validateProject(
       requireEntity(project.geometries, member, 'Geometry'),
     );
   }
-  for (const entry of Object.values(project.recipes)) validateAssembly(entry);
+  for (const entry of Object.values(project.recipes))
+    validateAssemblyDefinition(entry);
   for (const entry of Object.values(project.assignments)) {
     requireEntity(project.groups, entry.groupId, 'Group');
     if (
@@ -1423,15 +1421,16 @@ export function executeCommandOnDraft(
         return { ...result, project: next };
       }
       const before = structuredClone(view);
-      const result = executeCommandOnDraft(
-        view,
-        call,
-        validateResult,
-        calculation,
-      );
+      const result = executeCommandOnDraft(view, call, false, calculation);
       if (result.changed) {
-        mergeTakeoff(next, view, before);
-        if (validateResult) validateProject(next, next.takeoffId !== undefined);
+        try {
+          mergeTakeoff(next, view, before);
+          if (validateResult) validateProject(next);
+        } catch (error) {
+          // An invalid edit in this view takes precedence over an ownership conflict.
+          if (validateResult) validateProject(view, true);
+          throw error;
+        }
       }
       return { ...result, project: next };
     }

@@ -145,7 +145,10 @@ export async function connectCli(
 export async function dispatchCli(
   application: Pick<Application, 'dispatch' | 'messaging' | 'project'> &
     Partial<
-      Pick<Application, 'performance' | 'recordCliContact' | 'branchInfo'>
+      Pick<
+        Application,
+        'performance' | 'recordCliContact' | 'branchInfo' | 'observation'
+      >
     >,
   args: string[],
   input?: string,
@@ -260,6 +263,16 @@ export async function dispatchCli(
         : request?.branch === undefined
           ? undefined
           : application.branchInfo?.(request.branch);
+    // Read the open project's identity without copying it. Callers without
+    // observation, such as test doubles, read their project once.
+    let open = application.observation;
+    if (open === undefined) {
+      const project = application.project;
+      open = project && {
+        projectId: project.id,
+        expectedRevision: project.revision,
+      };
+    }
     return {
       exitCode:
         code === 'PROJECT_CONFLICT' || code === 'MERGE_CONFLICT' ? 3 : 1,
@@ -269,11 +282,11 @@ export async function dispatchCli(
         projectId:
           error instanceof ProjectConflictError
             ? error.projectId
-            : (application.project?.id ?? null),
+            : (open?.projectId ?? null),
         revision:
           error instanceof ProjectConflictError
             ? error.revision
-            : (branch?.revision ?? application.project?.revision ?? null),
+            : (branch?.revision ?? open?.expectedRevision ?? null),
         ...(branch ? { branch } : {}),
         ...(request ? delivery() : {}),
       },

@@ -491,6 +491,125 @@ void test('read commands and metadata paths avoid draft copies and retain isolat
   assert.equal(saves.length, 2);
 });
 
+void test('branch edits omit persistence and result clones while retaining history and merge', async () => {
+  const { session, saves } = fixture();
+  const live = (call: CommandCall) =>
+    session.dispatchWithoutProject(request(session, call));
+  const started = await live({
+    name: 'branch.start',
+    payload: { name: 'agent' },
+  });
+  assert.ok(!('project' in started));
+  const { session: head } = await session.branchView('agent');
+  const branch = (call: CommandCall) =>
+    session.dispatchWithoutProject({
+      ...head.observation,
+      ...call,
+      branch: 'agent',
+    });
+  const revisions: number[] = [];
+  const stop = session.onChange(() => {
+    revisions.push(session.observation.expectedRevision);
+  });
+  const clones = await countProjectClones(async () => {
+    assert.equal(session.mainTakeoffId, 'main');
+    assert.equal(head.mainTakeoffId, 'main');
+    for (const source of [session, head]) {
+      assert.equal(source.hasTakeoff('main'), true);
+      assert.equal(source.hasTakeoff('constructor'), false);
+      assert.equal(source.takeoffInfo('constructor'), undefined);
+      const info = source.takeoffInfo('main');
+      assert.deepEqual(info, { id: 'main', name: 'Main', kind: 'main' });
+      info.name = 'Changed copy';
+      assert.equal(source.takeoffName('main'), 'Main');
+    }
+    const edit = await branch({
+      name: 'project.rename',
+      payload: { name: 'Branch edit' },
+    });
+    assert.equal(edit.branch?.revision, 1);
+    assert.ok(!('project' in edit));
+    const read = await branch({ name: 'takeoff.list' });
+    assert.ok(!('project' in read));
+    assert.ok(!('project' in (await branch({ name: 'branch.log' }))));
+  });
+  assert.equal(clones, 0);
+  assert.equal(saves.length, 0);
+  assert.deepEqual(revisions, []);
+  assert.equal(session.project.name, 'Original');
+  assert.equal(
+    await countProjectClones(() => branch({ name: 'history.undo' })),
+    1,
+  );
+  assert.equal(head.project.name, 'Original');
+  assert.equal(
+    await countProjectClones(() => branch({ name: 'history.redo' })),
+    1,
+  );
+  assert.equal(head.project.name, 'Branch edit');
+  await branch({
+    name: 'takeoff.create',
+    payload: { id: 'p', name: 'First floor', kind: 'phase' },
+  });
+  assert.equal(head.takeoffInfo('p')?.kind, 'phase');
+  assert.equal(session.hasTakeoff('p'), false);
+  await live({ name: 'notes.write', payload: { markdown: 'Live note' } });
+  const rebased = await branch({ name: 'branch.rebase' });
+  assert.equal(rebased.branch?.revision, 5);
+  assert.ok(!('project' in rebased));
+  assert.equal(head.project.notes, 'Live note');
+  assert.ok(!('project' in (await branch({ name: 'branch.merge' }))));
+  assert.equal(session.takeoffName('p'), 'First floor');
+  assert.equal(session.project.name, 'Branch edit');
+  assert.deepEqual(revisions, [1, 2]);
+  stop();
+  await live({ name: 'history.undo' });
+  assert.equal(session.hasTakeoff('p'), false);
+  assert.equal(session.project.notes, 'Live note');
+  assert.deepEqual(revisions, [1, 2]);
+});
+
+void test('revision notifications skip project copies and snapshot subscribers each get their own', async () => {
+  const { session } = fixture();
+  const revisions: number[] = [];
+  session.onChange(() => {
+    throw new Error('Listener failure');
+  });
+  session.onChange(() => {
+    revisions.push(session.observation.expectedRevision);
+  });
+  const rename = () =>
+    request(session, { name: 'project.rename', payload: { name: 'Saved' } });
+  assert.equal(
+    await countProjectClones(() => session.dispatchWithoutProject(rename())),
+    2,
+  );
+  const snapshots: Project[] = [];
+  session.subscribe((snapshot) => {
+    snapshots.push(snapshot);
+    snapshot.name = 'Edited by first listener';
+  });
+  session.subscribe((snapshot) => {
+    snapshots.push(snapshot);
+  });
+  const result = await session.dispatch(rename());
+  assert.equal(snapshots[1]?.name, 'Saved');
+  assert.notEqual(result.project, snapshots[1]);
+  result.project.name = 'Edited by caller';
+  assert.equal(snapshots[1].name, 'Saved');
+  assert.equal(session.project.name, 'Saved');
+  const preview = {
+    name: 'preview',
+    payload: { commands: [{ name: 'notes.read' }] },
+  };
+  const summary = await session.dispatchWithoutProject(
+    request(session, preview),
+  );
+  assert.equal(summary.preview, true);
+  assert.ok(!('project' in summary));
+  assert.deepEqual(revisions, [1, 2]);
+});
+
 void test('rename history skips unchanged records and extension snapshots', async () => {
   const initial = project();
   initial.construction = {

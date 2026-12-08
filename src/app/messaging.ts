@@ -100,39 +100,70 @@ export class Messaging {
       history.replyIds,
     );
     this.publish('activity');
-    return (changes: Partial<WingmanActivity>) =>
-      this.schedule(async () => {
-        // Closing a project can finish after it has unbound its transcript.
-        const bound = this.projectId === projectId;
-        const destination = bound ? this.history : history;
-        const previous = destination.entries;
-        const completed = { ...entry, ...changes };
-        let updated = previous.map((item) =>
-          item.id === entry.id ? completed : item,
+    return (changes: Partial<WingmanActivity>): Promise<void> => {
+      // Closing a project can finish after it has unbound its transcript.
+      const bound = this.projectId === projectId;
+      const destination = bound ? this.history : history;
+      const previous = destination.entries;
+      const completed = { ...entry, ...changes };
+      let updated = previous.map((item) =>
+        item.id === entry.id ? completed : item,
+      );
+      if (
+        destination !== history &&
+        !updated.some((item) => item.id === entry.id)
+      ) {
+        updated = [...updated, completed].sort(
+          (a, b) =>
+            a.afterMessageId - b.afterMessageId || a.startedAt - b.startedAt,
         );
-        if (
-          destination !== history &&
-          !updated.some((item) => item.id === entry.id)
-        ) {
-          updated = [...updated, completed].sort(
-            (a, b) =>
-              a.afterMessageId - b.afterMessageId || a.startedAt - b.startedAt,
-          );
-        }
-        const entries = boundActivity(updated, destination.replyIds);
-        destination.entries = entries;
-        try {
-          await this.storage.writeActivity(
-            projectId,
-            entries.filter((item) => item.outcome !== 'working'),
-          );
-          if (bound) this.activityError = null;
-        } catch (error) {
-          if (bound)
-            this.activityError = `Could not save Wingman activity: ${String(error)}`;
-        }
-        if (bound) this.publish('activity');
-      });
+      }
+      const entries = boundActivity(updated, destination.replyIds);
+      destination.entries = entries;
+      if (bound) this.publish('activity');
+      this.saveActivity(
+        projectId,
+        entries.filter((item) => item.outcome !== 'working'),
+      );
+      return Promise.resolve();
+    };
+  }
+  /** Latest finished activity per project that has not been handed to storage. */
+  private unsavedActivity = new Map<string, WingmanActivity[]>();
+  private activityWrites = new Map<string, Promise<void>>();
+  /** CLI calls return without waiting for a durable activity log write. */
+  private saveActivity(projectId: string, entries: WingmanActivity[]) {
+    this.unsavedActivity.set(projectId, entries);
+    if (!this.activityWrites.has(projectId))
+      this.activityWrites.set(projectId, this.writeActivity(projectId));
+  }
+  private async writeActivity(projectId: string) {
+    // Commands finishing in the same turn, or during a write, share one write.
+    await Promise.resolve();
+    let entries: WingmanActivity[] | undefined;
+    while ((entries = this.unsavedActivity.get(projectId))) {
+      this.unsavedActivity.delete(projectId);
+      let activityError: string | null = null;
+      try {
+        await this.storage.writeActivity(projectId, entries);
+      } catch (error) {
+        activityError = `Could not save Wingman activity: ${String(error)}`;
+      }
+      if (
+        this.projectId === projectId &&
+        this.activityError !== activityError
+      ) {
+        this.activityError = activityError;
+        this.publish('activity');
+      }
+    }
+    // Deleted in the same turn as the final check, so no save is stranded.
+    this.activityWrites.delete(projectId);
+  }
+  /** Waits until every finished activity entry has been written or has failed. */
+  async flushActivity(): Promise<void> {
+    while (this.activityWrites.size)
+      await Promise.all(this.activityWrites.values());
   }
   private loadError: string | null = null;
   private paused = false;
@@ -166,6 +197,9 @@ export class Messaging {
   delivery(after = 0, projectId?: string) {
     if (projectId !== undefined && projectId !== this.projectId)
       return { projectId, messages: [] };
+    // Agents usually poll with the last ID they saw.
+    if (after >= this.lastMessageId)
+      return { projectId: this.projectId, messages: [] };
     return {
       projectId: this.projectId,
       messages: this.messages
@@ -213,19 +247,29 @@ export class Messaging {
       } catch (error) {
         loadError = `Could not load Wingman conversation: ${error instanceof Error ? error.message : String(error)}`;
       }
-      this.history = {
-        entries: [],
+      const history = {
+        entries: [] as WingmanActivity[],
         replyIds: messages
           .filter((message) => message.sender === 'agent')
           .map((message) => message.id),
       };
-      this.activityError = null;
-      try {
-        if (projectId)
-          this.history.entries = await this.storage.readActivity(projectId);
-      } catch (error) {
-        this.activityError = `Could not load Wingman activity: ${String(error)}`;
-      }
+      let activityError: string | null = null;
+      // Persist the outgoing project, then read the incoming one after any
+      // command finishing during the read has also been saved.
+      do {
+        await this.flushActivity();
+        if (!projectId) break;
+        try {
+          history.entries = await this.storage.readActivity(projectId);
+          activityError = null;
+        } catch (error) {
+          history.entries = [];
+          activityError = `Could not load Wingman activity: ${String(error)}`;
+        }
+      } while (this.activityWrites.has(projectId));
+      // Commands finishing during these reads still see the outgoing project.
+      this.history = history;
+      this.activityError = activityError;
       this.loadError = loadError;
       this.projectId = projectId;
       this.messages = messages;
@@ -375,7 +419,9 @@ export class Messaging {
         unsubscribe();
         resolve();
       };
-      const unsubscribe = this.subscribe(() => {
+      // Activity never changes the transcript or its project.
+      const unsubscribe = this.subscribe((change) => {
+        if (change === 'activity') return;
         if (this.projectId !== projectId || available()) finish();
       });
       const timer = setTimeout(finish, Math.min(25000, Math.max(0, waitMs)));
@@ -410,8 +456,8 @@ export class Messaging {
             unsubscribe();
             resolve();
           };
-          const unsubscribe = this.subscribe(() => {
-            if (status() !== 'timeout') finish();
+          const unsubscribe = this.subscribe((change) => {
+            if (change !== 'activity' && status() !== 'timeout') finish();
           });
           const timer = setTimeout(finish, Math.min(25000, timeoutMs));
           this.publish();
