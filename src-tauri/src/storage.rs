@@ -106,9 +106,30 @@ pub struct BlobSource {
     pub column: String,
 }
 
+impl Drop for Database {
+    /// Copy every WAL frame into the main file before SQLite closes, so the closed
+    /// project is one portable file. SQLite's own close checkpoint is skipped when
+    /// another process has the file open; this checkpoint still backfills the frames.
+    /// Runs before the fields drop, so the writer lock outlives the connection.
+    fn drop(&mut self) {
+        let _ = self
+            .connection
+            .execute_batch("PRAGMA wal_checkpoint(TRUNCATE);");
+    }
+}
+
 impl Database {
     /// Called under the application's database mutex, between committed transactions.
-    /// The DELETE journal and exclusive writer lock make a streaming file copy consistent.
+    ///
+    /// A byte copy of the main file would miss commits still in the `-wal` file.
+    /// `VACUUM INTO` writes one consistent read snapshot, WAL frames included, as a
+    /// standalone rollback-journal database: no sidecars, rowids and `user_version`
+    /// kept, and readable on read-only media. A checkpoint followed by a byte copy
+    /// would fail whenever another reader blocks the checkpoint, and its copy would
+    /// keep the WAL header, which needs a writable directory to open.
+    ///
+    /// SQLite accepts an existing empty file as the target, so the uniquely named
+    /// tempfile still gives cleanup on error and a no-clobber rename on Windows and Unix.
     pub fn backup(&self, destination: Option<&Path>) -> Result<String, String> {
         let source = Path::new(self.connection.path().ok_or("Database has no file path")?);
         let generated = source.with_file_name(format!(
@@ -121,9 +142,15 @@ impl Database {
             .parent()
             .filter(|p| !p.as_os_str().is_empty())
             .unwrap_or(Path::new("."));
-        let mut temporary = tempfile::NamedTempFile::new_in(parent).map_err(|e| e.to_string())?;
-        let mut input = File::open(source).map_err(|e| e.to_string())?;
-        std::io::copy(&mut input, temporary.as_file_mut()).map_err(|e| e.to_string())?;
+        let temporary = tempfile::NamedTempFile::new_in(parent).map_err(|e| e.to_string())?;
+        let target = temporary
+            .path()
+            .to_str()
+            .ok_or("Backup path is not valid UTF-8")?;
+        self.connection
+            .execute("VACUUM INTO ?1", [target])
+            .map_err(|e| e.to_string())?;
+        // Sync through the tempfile's writable handle; Windows cannot flush a read-only one.
         temporary.as_file().sync_all().map_err(|e| e.to_string())?;
         temporary
             .persist_noclobber(destination)
@@ -165,10 +192,22 @@ impl Database {
             .map_err(|error| format!("Cannot exclusively open project: {error}"))?;
         let connection = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE)
             .map_err(|error| error.to_string())?;
+        // WAL with NORMAL never corrupts the file; a power loss can drop only the
+        // latest commits. SQLite reports the old mode if WAL cannot be enabled, and
+        // that rollback journal keeps FULL. The default autocheckpoint of 1,000 pages
+        // stays, and the writer lock already rules out a second writer.
+        let journal_mode: String = connection
+            .query_row("PRAGMA journal_mode=WAL", [], |row| row.get(0))
+            .map_err(|error| error.to_string())?;
+        let synchronous = if journal_mode.eq_ignore_ascii_case("wal") {
+            "NORMAL"
+        } else {
+            "FULL"
+        };
         connection
-            .execute_batch(
-                "PRAGMA journal_mode=DELETE; PRAGMA synchronous=FULL; PRAGMA foreign_keys=ON;",
-            )
+            .execute_batch(&format!(
+                "PRAGMA synchronous={synchronous}; PRAGMA foreign_keys=ON;"
+            ))
             .map_err(|error| error.to_string())?;
         Ok(Self {
             connection,
@@ -433,6 +472,7 @@ pub fn read_file(path: &Path) -> Result<Value, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::PathBuf;
 
     #[test]
     fn snapshot_is_independent_and_reads_are_bounded() {
@@ -624,6 +664,266 @@ mod tests {
         assert!(database.backup(Some(&destination)).is_err());
         assert!(database.backup(Some(&source)).is_err());
         assert!(Path::new(&database.backup(None).unwrap()).exists());
+    }
+
+    type Contents = (Vec<String>, Vec<(i64, String, Vec<u8>)>);
+
+    /// Commits rows and BLOBs in several transactions and leaves a rowid gap in the
+    /// app-shaped `assets` table, so renumbered rows would show up in comparisons.
+    fn write_sample(database: &mut Database) {
+        database
+            .transaction(vec![
+                statement(
+                    "CREATE TABLE items (id INTEGER PRIMARY KEY, value TEXT NOT NULL)",
+                    vec![],
+                ),
+                statement(
+                    "CREATE TABLE assets (id TEXT PRIMARY KEY, data BLOB NOT NULL)",
+                    vec![],
+                ),
+                statement("INSERT INTO items(value) VALUES ('first')", vec![]),
+                statement("PRAGMA user_version=3", vec![]),
+            ])
+            .unwrap();
+        for (id, length) in [
+            ("a", 7),
+            ("b", COPY_BUFFER_LENGTH * 3 + 7),
+            ("c", COPY_BUFFER_LENGTH + 1),
+        ] {
+            let bytes: Vec<u8> = (0..length)
+                .map(|i| ((i * 7 + length) % 251) as u8)
+                .collect();
+            database
+                .transaction(vec![
+                    statement(
+                        "INSERT INTO assets VALUES (?, ?)",
+                        vec![json!(id), json!({"blob": STANDARD.encode(&bytes)})],
+                    ),
+                    statement(
+                        "INSERT INTO items(value) VALUES (?)",
+                        vec![json!(format!("asset {id}"))],
+                    ),
+                ])
+                .unwrap();
+        }
+        database
+            .transaction(vec![statement("DELETE FROM assets WHERE id='a'", vec![])])
+            .unwrap();
+    }
+
+    fn contents(connection: &Connection) -> rusqlite::Result<Contents> {
+        let mut statement = connection.prepare("SELECT value FROM items ORDER BY id")?;
+        let items: Vec<String> = statement
+            .query_map([], |row| row.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        let mut statement =
+            connection.prepare("SELECT rowid, id, data FROM assets ORDER BY rowid")?;
+        let assets: Vec<(i64, String, Vec<u8>)> = statement
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
+            .collect::<rusqlite::Result<_>>()?;
+        Ok((items, assets))
+    }
+
+    fn durability(connection: &Connection) -> (String, i64, i64) {
+        let journal_mode = connection
+            .query_row("PRAGMA journal_mode", [], |row| row.get(0))
+            .unwrap();
+        let synchronous = connection
+            .query_row("PRAGMA synchronous", [], |row| row.get(0))
+            .unwrap();
+        let foreign_keys = connection
+            .query_row("PRAGMA foreign_keys", [], |row| row.get(0))
+            .unwrap();
+        (journal_mode, synchronous, foreign_keys)
+    }
+
+    fn user_version(connection: &Connection) -> i64 {
+        connection
+            .query_row("PRAGMA user_version", [], |row| row.get(0))
+            .unwrap()
+    }
+
+    fn wal_path(path: &Path) -> PathBuf {
+        let mut wal = path.as_os_str().to_owned();
+        wal.push("-wal");
+        wal.into()
+    }
+
+    /// Copies one file through a shared read handle, as SQLite may hold it open.
+    fn copy_alone(source: &Path, directory: &Path) -> PathBuf {
+        let target = directory.join(source.file_name().unwrap());
+        std::io::copy(
+            &mut File::open(source).unwrap(),
+            &mut File::create(&target).unwrap(),
+        )
+        .unwrap();
+        target
+    }
+
+    #[test]
+    fn open_enables_wal_with_normal_sync_and_foreign_keys() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("project.bluewing");
+        let database = Database::open(&path, true).unwrap();
+        assert_eq!(
+            durability(&database.connection),
+            (String::from("wal"), 1, 1)
+        );
+        drop(database);
+        let database = Database::open(&path, false).unwrap();
+        assert_eq!(
+            durability(&database.connection),
+            (String::from("wal"), 1, 1)
+        );
+    }
+
+    #[test]
+    fn backup_includes_uncheckpointed_wal_frames_as_one_standalone_file() {
+        let directory = tempfile::tempdir().unwrap();
+        let source = directory.path().join("source.bluewing");
+        let destination = directory.path().join("backup.bluewing");
+        let mut database = Database::open(&source, true).unwrap();
+        write_sample(&mut database);
+        let expected = contents(&database.connection).unwrap();
+        assert_eq!(expected.0.len(), 4);
+        assert_eq!(
+            expected.1.iter().map(|asset| asset.0).collect::<Vec<_>>(),
+            [2, 3]
+        );
+
+        // The commits are still WAL frames: the main file alone does not hold them.
+        assert!(std::fs::metadata(wal_path(&source)).unwrap().len() > 0);
+        let stale_directory = tempfile::tempdir().unwrap();
+        let stale = Connection::open_with_flags(
+            copy_alone(&source, stale_directory.path()),
+            OpenFlags::SQLITE_OPEN_READ_ONLY,
+        )
+        .unwrap();
+        assert_ne!(contents(&stale).ok(), Some(expected.clone()));
+        drop(stale);
+
+        database.backup(Some(&destination)).unwrap();
+        database
+            .transaction(vec![
+                statement("INSERT INTO items(value) VALUES ('after backup')", vec![]),
+                statement("DELETE FROM assets", vec![]),
+            ])
+            .unwrap();
+        assert!(database.backup(Some(&destination)).is_err());
+        assert!(database.backup(Some(&source)).is_err());
+        for entry in std::fs::read_dir(directory.path()).unwrap() {
+            let name = entry.unwrap().file_name().to_string_lossy().into_owned();
+            assert!(
+                !name.starts_with(".tmp") && !name.ends_with("-journal"),
+                "{name} was left behind"
+            );
+        }
+
+        let isolated = tempfile::tempdir().unwrap();
+        let copy = copy_alone(&destination, isolated.path());
+        let connection =
+            Connection::open_with_flags(&copy, OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+        assert_eq!(durability(&connection).0, "delete");
+        assert_eq!(contents(&connection).unwrap(), expected);
+        assert_eq!(user_version(&connection), 3);
+        let integrity: String = connection
+            .query_row("PRAGMA integrity_check", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(integrity, "ok");
+        drop(connection);
+        // Reading the backup needed no -wal or -shm sidecars.
+        assert_eq!(std::fs::read_dir(isolated.path()).unwrap().count(), 1);
+        let backup = Database::open(&copy, false).unwrap();
+        assert_eq!(contents(&backup.connection).unwrap(), expected);
+        assert_eq!(user_version(&backup.connection), 3);
+    }
+
+    #[test]
+    fn closed_database_is_one_portable_file() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("project.bluewing");
+        let mut database = Database::open(&path, true).unwrap();
+        write_sample(&mut database);
+        let expected = contents(&database.connection).unwrap();
+        let wal = wal_path(&path);
+        assert!(std::fs::metadata(&wal).unwrap().len() > 0);
+        drop(database);
+        assert!(std::fs::metadata(&wal).map_or(true, |metadata| metadata.len() == 0));
+
+        let isolated = tempfile::tempdir().unwrap();
+        let copy = copy_alone(&path, isolated.path());
+        let connection =
+            Connection::open_with_flags(&copy, OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+        assert_eq!(contents(&connection).unwrap(), expected);
+        assert_eq!(user_version(&connection), 3);
+        drop(connection);
+        let database = Database::open(&copy, false).unwrap();
+        assert_eq!(contents(&database.connection).unwrap(), expected);
+    }
+
+    #[test]
+    fn crash_recovers_committed_wal_frames_and_the_writer_lock_holds() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("project.bluewing");
+        let mut database = Database::open(&path, true).unwrap();
+        write_sample(&mut database);
+        let expected = contents(&database.connection).unwrap();
+        assert!(Database::open(&path, false).is_err());
+
+        // A crash leaves the main file and the WAL; SQLite rebuilds the -shm index.
+        let crashed = tempfile::tempdir().unwrap();
+        let copy = copy_alone(&path, crashed.path());
+        copy_alone(&wal_path(&path), crashed.path());
+        assert!(std::fs::metadata(wal_path(&copy)).unwrap().len() > 0);
+        let recovered = Database::open(&copy, false).unwrap();
+        assert_eq!(contents(&recovered.connection).unwrap(), expected);
+        assert_eq!(user_version(&recovered.connection), 3);
+        drop(recovered);
+
+        drop(database);
+        let reopened = Database::open(&path, false).unwrap();
+        assert_eq!(contents(&reopened.connection).unwrap(), expected);
+        assert!(Database::open(&path, false).is_err());
+    }
+
+    #[test]
+    fn untrusted_sql_cannot_change_durability_pragmas() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut database =
+            Database::open(&directory.path().join("project.bluewing"), true).unwrap();
+        database
+            .transaction(vec![statement("CREATE TABLE items (value TEXT)", vec![])])
+            .unwrap();
+        for pragma in [
+            "PRAGMA journal_mode=DELETE",
+            "PRAGMA journal_mode=OFF",
+            "PRAGMA synchronous=OFF",
+            "PRAGMA synchronous=FULL",
+            "PRAGMA wal_checkpoint(TRUNCATE)",
+            "PRAGMA wal_autocheckpoint=0",
+            "PRAGMA foreign_keys=OFF",
+        ] {
+            assert!(database.query(pragma, vec![]).is_err(), "{pragma}");
+            assert!(
+                database
+                    .transaction(vec![
+                        statement("INSERT INTO items VALUES ('unsaved')", vec![]),
+                        statement(pragma, vec![]),
+                    ])
+                    .is_err(),
+                "{pragma}"
+            );
+        }
+        assert!(
+            database
+                .query("SELECT * FROM items", vec![])
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(
+            durability(&database.connection),
+            (String::from("wal"), 1, 1)
+        );
     }
 
     #[test]
