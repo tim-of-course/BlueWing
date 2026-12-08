@@ -79,9 +79,8 @@ export default function SystemComponents(props: {
     <section class="stack">
       <h3>System components</h3>
       <p class="hint">
-        Each component is an independent copy. Shared inputs connect dimensions
-        across the system. Add a second drywall component for the other wall
-        face. These formula estimates do not place materials in 3D.
+        A system bundles copies of formula assemblies. Shared inputs (like
+        height) feed every component. Systems don't place materials in 3D.
       </p>
       <div class="button-row">
         <label class="field">

@@ -34,7 +34,5 @@ export default function ViewInk(props: {
       paintViewAnnotations(ctx, shapes, size.width, size.height);
     },
   );
-  return (
-    <canvas ref={canvas} class={props.class} aria-label="View annotations" />
-  );
+  return <canvas ref={canvas} class={props.class} aria-label="View markup" />;
 }

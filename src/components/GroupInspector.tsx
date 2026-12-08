@@ -15,6 +15,7 @@ import {
 import { ConstructionFields } from './ConstructionEditor';
 import { materialFieldsSchema } from '../core/material-layout';
 import { mergeMaterialSettings } from '../core/applied-assemblies';
+import { itemKindNames } from '../core/object-summary';
 
 function selectedFields(schema: PayloadSchema, keys: string[]): PayloadSchema {
   return {
@@ -45,6 +46,13 @@ interface AssignmentDraft {
 }
 
 export default function GroupInspector(props: Props) {
+  const itemName = (id: string) => {
+    const item = props.controller.project()?.geometries[id];
+    return (
+      item?.name ||
+      (item ? `${itemKindNames[item.kind]} (unnamed)` : 'Missing item')
+    );
+  };
   const group = createMemo(
     () => {
       const id = props.controller.activeGroupId();
@@ -139,20 +147,17 @@ export default function GroupInspector(props: Props) {
               setError('');
             }}
           >
-            Discard all inspector edits
+            Discard unsaved changes
           </button>
         </div>
       </Show>
-      <p class="hint">
-        {props.controller.selection().length} drawing objects selected
-      </p>
       <Show
         when={group()}
         fallback={
           <div class="panel-section">
             <p>
-              Select a group to edit its members and recipes. Drawing objects
-              can belong to several groups.
+              Select a group to edit its items and assemblies. An item can
+              belong to several groups.
             </p>
           </div>
         }
@@ -160,7 +165,7 @@ export default function GroupInspector(props: Props) {
         {(current) => (
           <>
             <section class="panel-section stack">
-              <h3>Group</h3>
+              <h3>Selected group</h3>
               <label class="field">
                 Group name
                 <input
@@ -223,12 +228,10 @@ export default function GroupInspector(props: Props) {
                   Delete group
                 </button>
               </div>
-              <p class="muted">
-                Deleting this group keeps its drawing objects.
-              </p>
+              <p class="muted">Deleting this group keeps its items.</p>
             </section>
             <section class="panel-section stack">
-              <h3>Members ({current().geometryIds.length})</h3>
+              <h3>Items ({current().geometryIds.length})</h3>
               <div class="button-row">
                 <button
                   type="button"
@@ -244,7 +247,7 @@ export default function GroupInspector(props: Props) {
                     run(() => props.controller.setMembership(value.id, ids));
                   }}
                 >
-                  Add selection
+                  Add selected ({props.controller.selection().length})
                 </button>
                 <button
                   type="button"
@@ -262,7 +265,7 @@ export default function GroupInspector(props: Props) {
                     );
                   }}
                 >
-                  Remove selection
+                  Remove selected ({props.controller.selection().length})
                 </button>
               </div>
               <For each={current().geometryIds}>
@@ -280,12 +283,12 @@ export default function GroupInspector(props: Props) {
                         }
                       }}
                     >
-                      {props.controller.project()?.geometries[id]?.name ?? id}
+                      {itemName(id)}
                     </button>
                     <button
                       type="button"
                       disabled={pending()}
-                      aria-label={`Remove ${props.controller.project()?.geometries[id]?.name ?? id} from group`}
+                      aria-label={`Remove ${itemName(id)} from group`}
                       onClick={() => {
                         const value = current();
                         run(() =>
@@ -333,6 +336,13 @@ export default function GroupInspector(props: Props) {
               >
                 Assign assembly
               </button>
+              <Show
+                when={Object.values(
+                  props.controller.project()?.assignments ?? {},
+                ).some((assignment) => assignment.groupId === current().id)}
+              >
+                <p class="hint">{lengthHint}</p>
+              </Show>
             </section>
             <For
               each={Object.values(props.controller.project()?.assignments ?? {})
@@ -352,8 +362,10 @@ export default function GroupInspector(props: Props) {
                 const [inputTarget, setInputTarget] = createSignal('');
                 return (
                   <section class="panel-section stack">
-                    <h3>{recipe()?.name ?? 'Missing assembly'}</h3>
-                    <p class="hint">{lengthHint}</p>
+                    <h3>
+                      {recipe()?.name ??
+                        'Assembly deleted — remove this assignment'}
+                    </h3>
                     <Show when={recipe()?.description}>
                       <p class="muted">{recipe()?.description}</p>
                     </Show>
@@ -369,13 +381,11 @@ export default function GroupInspector(props: Props) {
                           setInputTarget(event.currentTarget.value)
                         }
                       >
-                        <option value="">Group values</option>
+                        <option value="">Whole group (default)</option>
                         <For each={current().geometryIds}>
                           {(geometryId) => (
                             <option value={geometryId}>
-                              {props.controller.project()?.geometries[
-                                geometryId
-                              ]?.name ?? geometryId}
+                              {itemName(geometryId)}
                             </option>
                           )}
                         </For>
@@ -570,7 +580,8 @@ export default function GroupInspector(props: Props) {
                       {(output) => (
                         <fieldset disabled={pending()} class="stack">
                           <legend>
-                            {output().name} ({output().unit})
+                            {output().name} (
+                            {output().unit === 'ft2' ? 'ft²' : output().unit})
                           </legend>
                           <label class="field">
                             Waste (%)
@@ -623,7 +634,7 @@ export default function GroupInspector(props: Props) {
                               });
                             }}
                           >
-                            Use assembly allowance
+                            Reset to assembly waste &amp; package
                           </button>
                         </fieldset>
                       )}

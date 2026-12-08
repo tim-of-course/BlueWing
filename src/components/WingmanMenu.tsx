@@ -106,6 +106,11 @@ export default function WingmanMenu(props: {
           type="button"
           role="menuitem"
           disabled={!props.waiting}
+          title={
+            props.waiting
+              ? "Tell the AI you're done so it stops waiting for your reply. Chat history stays."
+              : 'Available while the AI is waiting for you'
+          }
           onClick={() => {
             close();
             props.onEnd();

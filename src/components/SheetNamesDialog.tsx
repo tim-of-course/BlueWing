@@ -67,7 +67,7 @@ export default function SheetNamesDialog(props: {
   async function copyTask() {
     try {
       await navigator.clipboard.writeText(task());
-      setCopyStatus('Task copied. Paste it into your agent’s chat.');
+      setCopyStatus('Task copied. Paste it into your AI.');
     } catch {
       setCopyStatus('Select and copy the task below.');
     }
@@ -84,9 +84,8 @@ export default function SheetNamesDialog(props: {
     >
       <h2 id="sheet-names-title">AI Page Naming</h2>
       <p>
-        Give your agent this task. It will identify printed sheet numbers and
-        titles from compact bottom-right title-block text, inspect unclear
-        crops, and apply names in one undoable batch.
+        Copy this task to your AI. It reads each sheet's title block and applies
+        sheet numbers and titles in one undoable step.
       </p>
       <p role="status">
         {String(progress().ready)} of {String(progress().total)} title blocks
@@ -97,16 +96,15 @@ export default function SheetNamesDialog(props: {
         .
       </p>
       <p class="hint">
-        You can hand off now; the agent can read preparation progress.
-        Preparation continues after this window closes. Names stay unchanged
-        until the agent applies them.
+        You can copy the task while title blocks are still being prepared.
+        Preparation continues after this window closes.
       </p>
       <label for="page-naming-task">AI page naming task</label>
       <textarea id="page-naming-task" readonly rows={7} value={task()} />
       <Show when={!props.controller.cliConnection()}>
         <p class="hint">
-          Use the desktop app’s CLI connection when giving this task to an
-          external agent.
+          Open this project in the Bluewing desktop app to let your AI apply
+          sheet names.
         </p>
       </Show>
       <Show when={error()}>

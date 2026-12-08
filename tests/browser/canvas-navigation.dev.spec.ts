@@ -186,7 +186,7 @@ test('wheel and pinch anchor the cursor; pan and resize preserve the drawing vie
       await page.getByRole('button', { name: 'Path (L)', exact: true }).click();
       await pagePoint(page, 72, 144);
       await expect(
-        page.getByText('1 points · Enter to finish', { exact: true }),
+        page.getByText('1 point · Enter to finish', { exact: true }),
       ).toBeVisible();
       const beforePan = await view(canvas);
       const panStart = {
@@ -220,7 +220,7 @@ test('wheel and pinch anchor the cursor; pan and resize preserve the drawing vie
         .poll(async () => (await view(canvas)).x)
         .toBeCloseTo(beforePan.x + 25, 4);
       await expect(
-        page.getByText('1 points · Enter to finish', { exact: true }),
+        page.getByText('1 point · Enter to finish', { exact: true }),
       ).toBeVisible();
       await pagePoint(page, 360, 144);
       await page.keyboard.press('Enter');
@@ -385,7 +385,7 @@ test('drawing pointer bursts repaint once without resizing the PDF canvas', asyn
       await expect(page.locator('.crosshair-horizontal')).toBeVisible();
       await pagePoint(page, 72, 144);
       await expect(
-        page.getByText('1 points · Enter to finish', { exact: true }),
+        page.getByText('1 point · Enter to finish', { exact: true }),
       ).toBeVisible();
       expect(await pointerBurst()).toEqual({ paints: 1, resizes: 0 });
       await expect(page.locator('.crosshair-horizontal')).toBeVisible();

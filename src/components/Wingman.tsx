@@ -166,7 +166,7 @@ export default function Wingman(props: Props) {
     const view = kind === 'plan' ? saved?.plan : saved?.model;
     const project = props.controller.project();
     if (!saved || !view || !project) {
-      setError('This view is unavailable.');
+      setError('Open a sheet or the 3D view, then attach it.');
       return;
     }
     const size = view.kind === 'plan' ? view.bounds : view.frame;
@@ -239,6 +239,20 @@ export default function Wingman(props: Props) {
     },
     { name: 'wingman.activity' },
   );
+  function activityTitle() {
+    switch (activity()) {
+      case 'Not connected':
+        return 'No AI has connected to this project yet';
+      case 'Working':
+        return 'The AI is running a command';
+      case 'Waiting for you':
+        return 'The AI is waiting for your next message';
+      case 'Paused':
+        return 'AI commands are paused';
+      default:
+        return 'Connected earlier; the AI is not running anything now';
+    }
+  }
   let composing = false;
   let glowTimer: ReturnType<typeof setTimeout> | undefined;
   let screenshotNumber = 0;
@@ -464,14 +478,19 @@ export default function Wingman(props: Props) {
                 class="wingman-status"
                 role="status"
                 data-status={activity().split(' ')[0]}
+                title={activityTitle()}
               >
                 {activity()}
               </span>
               <button
                 type="button"
                 class="wingman-icon"
-                aria-label={conversation().paused ? 'Resume CLI' : 'Pause CLI'}
-                title={conversation().paused ? 'Resume CLI' : 'Pause CLI'}
+                aria-label={conversation().paused ? 'Resume AI' : 'Pause AI'}
+                title={
+                  conversation().paused
+                    ? 'Resume AI — lets the AI run commands again'
+                    : 'Pause AI — blocks new AI commands; chat still works'
+                }
                 onClick={() => {
                   messaging.setPaused(!conversation().paused);
                 }}
@@ -502,7 +521,8 @@ export default function Wingman(props: Props) {
             </div>
             <Show when={conversation().paused}>
               <p class="wingman-pause-note">
-                CLI paused. A running action may finish.
+                AI commands are paused. Any running edit may finish; you can
+                still send messages.
               </p>
             </Show>
             <Show when={copyStatus()}>
@@ -521,7 +541,10 @@ export default function Wingman(props: Props) {
                     </p>
                   }
                 >
-                  <p>Copy a prompt and paste it into your AI’s chat.</p>
+                  <p>
+                    Paste the prompt into an AI agent that can run commands on
+                    this computer.
+                  </p>
                   <div class="wingman-prompt-choices">
                     <button
                       type="button"
@@ -541,8 +564,8 @@ export default function Wingman(props: Props) {
                     </button>
                   </div>
                   <p>
-                    Wingman + chat: talk here or in your AI’s chat. Chat only:
-                    keep the conversation in your AI’s chat.
+                    Wingman + chat: the AI replies here and waits for your next
+                    message. Chat only: replies stay in your AI app.
                   </p>
                   <Show when={fallbackPrompt()}>
                     <label for="wingman-prompt">AI connection prompt</label>
@@ -577,7 +600,7 @@ export default function Wingman(props: Props) {
                     if (current) action(() => apply(current));
                   }}
                 >
-                  Show latest agent view
+                  Show latest AI view
                 </button>
               </Show>
             </Show>
@@ -601,8 +624,9 @@ export default function Wingman(props: Props) {
                 <Show when={!messages().length && !entries().length}>
                   <div class="wingman-empty">
                     <p>
-                      Messages are saved here. Your AI sees them on its next
-                      Bluewing command.
+                      {firstConnection()
+                        ? 'Wingman connects to an AI agent you run on this computer. Copy a prompt below and paste it into your AI to get started.'
+                        : 'Messages are saved here. Your AI sees them on its next Bluewing command.'}
                     </p>
                     <Show when={firstConnection()}>
                       <button
@@ -757,7 +781,7 @@ export default function Wingman(props: Props) {
                   <button
                     type="button"
                     class="wingman-icon"
-                    title="Attach screenshot"
+                    title="Attach screenshot (Ctrl/⌘+Shift+X) — capture any part of the app"
                     aria-label="Attach screenshot"
                     disabled={sending()}
                     onClick={() => setCapturing(true)}
@@ -780,7 +804,11 @@ export default function Wingman(props: Props) {
                       type="button"
                       class="wingman-icon"
                       aria-label="Attach view"
-                      title="Attach view"
+                      title={
+                        props.canAttachView
+                          ? 'Attach view — mark up this plan or 3D position for the AI'
+                          : 'Finish any edit and close Quantities, then open a sheet or 3D to attach a view'
+                      }
                       disabled={sending() || !props.canAttachView}
                       onClick={() => {
                         const mode = props.viewMode;

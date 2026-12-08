@@ -162,12 +162,8 @@ test('plan and 3D views travel inside Wingman messages', async ({
           return true;
       return false;
     });
-  await expect
-    .poll(() => pink(planCard.getByLabel('View annotations')))
-    .toBe(true);
-  await expect
-    .poll(() => pink(modelCard.getByLabel('View annotations')))
-    .toBe(true);
+  await expect.poll(() => pink(planCard.getByLabel('View markup'))).toBe(true);
+  await expect.poll(() => pink(modelCard.getByLabel('View markup'))).toBe(true);
   const screenshot = async (name: string) => {
     if (browserName === 'chromium') {
       await mkdir('tmp/wingman-views', { recursive: true });
@@ -182,7 +178,7 @@ test('plan and 3D views travel inside Wingman messages', async ({
       pink(
         page
           .locator('.construction-viewport')
-          .getByLabel('View annotations', { exact: true }),
+          .getByLabel('View markup', { exact: true }),
       ),
     )
     .toBe(true);
@@ -203,10 +199,10 @@ test('plan and 3D views travel inside Wingman messages', async ({
     .selectOption('split');
   await button('Attach view').click();
   await button('3D').click();
-  const dialog = page.getByRole('dialog', { name: 'Annotate view' });
+  const dialog = page.getByRole('dialog', { name: 'Mark up view' });
   await expect(dialog.getByRole('button', { name: 'Done' })).toBeEnabled();
-  await dialog.getByLabel('View annotation tool').selectOption('freehand');
-  const box = await dialog.getByLabel('View annotation surface').boundingBox();
+  await dialog.getByLabel('View markup tool').selectOption('freehand');
+  const box = await dialog.getByLabel('View markup surface').boundingBox();
   if (!box) throw new Error('View annotation editor is missing');
   await page.mouse.move(box.x + box.width * 0.48, box.y + box.height * 0.35);
   await page.mouse.down();
@@ -218,7 +214,7 @@ test('plan and 3D views travel inside Wingman messages', async ({
   });
   await page.mouse.up();
   await expect
-    .poll(() => pink(dialog.getByLabel('View annotation surface')))
+    .poll(() => pink(dialog.getByLabel('View markup surface')))
     .toBe(true);
   await screenshot('annotating-view');
   await button('Done').click();
@@ -230,9 +226,7 @@ test('plan and 3D views travel inside Wingman messages', async ({
     .locator('article')
     .filter({ hasText: 'Please check the marked framing.' })
     .getByRole('button', { name: 'Open view: 3D view' });
-  await expect
-    .poll(() => pink(sentCard.getByLabel('View annotations')))
-    .toBe(true);
+  await expect.poll(() => pink(sentCard.getByLabel('View markup'))).toBe(true);
   const row = (await cli(page, 'messages.read')).response.messages.at(-1);
   if (!row) throw new Error('User message is missing');
   expect(row.views?.[0]).toMatchObject({
@@ -301,7 +295,10 @@ test('turn log, editor continuity and visible saved views', async ({
   ).toBeVisible();
   await expect(
     composer.getByRole('button', { name: 'Attach screenshot' }),
-  ).toHaveAttribute('title', 'Attach screenshot');
+  ).toHaveAttribute(
+    'title',
+    'Attach screenshot (Ctrl/⌘+Shift+X) — capture any part of the app',
+  );
   await expect(composer.getByRole('button', { name: 'Send' })).toHaveAttribute(
     'title',
     /Shift\+Enter/,
@@ -362,7 +359,7 @@ test('turn log, editor continuity and visible saved views', async ({
   await cli(page, 'messages.send', {
     text: 'I traced the east partition. The doorway return still needs a dimension.',
   });
-  const rollup = button('Worked for 2m 41s');
+  const rollup = button('Worked for 2m 41s · 1 change');
   await expect(rollup).toBeVisible();
   const waiting = cli(page, 'messages.wait', { timeoutMs: 25000 }, 3);
   await expect(panel.locator('.wingman-status')).toHaveText('Waiting for you');
@@ -380,11 +377,16 @@ test('turn log, editor continuity and visible saved views', async ({
   await expect(log.locator('.wingman-preview')).toHaveCount(0);
   await rollup.click();
   await screenshot('finished-turn');
-  await log.getByRole('button', { name: /Changed/ }).click();
+  const changes = log.getByRole('button', { name: /^Changed 1$/ });
+  await expect(changes).toHaveAttribute(
+    'title',
+    'Already applied to your takeoff. Undo reverses AI edits one step at a time.',
+  );
+  await changes.click();
   await log
     .getByRole('button', { name: 'East partition', exact: true })
     .click();
-  await expect(page.getByLabel('Object name', { exact: true })).toHaveValue(
+  await expect(page.getByLabel('Item name', { exact: true })).toHaveValue(
     'East partition',
   );
   await log.getByRole('button', { name: /Rendered/ }).click();

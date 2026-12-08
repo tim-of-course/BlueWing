@@ -23,10 +23,10 @@ export default function PieceSchedule(props: {
   return (
     <Show when={rows().length}>
       <details class="quantity-output" open>
-        <summary>Required pieces by location</summary>
+        <summary>Installed pieces by location</summary>
         <p class="muted">
           Each row shows an installed cut or a formula estimate. Material totals
-          above show shared stock orders after offcut reuse and waste.
+          above show stock orders after offcut reuse, waste and rounding.
         </p>
         <table>
           <caption>Piece schedule</caption>
@@ -55,10 +55,14 @@ export default function PieceSchedule(props: {
               {(row) => (
                 <tr>
                   <td>
-                    {row().sheet} / {row().location} ({row().direction})
+                    {row().sheet} / {row().location}
+                    <Show when={props.result.context?.kind === 'change-order'}>
+                      {' '}
+                      ({row().direction === 'deduct' ? 'Deduct' : 'Add'})
+                    </Show>
                   </td>
                   <td>
-                    {row().materialId} / {row().role}
+                    {row().materialId} / {row().role.replaceAll(/[-_]/g, ' ')}
                   </td>
                   <td>{row().quantity ?? '—'}</td>
                   <td>

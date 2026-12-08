@@ -110,6 +110,7 @@ test('callouts use the displayed crop after bounds are edited', async ({
   await expect(preview).toBeVisible();
   const src = await preview.getAttribute('src');
   if (!src) throw new Error('Expected a rendered crop');
+  await review.getByText('Exact crop (page units)', { exact: true }).click();
   await review.getByLabel('x (page units)', { exact: true }).fill('50');
   await expect(preview).toHaveAttribute('src', src);
   await review.getByLabel('Callout text').fill('Center of displayed crop');

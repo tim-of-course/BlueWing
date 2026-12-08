@@ -7,6 +7,9 @@ export default function TakeoffControls(props: {
   disabled: boolean;
 }) {
   const [open, setOpen] = createSignal(false);
+  const [deleteId, setDeleteId] = createSignal<string | null>(null, {
+    name: 'takeoff.deleteConfirmation',
+  });
   const [name, setName] = createSignal('');
   const [kind, setKind] = createSignal<'phase' | 'change-order'>('phase');
   const [sourceId, setSourceId] = createSignal('main');
@@ -62,16 +65,22 @@ export default function TakeoffControls(props: {
       setError('');
       await work();
     } catch (e) {
-      setError(String(e));
+      setError(e instanceof Error ? e.message : String(e));
     }
+  };
+  const toggleControls = () => {
+    setDeleteId(null);
+    setOpen((value) => !value);
   };
   return (
     <div>
       <select
         aria-label="Active takeoff"
+        title="Active takeoff — switching changes the plan, groups, quantities and review shown"
         value={current().takeoffId}
         disabled={props.disabled}
         onChange={(e) => {
+          setDeleteId(null);
           void run(() => {
             props.controller.selectTakeoff(e.currentTarget.value);
           });
@@ -80,28 +89,30 @@ export default function TakeoffControls(props: {
         <For each={Object.values(current().takeoffs)}>
           {(t) => (
             <option value={t.id}>
-              {t.name} ({t.kind})
+              {t.kind === 'main'
+                ? 'Main'
+                : `${t.name} · ${t.kind === 'phase' ? 'Phase' : 'Change order'}`}
             </option>
           )}
         </For>
       </select>
       <button
         type="button"
+        title="Create, rename or delete phases and change orders"
         disabled={props.disabled}
-        onClick={() => setOpen((v) => !v)}
+        onClick={toggleControls}
       >
         Takeoffs
       </button>
       <Show when={open()}>
         <section class="takeoff-controls" aria-label="Manage takeoffs">
           <p>
-            Current: {takeoff().name}. Copies are independent; change orders
-            reference Main.
+            Showing: {takeoff().name}. Phases and change orders share Main's
+            sheets and scales.
           </p>
           <label>
-            Name{' '}
+            New takeoff name{' '}
             <input
-              aria-label="Takeoff name"
               value={name()}
               onInput={(e) => setName(e.currentTarget.value)}
             />
@@ -146,23 +157,50 @@ export default function TakeoffControls(props: {
           >
             Rename takeoff
           </button>
-          <button
-            type="button"
-            disabled={props.disabled || takeoff().kind === 'main'}
-            onClick={() => {
-              void run(async () => {
-                await props.controller.execute({
-                  name: 'takeoff.delete',
-                  payload: { id: takeoff().id },
-                });
-                props.controller.selectTakeoff('main');
-              });
-            }}
-          >
-            Delete takeoff and its items
-          </button>
+          <Show when={takeoff().kind !== 'main'}>
+            <Show
+              when={deleteId() === takeoff().id}
+              fallback={
+                <button
+                  type="button"
+                  disabled={props.disabled}
+                  onClick={() => setDeleteId(takeoff().id)}
+                >
+                  Delete “{takeoff().name}”…
+                </button>
+              }
+            >
+              <div role="group" aria-label="Confirm takeoff deletion">
+                <p>
+                  Delete “{takeoff().name}” and all its items, groups and
+                  assemblies? You can undo this.
+                </p>
+                <button
+                  type="button"
+                  class="danger"
+                  disabled={props.disabled}
+                  onClick={() => {
+                    const id = takeoff().id;
+                    void run(async () => {
+                      await props.controller.execute({
+                        name: 'takeoff.delete',
+                        payload: { id },
+                      });
+                      setDeleteId(null);
+                      props.controller.selectTakeoff('main');
+                    });
+                  }}
+                >
+                  Delete takeoff
+                </button>
+                <button type="button" onClick={() => setDeleteId(null)}>
+                  Cancel
+                </button>
+              </div>
+            </Show>
+          </Show>
           <label>
-            Copy from{' '}
+            Copy items from{' '}
             <select
               aria-label="Source takeoff"
               value={effectiveSourceId() ?? ''}
@@ -191,18 +229,18 @@ export default function TakeoffControls(props: {
               </label>
             )}
           </For>
-          <select
-            aria-label="Copy direction"
-            value={direction()}
-            onChange={(e) =>
-              setDirection(e.currentTarget.value as 'add' | 'deduct')
-            }
-          >
-            <option value="add">Addition</option>
-            <Show when={takeoff().kind === 'change-order'}>
-              <option value="deduct">Deduction</option>
-            </Show>
-          </select>
+          <Show when={takeoff().kind === 'change-order'}>
+            <select
+              aria-label="Copy direction"
+              value={direction()}
+              onChange={(e) =>
+                setDirection(e.currentTarget.value as 'add' | 'deduct')
+              }
+            >
+              <option value="add">Add</option>
+              <option value="deduct">Deduct</option>
+            </select>
+          </Show>
           <button
             type="button"
             disabled={props.disabled || !copyIds().length}
@@ -226,13 +264,22 @@ export default function TakeoffControls(props: {
           >
             Copy selected items
           </button>
-          <p>
-            For a changed wall, copy the Main wall as a deduction, then draw or
-            copy its replacement as an addition.
-          </p>
+          <Show when={takeoff().kind === 'change-order'}>
+            <p>
+              For a changed wall, choose Deduct and copy the wall from Main.
+              Then draw the replacement or copy it using Add.
+            </p>
+          </Show>
           <Show when={error()}>
             <p role="alert">{error()}</p>
           </Show>
+          <button
+            type="button"
+            aria-label="Close takeoff controls"
+            onClick={toggleControls}
+          >
+            Close
+          </button>
         </section>
       </Show>
     </div>

@@ -69,6 +69,7 @@ export interface ConstructionViewProps {
   messageView?: WingmanVisual | null;
   selectedGeometryIds: string[];
   onSelect: (geometryId: string, pieceId?: string) => void;
+  onShowOnPlan: (ids: string[], groupId?: string) => void;
   levels?: readonly {
     id: string;
     name: string;
@@ -330,6 +331,46 @@ export default function ConstructionView(props: ConstructionViewProps) {
       props.result.surfaces.find((surface) => surface.id === selectedId())
     );
   });
+  const selectedSource = createMemo(
+    () => {
+      const item = selected();
+      const current = project();
+      if (!item || !current) return undefined;
+      const assignment = item.assignmentId
+        ? current.assignments[item.assignmentId]
+        : undefined;
+      const geometry = item.geometryId
+        ? current.geometries[item.geometryId]
+        : undefined;
+      const sheet = geometry ? current.sheets[geometry.sheetId] : undefined;
+      const groupId = item.groupId ?? assignment?.groupId;
+      const groups = geometry
+        ? Object.values(current.groups).filter((group) =>
+            group.geometryIds.includes(geometry.id),
+          )
+        : [];
+      const recipeId = item.recipeId ?? assignment?.recipeId;
+      const groupIds = new Set(
+        groupId ? [groupId] : groups.map((group) => group.id),
+      );
+      const recipeIds = recipeId
+        ? [recipeId]
+        : Object.values(current.assignments)
+            .filter((entry) => groupIds.has(entry.groupId))
+            .map((entry) => entry.recipeId);
+      const assemblies = [...new Set(recipeIds)]
+        .map((id) => current.recipes[id]?.name)
+        .filter(Boolean);
+      return {
+        geometry,
+        sheet,
+        groupId: groupId || groups[0]?.id,
+        groups: groups.map((group) => group.name).join(', '),
+        assemblies: assemblies.join(', '),
+      };
+    },
+    { name: 'construction.selectedSource' },
+  );
 
   // Fit only visible materials, while the renderer retains shared buffers when
   // toggling finishes on and off.
@@ -617,7 +658,16 @@ export default function ConstructionView(props: ConstructionViewProps) {
       aria-label="3D construction viewer"
     >
       <div class="construction-toolbar">
-        <strong>Construction · 3D · deductions hatched</strong>
+        <strong>
+          Construction · 3D
+          <Show
+            when={
+              props.controller.quantities()?.context?.kind === 'change-order'
+            }
+          >
+            {' · deductions hatched'}
+          </Show>
+        </strong>
         <CategoryFilter controller={props.controller} />
         <label>
           Pages{' '}
@@ -786,7 +836,7 @@ export default function ConstructionView(props: ConstructionViewProps) {
             checked={selectedOnly()}
             onChange={(event) => setSelectedOnly(event.currentTarget.checked)}
           />
-          Selected sources only
+          Only selected plan items
         </label>
         <button
           type="button"
@@ -842,14 +892,17 @@ export default function ConstructionView(props: ConstructionViewProps) {
         </Show>
         <Show when={!rendererStatus() && !visibleCount()}>
           <p class="construction-empty">
-            No construction matches this view. Add construction to calibrated
-            drawing objects or clear the filters.
+            No construction matches this view. Set scale and add construction to
+            drawn items, or clear the filters.
           </p>
         </Show>
       </div>
       <div class="construction-status" aria-live="polite">
         <Show when={props.showPlan && props.sheet && !props.sheet.calibration}>
-          <span>Calibrate the current sheet to show its plan in 3D.</span>
+          <span>
+            Scale not set. Set scale on the current sheet to show its plan in
+            3D.
+          </span>
         </Show>
         <span>
           {displayMode() === 'xray'
@@ -906,20 +959,40 @@ export default function ConstructionView(props: ConstructionViewProps) {
               ·{' '}
               {'role' in item() ? (item() as { role: string }).role : 'Surface'}
             </strong>
-            <span>Piece: {item().id}</span>
             <span>
-              Source: {item().geometryId ?? 'Unavailable'}
-              {item().wallId ? ` · Wall: ${item().wallId ?? ''}` : ''}
-              {item().openingId ? ` · Opening: ${item().openingId ?? ''}` : ''}
+              From: {selectedSource()?.geometry?.name || 'Drawn item'}
+              {selectedSource()?.sheet
+                ? ` on ${selectedSource()?.sheet?.name ?? ''}`
+                : ''}
+              {' · Group: '}
+              {selectedSource()?.groups || 'No group'}
+              {' · Assembly: '}
+              {selectedSource()?.assemblies || 'No assembly'}
             </span>
             <span>
               {(() => {
                 const value = item();
                 return 'cutLength' in value
-                  ? `Cut length: ${formatLength(value.cutLength)} · Stock length: ${value.stockLength === undefined ? 'unspecified' : formatLength(value.stockLength)} · Section ${formatLength(value.width)} × ${formatLength(value.depth)}. Purchase totals include waste and rounding.`
-                  : `${value.face === 'ceiling' ? 'Installed ceiling area' : 'Installed finish area'}: ${value.area.toFixed(1)} ft² · ${String(value.layers)} layer(s)${value.thickness === undefined ? '' : ` · Total thickness ${formatLength(value.thickness)}`}`;
+                  ? `Cut length: ${formatLength(value.cutLength)} · Stock length: ${value.stockLength === undefined ? 'not set (orders by cut length)' : formatLength(value.stockLength)} · Section ${formatLength(value.width)} × ${formatLength(value.depth)}. Order quantities in Quantities add waste and rounding.`
+                  : `${value.face === 'ceiling' ? 'Installed ceiling area' : 'Installed finish area'}: ${value.area.toFixed(1)} ft² · ${String(value.layers)} ${value.layers === 1 ? 'layer' : 'layers'}${value.thickness === undefined ? '' : ` · Total thickness ${formatLength(value.thickness)}`}`;
               })()}
             </span>
+            <Show when={selectedSource()?.geometry}>
+              {(geometry) => (
+                <button
+                  type="button"
+                  disabled={props.interactionDisabled}
+                  onClick={() => {
+                    props.onShowOnPlan(
+                      [geometry().id],
+                      selectedSource()?.groupId,
+                    );
+                  }}
+                >
+                  Show on plan
+                </button>
+              )}
+            </Show>
           </aside>
         )}
       </Show>

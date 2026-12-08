@@ -10,7 +10,13 @@ import {
 } from 'solid-js';
 import type { DrawingTool, WorkspaceController } from '../../app/contracts';
 import type { Observation } from '../../app/application';
-import type { Geometry, LengthUnit, Point, Sheet } from '../../core/types';
+import type {
+  Geometry,
+  LengthUnit,
+  Point,
+  Project,
+  Sheet,
+} from '../../core/types';
 import { deductionGeometryIds } from '../../core/takeoffs';
 import {
   categoryColor,
@@ -22,7 +28,17 @@ import {
   distance,
   hitTestGeometry,
   hitTestGeometrySweep,
+  pathLength,
+  polygonArea,
 } from '../../core/geometry';
+import {
+  buildObjectSummary,
+  indexOutputsByGeometry,
+  type ObjectReviewStatus,
+} from '../../core/object-summary';
+import { inspectReview } from '../../core/review';
+import HoverPopover from './HoverPopover';
+import { quantityLabel } from '../quantity-label';
 import type { AnnotationKind } from '../../core/annotations';
 import { createAnnotationEditor } from './annotation-editor';
 import type { WingmanVisual } from '../../app/wingman-types';
@@ -86,6 +102,11 @@ interface Draft {
   points: Point[];
   sheetId: string;
   expected: Observation;
+}
+interface HoverTarget {
+  id: string;
+  context: string;
+  anchor: Point;
 }
 type Edit =
   | { kind: 'point'; geometry: Geometry; expected: Observation }
@@ -229,6 +250,50 @@ export default function DrawingCanvas(props: {
     name: 'canvas.editPreview',
   });
   const [hover, setHover] = createSignal<Point | null>(null);
+  const [hoverTarget, setHoverTarget] = createSignal<HoverTarget | null>(null, {
+    name: 'canvas.hoveredId',
+  });
+  const objectIndex = createMemo(
+    () => indexOutputsByGeometry(props.controller.quantities()),
+    { name: 'canvas.objectIndex' },
+  );
+  let reviewCache:
+    | {
+        project: Project;
+        marks: Map<string, ObjectReviewStatus>;
+        slow: boolean;
+      }
+    | undefined;
+  function objectReview(project: Project) {
+    if (reviewCache?.project !== project) {
+      const marks = new Map<string, ObjectReviewStatus>();
+      const storedMarks = Object.values(project.review?.marks ?? {});
+      let slow = reviewCache?.project.id === project.id && reviewCache.slow;
+      if (storedMarks.length && !slow) {
+        const started = performance.now();
+        const inspected = inspectReview(project);
+        slow = performance.now() - started > 16;
+        for (const mark of inspected.marks) {
+          if (mark.effectiveStatus === 'missing') continue;
+          marks.set(
+            `${mark.target.kind}:${mark.target.id}`,
+            slow ? mark.status : mark.effectiveStatus,
+          );
+        }
+      } else {
+        for (const mark of storedMarks) {
+          if (
+            mark.target.kind === 'geometry' &&
+            !project.geometries[mark.target.id]
+          )
+            continue;
+          marks.set(`${mark.target.kind}:${mark.target.id}`, mark.status);
+        }
+      }
+      reviewCache = { project, marks, slow };
+    }
+    return reviewCache.marks;
+  }
   const [cursor, setCursor] = createSignal<{
     point: Point;
     sheetId: string;
@@ -251,6 +316,38 @@ export default function DrawingCanvas(props: {
     },
     { name: 'canvas.activeSheet' },
   );
+  const draftMeasurement = createMemo(
+    () => {
+      const current = draft();
+      if (!current || (current.kind !== 'path' && current.kind !== 'area'))
+        return;
+      const scale = sheet()?.calibration?.feetPerUnit;
+      if (scale === undefined)
+        return current.kind === 'area'
+          ? 'Scale not set — measurements appear after Set scale (R).'
+          : 'Scale not set — lengths appear after Set scale (R).';
+      if (current.points.length < (current.kind === 'path' ? 2 : 3)) return;
+      const path = current.kind === 'path';
+      const value = path
+        ? pathLength(current.points) * scale
+        : polygonArea(current.points) * scale ** 2;
+      if (Number.isFinite(value))
+        return quantityLabel(value, path ? 'ft' : 'ft2');
+    },
+    { name: 'canvas.draftMeasurement' },
+  );
+  const draftPointLabel = () => {
+    const current = draft();
+    const count = current?.points.length ?? 0;
+    const unit = current?.kind === 'count' ? 'marker' : 'point';
+    return `${String(count)} ${unit}${count === 1 ? '' : 's'}`;
+  };
+  const editLabel = () => {
+    const current = edit();
+    if (current?.kind === 'point') return 'Moving point…';
+    const count = current?.ids.length ?? 0;
+    return `Moving ${String(count)} ${count === 1 ? 'item' : 'items'}…`;
+  };
   const [presentation, setPresentation] = createSignal<PlanView | null>(null);
   const activePresentation = createMemo(() =>
     props.presentationActive && presentation()?.sheetId === sheet()?.id
@@ -377,6 +474,202 @@ export default function DrawingCanvas(props: {
     edit() !== null ||
     !!annotationEditor.preview() ||
     !!annotationEditor.textEdit();
+  const hoverBlocked = () =>
+    props.tool !== 'select' ||
+    props.active === false ||
+    !!props.interactionDisabled ||
+    !!props.onPickPoint ||
+    !!draft() ||
+    !!edit() ||
+    !!selectionBox() ||
+    !!brushMode() ||
+    !!panCursor() ||
+    saving() ||
+    !!annotationEditor.textEdit();
+  const overlayOpen = () =>
+    Array.from(
+      document.querySelectorAll('[role="dialog"],dialog[open],[role="menu"]'),
+    ).some(
+      (overlay) =>
+        overlay.getClientRects().length > 0 &&
+        getComputedStyle(overlay).visibility === 'visible',
+    );
+  let hoverFrame = 0;
+  let hoverSuppressed = true;
+  let hoverTimer: ReturnType<typeof setTimeout> | undefined;
+  let hoverOverlay: MutationObserver | undefined;
+  let latestHover: { local: Point; page: Point } | undefined;
+  let lastHoverTest: Point | undefined;
+  let candidateId: string | null = null;
+  let shownId: string | null = null;
+  let warmUntil = 0;
+  let avoidPopover: ((point: Point) => void) | null = null;
+
+  function resetPopover() {
+    clearTimeout(hoverTimer);
+    if (hoverFrame) cancelAnimationFrame(hoverFrame);
+    hoverFrame = 0;
+    latestHover = undefined;
+    lastHoverTest = undefined;
+    candidateId = null;
+    warmUntil = 0;
+    shownId = null;
+    hoverOverlay?.disconnect();
+  }
+
+  function hidePopover() {
+    const wasShowing = shownId !== null;
+    resetPopover();
+    if (wasShowing) setHoverTarget(null);
+  }
+
+  function schedulePopover(local: Point, page: Point) {
+    latestHover = { local, page };
+    if (hoverFrame) return;
+    hoverFrame = requestAnimationFrame(() => {
+      hoverFrame = 0;
+      const pointer = latestHover;
+      if (
+        !pointer ||
+        (lastHoverTest && distance(pointer.local, lastHoverTest) < 2)
+      )
+        return;
+      lastHoverTest = pointer.local;
+      const id = hitAt(pointer.page)?.id ?? null;
+      if (id === shownId) avoidPopover?.(pointer.local);
+      if (id === candidateId) return;
+      candidateId = id;
+      clearTimeout(hoverTimer);
+      if (id === shownId) return;
+      const context = hoverContext();
+      hoverTimer = setTimeout(
+        () => {
+          if (
+            context !== hoverContext() ||
+            hoverBlocked() ||
+            gesture ||
+            brushSelection ||
+            spaceDown ||
+            savingNow ||
+            overlayOpen()
+          ) {
+            hidePopover();
+            return;
+          }
+          if (!id) {
+            shownId = null;
+            warmUntil = performance.now() + 600;
+            hoverOverlay?.disconnect();
+            setHoverTarget(null);
+            return;
+          }
+          if (
+            !latestHover ||
+            !geometries().some((geometry) => geometry.id === id)
+          ) {
+            hidePopover();
+            return;
+          }
+          shownId = id;
+          setHoverTarget({ id, context, anchor: latestHover.local });
+          if (!hoverOverlay) {
+            hoverOverlay = new MutationObserver(() => {
+              if (overlayOpen()) hidePopover();
+            });
+          }
+          hoverOverlay.observe(document.body, {
+            childList: true,
+            subtree: true,
+            attributes: true,
+            attributeFilter: ['hidden', 'open', 'role'],
+          });
+        },
+        id ? (shownId || performance.now() < warmUntil ? 90 : 280) : 150,
+      );
+    });
+  }
+  const hoverContext = createMemo(
+    () =>
+      JSON.stringify([
+        props.controller.project()?.id,
+        props.controller.project()?.takeoffId,
+        sheet()?.id,
+      ]),
+    { name: 'canvas.hoverContext' },
+  );
+  const visibleHover = createMemo<{
+    target: HoverTarget;
+    visible: boolean;
+  } | null>(
+    (previous) => {
+      const target = hoverTarget();
+      if (!target) return null;
+      // A hidden card needs a fresh dwell even if its previous context returns.
+      if (previous?.target === target && !previous.visible) return previous;
+      const visible =
+        !hoverBlocked() &&
+        target.context === hoverContext() &&
+        geometries().some((geometry) => geometry.id === target.id);
+      return previous?.target === target && previous.visible === visible
+        ? previous
+        : { target, visible };
+    },
+    { name: 'canvas.visibleHover' },
+  );
+  const visibleHoverTarget = () => {
+    const hover = visibleHover();
+    return hover?.visible ? hover.target : null;
+  };
+  const hoverSummary = createMemo(
+    () => {
+      const target = visibleHoverTarget();
+      if (!target) return null;
+      const project = props.controller.project();
+      if (!project) return null;
+      const summary = buildObjectSummary(
+        project,
+        objectIndex(),
+        target.id,
+        objectReview(project),
+      );
+      return summary ? { summary, anchor: target.anchor } : null;
+    },
+    { name: 'canvas.hoverSummary' },
+  );
+  createEffect(
+    hoverContext,
+    () => {
+      resetPopover();
+      const projectId = untrack(() => props.controller.project()?.id);
+      if (reviewCache?.project.id !== projectId) reviewCache = undefined;
+    },
+    { name: 'canvas.dismissHoverOnContextChange' },
+  );
+  createEffect(
+    () => ({ blocked: hoverBlocked(), visible: geometries() }),
+    ({ blocked, visible }) => {
+      hoverSuppressed = blocked;
+      if (
+        blocked ||
+        (shownId && !visible.some((geometry) => geometry.id === shownId))
+      ) {
+        resetPopover();
+      } else if (
+        candidateId &&
+        !visible.some((geometry) => geometry.id === candidateId)
+      ) {
+        clearTimeout(hoverTimer);
+        candidateId = shownId;
+        lastHoverTest = undefined;
+      }
+    },
+    { name: 'canvas.dismissUnavailableHover' },
+  );
+  onCleanup(() => {
+    clearTimeout(hoverTimer);
+    if (hoverFrame) cancelAnimationFrame(hoverFrame);
+    hoverOverlay?.disconnect();
+  });
   const viewKey = createMemo(
     () => {
       const current = renderSheet();
@@ -444,6 +737,33 @@ export default function DrawingCanvas(props: {
       y: size.height / 2 - ((top + bottom) / 2) * zoom,
     });
   }
+  let lastFitRequest: number | undefined;
+  let fitPending = false;
+  createEffect(
+    () => ({
+      request: props.controller.fitSelectionRequest(),
+      active: props.active !== false,
+      size: viewport(),
+    }),
+    ({ request, active, size }) => {
+      if (lastFitRequest !== undefined && request !== lastFitRequest)
+        fitPending = true;
+      lastFitRequest = request;
+      if (
+        fitPending &&
+        active &&
+        size.width > 1 &&
+        size.height > 1 &&
+        container &&
+        container.clientWidth > 1 &&
+        container.clientHeight > 1
+      ) {
+        fitPending = false;
+        queueMicrotask(fitSelection);
+      }
+    },
+    { name: 'canvas.fitSelectionRequest' },
+  );
   createEffect(
     () => ({ dirty: dirty(), notify: props.onDraftChange }),
     ({ dirty: value, notify }) => {
@@ -864,7 +1184,11 @@ export default function DrawingCanvas(props: {
             ? 1
             : 2;
       if (currentDraft.points.length < minimum) {
-        setFailure(`Add at least ${String(minimum)} points.`);
+        setFailure(
+          currentDraft.kind === 'count'
+            ? 'Place at least 1 marker.'
+            : `Add at least ${String(minimum)} points.`,
+        );
         return;
       }
     }
@@ -966,7 +1290,17 @@ export default function DrawingCanvas(props: {
       subtract,
     );
   }
+  function hitAt(point: Point): Geometry | undefined {
+    const items = geometries();
+    const tolerance = 7 / camera().zoom;
+    for (let index = items.length - 1; index >= 0; index--) {
+      const item = items[index];
+      if (item && hitTestGeometry(item, point, tolerance)) return item;
+    }
+  }
+
   function pointerDown(event: PointerEvent) {
+    hidePopover();
     if (savingNow || !sheet()) return;
     if (gesture) return;
     if (event.button === 1 || (event.button === 0 && spaceDown)) {
@@ -1067,9 +1401,7 @@ export default function DrawingCanvas(props: {
         return;
       }
     }
-    const hit = [...geometries()]
-      .reverse()
-      .find((item) => hitTestGeometry(item, point, 7 / camera().zoom));
+    const hit = hitAt(point);
     if (!hit) {
       if (!event.shiftKey && !event.altKey) props.controller.setSelection([]);
       gesture = {
@@ -1182,6 +1514,13 @@ export default function DrawingCanvas(props: {
     }
     if (props.tool !== 'select' || props.onPickPoint)
       setHover(snap(point, event.shiftKey));
+    else if (
+      !hoverSuppressed &&
+      event.pointerType === 'mouse' &&
+      event.buttons === 0
+    )
+      schedulePopover(local, point);
+    else hidePopover();
   }
   function pointerUp(event: PointerEvent) {
     if (annotationEditor.dragging()) annotationEditor.up(pagePoint(event));
@@ -1286,7 +1625,10 @@ export default function DrawingCanvas(props: {
       });
     };
     resize();
-    const observer = new ResizeObserver(resize);
+    const observer = new ResizeObserver(() => {
+      hidePopover();
+      resize();
+    });
     observer.observe(element);
     const keydown = (event: KeyboardEvent) => {
       if (event.defaultPrevented || !canvas?.getClientRects().length) return;
@@ -1383,12 +1725,14 @@ export default function DrawingCanvas(props: {
       }
     };
     const blur = () => {
+      hidePopover();
       spaceDown = false;
       stopBrush();
       cancelGesture();
       setCursor(null);
     };
     const wheel = (event: WheelEvent) => {
+      hidePopover();
       if (!sheet()) return;
       event.preventDefault();
       if (gesture || annotationEditor.dragging()) return;
@@ -1409,12 +1753,14 @@ export default function DrawingCanvas(props: {
     };
     const surface = canvas;
     surface?.addEventListener('wheel', wheel, { passive: false });
+    window.addEventListener('keydown', hidePopover, true);
     window.addEventListener('keydown', keydown);
     window.addEventListener('keyup', keyup);
     window.addEventListener('blur', blur);
     return () => {
       observer.disconnect();
       surface?.removeEventListener('wheel', wheel);
+      window.removeEventListener('keydown', hidePopover, true);
       window.removeEventListener('keydown', keydown);
       window.removeEventListener('keyup', keyup);
       window.removeEventListener('blur', blur);
@@ -1456,9 +1802,13 @@ export default function DrawingCanvas(props: {
         onPointerDown={pointerDown}
         onPointerMove={pointerMove}
         onPointerUp={pointerUp}
-        onPointerCancel={cancelGesture}
+        onPointerCancel={() => {
+          hidePopover();
+          cancelGesture();
+        }}
         onLostPointerCapture={cancelGesture}
         onPointerLeave={() => {
+          hidePopover();
           setCursor(null);
           brushPrevious = null;
           if (!gesture) {
@@ -1509,6 +1859,17 @@ export default function DrawingCanvas(props: {
           </div>
         )}
       </Show>
+      <Show when={hoverSummary()} keyed>
+        {({ summary, anchor }) => (
+          <HoverPopover
+            summary={summary}
+            anchor={anchor}
+            onAvoid={(avoid) => {
+              avoidPopover = avoid;
+            }}
+          />
+        )}
+      </Show>
       <Show when={!sheet()}>
         <div
           style={{
@@ -1520,8 +1881,22 @@ export default function DrawingCanvas(props: {
             'pointer-events': 'none',
           }}
         >
-          <h2>Import a PDF to begin</h2>
-          <p>Choose Import PDF in the Sheets panel.</p>
+          <h2>No sheets yet</h2>
+          <p>Import plan PDFs, or drop them anywhere in this window.</p>
+          <button
+            class="primary"
+            type="button"
+            style={{ 'pointer-events': 'auto', 'justify-self': 'center' }}
+            disabled={props.controller.busy() || props.interactionDisabled}
+            onClick={() => {
+              const report = props.onError;
+              void props.controller.importPdf().catch((error: unknown) => {
+                report(error instanceof Error ? error.message : String(error));
+              });
+            }}
+          >
+            Import PDF plans
+          </button>
         </div>
       </Show>
       <Show when={sheet()}>
@@ -1588,7 +1963,7 @@ export default function DrawingCanvas(props: {
               'font-size': '11px',
             }}
           >
-            Click the first calibration point.
+            Click one end of a dimension you know.
           </p>
         </Show>
       </Show>
@@ -1700,16 +2075,25 @@ export default function DrawingCanvas(props: {
             </form>
           </Show>
           <Show when={draft()?.kind !== 'calibrate'}>
-            <span>
-              {edit()
-                ? 'Point / selection edit'
-                : `${String(draft()?.points.length ?? 0)} points · Enter to finish`}
-            </span>
+            <Show when={!edit()} fallback={<span>{editLabel()}</span>}>
+              <div>
+                <span>{draftPointLabel()}</span>
+                <Show when={draftMeasurement() && sheet()?.calibration}>
+                  <span> · {draftMeasurement()}</span>
+                </Show>
+                <span> · Enter to finish</span>
+              </div>
+              <Show when={!sheet()?.calibration && draftMeasurement()}>
+                <span class="object-material-warning">
+                  {draftMeasurement()}
+                </span>
+              </Show>
+            </Show>
           </Show>
           <Show
             when={draft()?.kind === 'calibrate' && draft()?.points.length !== 2}
           >
-            <span>Click the second calibration point.</span>
+            <span>Click the other end.</span>
           </Show>
           <Show when={failure()}>
             <p role="alert" style={{ color: '#fca5a5', margin: '0' }}>

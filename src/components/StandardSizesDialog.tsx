@@ -58,7 +58,7 @@ export default function StandardSizesDialog(props: {
           .map((line) => {
             const parts = line.split('|');
             if (parts.length !== 2)
-              throw new Error('Enter each batt as name | SF per bag.');
+              throw new Error('Enter each batt as name | ft² per bag.');
             return {
               name: (parts[0] ?? '').trim(),
               coverage: Number(parts[1]),
@@ -91,21 +91,21 @@ export default function StandardSizesDialog(props: {
         <h3>{props.title}</h3>
         <fieldset disabled={saving()}>
           <label>
-            Stud lengths (comma separated)
+            Stud stock lengths (comma separated, e.g. 8', 10', 12')
             <input
               value={stud()}
               onInput={(e) => setStud(e.currentTarget.value)}
             />
           </label>
           <label>
-            Track lengths (comma separated)
+            Track stock lengths (comma separated, e.g. 8', 10', 12')
             <input
               value={track()}
               onInput={(e) => setTrack(e.currentTarget.value)}
             />
           </label>
           <label>
-            Sheets (width x length per line)
+            Board sizes (one per line, e.g. 4' x 12')
             <textarea
               rows={5}
               value={sheets()}
@@ -113,7 +113,7 @@ export default function StandardSizesDialog(props: {
             />
           </label>
           <label>
-            Batts (product | SF per bag per line)
+            Batts (product | ft² per bag per line)
             <textarea
               rows={4}
               value={batts()}
@@ -121,7 +121,7 @@ export default function StandardSizesDialog(props: {
             />
           </label>
           <label>
-            Special-order stud minimum
+            Special-order minimum (studs of one cut length)
             <input
               type="number"
               min="1"

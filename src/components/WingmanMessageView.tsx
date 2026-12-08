@@ -47,6 +47,13 @@ export default function WingmanMessageView(props: {
       }}
       disabled={props.disabled || !available()}
       aria-label={`Open view: ${caption()}`}
+      title={
+        available()
+          ? props.disabled
+            ? 'Finish your edit to open this view'
+            : 'Open this view in your workspace. Return to your view goes back.'
+          : 'View unavailable'
+      }
       onClick={() => {
         props.onOpen(props.view);
       }}

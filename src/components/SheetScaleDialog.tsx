@@ -99,7 +99,12 @@ export default function SheetScaleDialog(props: {
       <h2 id="sheet-scale-title">Set sheet scale</h2>
       <p class="muted">{props.sheet.name}</p>
       <p>Use the scale printed on this sheet.</p>
-      <p class="hint">Current: {formatScale(props.sheet.calibration)}</p>
+      <p class="hint">
+        Current:{' '}
+        {props.sheet.calibration
+          ? formatScale(props.sheet.calibration)
+          : 'Not set'}
+      </p>
       <form
         class="stack"
         onSubmit={(event) => {

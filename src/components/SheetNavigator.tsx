@@ -1,4 +1,5 @@
 import { formatLength } from '../core/length';
+import { formatScale } from '../core/scale';
 import {
   createEffect,
   createMemo,
@@ -28,6 +29,7 @@ interface Props {
   onDraftChange: (dirty: boolean) => void;
   onInspect: () => void;
   onAutoName: () => void;
+  onSetScale: (sheet: Sheet) => void;
 }
 interface Preview {
   sheet: Sheet;
@@ -38,10 +40,11 @@ interface Preview {
 
 const number = new Intl.NumberFormat(undefined, { maximumFractionDigits: 2 });
 const groupMetrics = [
-  { kind: 'path', key: 'length', unit: 'ft', label: 'ft' },
-  { kind: 'area', key: 'area', unit: 'ft2', label: 'ft²' },
-  { kind: 'count', key: 'count', unit: 'ea', label: 'ea' },
+  { kind: 'path', key: 'length', unit: 'ft', label: 'ft', name: 'Length' },
+  { kind: 'area', key: 'area', unit: 'ft2', label: 'ft²', name: 'Area' },
+  { kind: 'count', key: 'count', unit: 'ea', label: 'ea', name: 'Count' },
 ] as const;
+const groupKindLabels = { path: 'Paths', area: 'Areas', count: 'Counts' };
 
 function VisibilityIcon(props: { visible: boolean }) {
   return (
@@ -97,8 +100,10 @@ function SheetPreview(props: {
       </div>
       <strong>{props.preview.sheet.name}</strong>
       <small>
-        {props.preview.sheet.calibration ? 'Calibrated' : 'Uncalibrated'} · Page{' '}
-        {props.preview.sheet.pageIndex + 1}
+        {props.preview.sheet.calibration
+          ? formatScale(props.preview.sheet.calibration)
+          : 'Scale not set'}{' '}
+        · Source page {props.preview.sheet.pageIndex + 1}
       </small>
     </div>
   );
@@ -272,13 +277,13 @@ export default function SheetNavigator(props: Props) {
     {},
     { name: 'navigator.sheetRowState' },
   );
-  const historyTitle = (sheet: Sheet) => {
+  const sheetTitle = (sheet: Sheet) => {
     const state = rowState[sheet.id];
-    if (state?.active) return `${sheet.name} · Current page`;
-    const age = (state?.recentRank ?? 0) - 1;
-    return age < 0
-      ? sheet.name
-      : `${sheet.name} · Opened ${String(age)} page${age === 1 ? '' : 's'} ago`;
+    const scale = sheet.calibration
+      ? formatScale(sheet.calibration)
+      : 'Scale not set · Right-click for sheet actions';
+    const recentlyViewed = (state?.recentRank ?? 0) > 1;
+    return `${sheet.name} · ${scale}${recentlyViewed ? ' · Recently viewed' : ''}`;
   };
   const run = (action: () => Promise<unknown>) => {
     const report = props.onError;
@@ -414,7 +419,7 @@ export default function SheetNavigator(props: Props) {
       sheet,
       opener,
       x: Math.min(x, window.innerWidth - 210),
-      y: Math.min(y, window.innerHeight - 195),
+      y: Math.min(y, window.innerHeight - 225),
     });
   };
   const reorder = (id: string, target: string) => {
@@ -493,8 +498,11 @@ export default function SheetNavigator(props: Props) {
                   ? formatLength(total)
                   : `${number.format(total)} ${metric.label}`,
               title: unavailable
-                ? `${metric.key} unavailable: ${[...new Set(values.flatMap((item) => (item.value.diagnostic ? [item.value.diagnostic] : [])))].join('; ')}`
-                : `${metric.key}: ${metric.unit === 'ft' ? formatLength(total) : `${number.format(total)} ${metric.label}`}`,
+                ? metric.kind !== 'count' &&
+                  !project.sheets[row.sheetId ?? '']?.calibration
+                  ? `${metric.name} needs a scale. Set this sheet's scale.`
+                  : `${metric.name} unavailable: ${[...new Set(values.flatMap((item) => (item.value.diagnostic ? [item.value.diagnostic] : [])))].join('; ')}`
+                : `${metric.name}: ${metric.unit === 'ft' ? formatLength(total) : `${number.format(total)} ${metric.label}`}`,
             },
           ];
         });
@@ -510,6 +518,15 @@ export default function SheetNavigator(props: Props) {
     const visible = () =>
       !row.sheetId ||
       props.controller.isGroupVisible(row.group.id, row.sheetId);
+    const groupTitle = () => {
+      const assemblies = Object.values(
+        props.controller.project()?.assignments ?? {},
+      ).filter((entry) => entry.groupId === row.group.id).length;
+      const kindsLabel = kinds()
+        .map((kind) => groupKindLabels[kind])
+        .join(', ');
+      return `${row.group.name} · ${kindsLabel || 'No items yet'} · ${String(assemblies)} ${assemblies === 1 ? 'assembly' : 'assemblies'}`;
+    };
     return (
       <div class={['group-line', !visible() ? 'geometry-hidden' : '']}>
         <button
@@ -525,7 +542,7 @@ export default function SheetNavigator(props: Props) {
             selectGroup(row.group, row.sheetId);
           }}
           aria-label={`${row.group.name}, ${String(row.sheetId ? members(row.group, row.sheetId).length : row.group.geometryIds.length)} drawing objects`}
-          title={`${row.group.name} · ${kinds().join(', ') || 'Empty group'} · ${String(Object.values(props.controller.project()?.assignments ?? {}).filter((entry) => entry.groupId === row.group.id).length)} recipes`}
+          title={groupTitle()}
         >
           <span class="group-kind">
             <Show
@@ -550,7 +567,11 @@ export default function SheetNavigator(props: Props) {
               type="button"
               class="navigator-visibility"
               aria-label={`${visible() ? 'Hide' : 'Show'} ${row.group.name} on ${props.controller.project()?.sheets[id()]?.name ?? 'sheet'}`}
-              title={`${visible() ? 'Hide' : 'Show'} group drawing objects`}
+              title={
+                visible()
+                  ? 'Hide this group on this sheet (still counted in Quantities)'
+                  : 'Show this group on this sheet'
+              }
               onClick={() => {
                 props.controller.setGroupVisible(
                   row.group.id,
@@ -575,7 +596,7 @@ export default function SheetNavigator(props: Props) {
         <button
           type="button"
           aria-label="AI Page Naming"
-          title="Name plan pages with an AI using title-block text"
+          title="Name sheets from their title blocks (uses your AI)"
           disabled={
             props.disabled || props.controller.busy() || !sheets().length
           }
@@ -636,7 +657,7 @@ export default function SheetNavigator(props: Props) {
             <p class="muted">
               {sheets().length
                 ? 'No sheets or groups match.'
-                : 'No sheets loaded'}
+                : 'No sheets yet. Import a PDF or drop one here.'}
             </p>
           }
         >
@@ -696,9 +717,8 @@ export default function SheetNavigator(props: Props) {
                   class={[
                     'sheet-row',
                     rowState[sheet().id]?.active ? 'active' : '',
-                    !sheet().calibration ? 'uncalibrated' : '',
                   ]}
-                  aria-label={`${sheet().name}${sheet().calibration ? '' : ', uncalibrated'}`}
+                  aria-label={`${sheet().name}${sheet().calibration ? '' : ', scale not set'}`}
                   data-recent-rank={
                     rowState[sheet().id]?.recentRank || undefined
                   }
@@ -706,7 +726,7 @@ export default function SheetNavigator(props: Props) {
                     '--sheet-recent-rank':
                       rowState[sheet().id]?.recentRank ?? 0,
                   }}
-                  title={historyTitle(sheet())}
+                  title={sheetTitle(sheet())}
                   aria-current={
                     rowState[sheet().id]?.active ? 'page' : undefined
                   }
@@ -784,12 +804,21 @@ export default function SheetNavigator(props: Props) {
                   }}
                 >
                   <span class="row-name">{sheet().name}</span>
+                  <Show when={!sheet().calibration}>
+                    <span class="sheet-scale-warning" aria-hidden="true">
+                      ⚠
+                    </span>
+                  </Show>
                 </button>
                 <button
                   type="button"
                   class="navigator-visibility"
                   aria-label={`${rowState[sheet().id]?.visible ? 'Hide' : 'Show'} drawing objects on ${sheet().name}`}
-                  title={`${rowState[sheet().id]?.visible ? 'Hide' : 'Show'} sheet drawing objects`}
+                  title={
+                    rowState[sheet().id]?.visible
+                      ? 'Hide on plan (still counted in Quantities)'
+                      : 'Show on plan'
+                  }
                   onClick={() => {
                     props.controller.setSheetVisible(
                       sheet().id,
@@ -902,6 +931,19 @@ export default function SheetNavigator(props: Props) {
                 }
               }}
             >
+              <button
+                type="button"
+                role="menuitem"
+                disabled={props.disabled}
+                onClick={() => {
+                  const { sheet, opener } = value();
+                  setMenu(null);
+                  opener.focus();
+                  props.onSetScale(sheet);
+                }}
+              >
+                Set scale…
+              </button>
               <For each={['rename', 'properties', 'delete'] as const}>
                 {(action) => (
                   <button
@@ -930,6 +972,7 @@ export default function SheetNavigator(props: Props) {
               <button
                 type="button"
                 role="menuitem"
+                title="Add a blank sheet using this same PDF page (keeps its scale)"
                 disabled={props.disabled}
                 onClick={() => {
                   const id = value().sheet.id;
@@ -989,7 +1032,7 @@ export default function SheetNavigator(props: Props) {
                 </Show>
                 <Show when={value().action === 'delete'}>
                   <p>
-                    Delete “{value().sheet.name}” and its drawing objects? Group
+                    Delete “{value().sheet.name}” and its drawn items? Group
                     memberships will be removed. You can undo this edit.
                   </p>
                 </Show>
@@ -999,9 +1042,10 @@ export default function SheetNavigator(props: Props) {
                     <br />
                     Source page {value().sheet.pageIndex + 1}
                     <br />
-                    {value().sheet.width} × {value().sheet.height} PDF points
-                    <br />
-                    {value().sheet.calibration ? 'Calibrated' : 'Uncalibrated'}
+                    Scale:{' '}
+                    {value().sheet.calibration
+                      ? formatScale(value().sheet.calibration)
+                      : 'Not set'}
                   </p>
                 </Show>
                 <div class="button-row">

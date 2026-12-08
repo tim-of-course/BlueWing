@@ -21,7 +21,7 @@ test('built named takeoffs isolate quantities, signed export and reopening', asy
     .getByRole('button', { name: 'Save assignment', exact: true })
     .click();
   await page.getByRole('button', { name: 'Takeoffs', exact: true }).click();
-  await page.getByLabel('Takeoff name', { exact: true }).fill('CO 1');
+  await page.getByLabel('New takeoff name', { exact: true }).fill('CO 1');
   await page.getByLabel('New takeoff kind').selectOption('change-order');
   await page
     .getByRole('button', { name: 'Create takeoff', exact: true })
@@ -41,7 +41,7 @@ test('built named takeoffs isolate quantities, signed export and reopening', asy
   await page.getByRole('button', { name: 'Quantities', exact: true }).click();
   await expect(
     page.getByRole('table', { name: 'Material totals', exact: true }),
-  ).toContainText('-192 SF');
+  ).toContainText('-192 ft²');
   const exported = JSON.parse(
     await readDownload(page, () =>
       page
@@ -59,11 +59,11 @@ test('built named takeoffs isolate quantities, signed export and reopening', asy
   await page.getByLabel('Active takeoff').selectOption('main');
   await expect(
     page.getByRole('table', { name: 'Material totals', exact: true }),
-  ).toContainText('192 SF');
+  ).toContainText('192 ft²');
   await page.getByRole('button', { name: 'Close', exact: true }).click();
   await page.getByRole('button', { name: 'Open', exact: true }).click();
   await page.getByLabel('Active takeoff').selectOption(id);
   await expect(
     page.getByRole('table', { name: 'Material totals', exact: true }),
-  ).toContainText('-192 SF');
+  ).toContainText('-192 ft²');
 });

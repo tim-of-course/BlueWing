@@ -12,19 +12,50 @@ import type { Observation } from '../app/application';
 import type { PlanSnippet, SourceReference } from '../core/review';
 import { inspectReview, sourceEntity } from '../core/review';
 import { resolveConstruction } from '../core/applied-assemblies';
+import {
+  reviewStatusLabel,
+  reviewStatusOrder,
+  type ReviewDisplayStatus,
+} from './quantity-label';
+
+export type ReviewMemory = {
+  target: SourceReference | null;
+  statusFilter: ReviewDisplayStatus | null;
+};
+
+const sourceKinds = {
+  geometry: 'Drawn item',
+  path: 'Path',
+  area: 'Area',
+  count: 'Count',
+  wall: 'Wall',
+  opening: 'Opening',
+  assembly: 'Assembly',
+  header: 'Header',
+  ceiling: 'Ceiling',
+};
 
 export default function ReviewPanel(props: {
   initialSnippetId?: string | undefined;
   controller: WorkspaceController;
   onClose: () => void;
-  onShowPlan: () => void;
+  onShowOnPlan: (ids: string[], groupId?: string) => void;
+  initialStatusFilter?: ReviewDisplayStatus | undefined;
+  initialTarget?: SourceReference | undefined;
+  onRemember?: (state: ReviewMemory) => void;
   onError: (message: string) => void;
   onDraftChange?: (dirty: boolean) => void;
 }) {
   const initialSnippetId = untrack(() => props.initialSnippetId);
+  const initialTarget = untrack(() => props.initialTarget ?? null);
+  const [statusFilter, setStatusFilter] = createSignal(
+    untrack(() => props.initialStatusFilter ?? null),
+    { name: 'review.statusFilter' },
+  );
   const [tab, setTab] = createSignal<'review' | 'snippets'>('review');
-  const [target, setTarget] = createSignal<SourceReference | null>(null);
-  const [note, setNote] = createSignal('');
+  const [target, setTarget] = createSignal(initialTarget, {
+    name: 'review.target',
+  });
   const [draft, setDraft] = createSignal<PlanSnippet | null>(null);
   const [dirty, setDirty] = createSignal(false);
   const [saving, setSaving] = createSignal(false);
@@ -38,7 +69,9 @@ export default function ReviewPanel(props: {
   const [annotation, setAnnotation] = createSignal('');
   const [filter, setFilter] = createSignal('');
   const [linkSource, setLinkSource] = createSignal('');
-  let expected: Observation | undefined;
+  let expected: Observation | undefined = initialTarget
+    ? untrack(() => props.controller.observe())
+    : undefined;
   let imageRequest = 0;
   let corner: { x: number; y: number } | undefined;
   const construction = createMemo(() => {
@@ -49,11 +82,24 @@ export default function ReviewPanel(props: {
     const project = props.controller.project();
     return project ? inspectReview(project) : null;
   });
+  function sourceMark(source: SourceReference) {
+    return review()?.marks.find(
+      (mark) =>
+        mark.target.kind === source.kind && mark.target.id === source.id,
+    );
+  }
+  const [note, setNote] = createSignal(
+    untrack(() =>
+      initialTarget ? (sourceMark(initialTarget)?.note ?? '') : '',
+    ),
+    { name: 'review.note' },
+  );
   function sourceDetails(source: SourceReference) {
     const project = props.controller.project();
-    if (!project) return { name: source.id, geometry: undefined };
-    const item = sourceEntity(project, source, construction()) as
-      { name?: string; geometryId?: string; wallId?: string } | undefined;
+    const item = project
+      ? (sourceEntity(project, source, construction()) as
+          { name?: string; geometryId?: string; wallId?: string } | undefined)
+      : undefined;
     const geometryId =
       source.kind === 'geometry'
         ? source.id
@@ -61,11 +107,22 @@ export default function ReviewPanel(props: {
           (item?.wallId
             ? construction()?.walls[item.wallId]?.geometryId
             : undefined));
-    const geometry = geometryId ? project.geometries[geometryId] : undefined;
-    return { name: item?.name ?? geometry?.name ?? source.id, geometry };
+    const geometry = geometryId ? project?.geometries[geometryId] : undefined;
+    const kind =
+      sourceKinds[
+        source.kind === 'geometry'
+          ? (geometry?.kind ?? 'geometry')
+          : source.kind
+      ];
+    return {
+      kind,
+      name: item?.name || geometry?.name || (item ? kind : 'Deleted item'),
+      geometry,
+    };
   }
-  function sourceName(source: SourceReference): string {
-    return sourceDetails(source).name;
+  function sourceLabel(source: SourceReference): string {
+    const { kind, name } = sourceDetails(source);
+    return `${kind} · ${name}`;
   }
   const selectedSource = createMemo(() => {
     const source = target();
@@ -87,24 +144,50 @@ export default function ReviewPanel(props: {
       Object.keys(records ?? {}).map((id) => ({ kind, id })),
     );
   });
-  const reviewRows = createMemo(() => [
-    ...(review()?.marks.map((mark) => ({
-      target: mark.target,
-      status: mark.effectiveStatus,
-      note: mark.note,
-    })) ?? []),
-    ...(review()?.unreviewed.map((target) => ({
-      target,
-      status: 'needs-review',
-      note: '',
-    })) ?? []),
-  ]);
-  const rows = createMemo(() =>
-    reviewRows().filter((row) =>
-      `${row.target.kind} ${sourceName(row.target)} ${row.target.id} ${row.status} ${row.note}`
-        .toLowerCase()
-        .includes(filter().toLowerCase()),
-    ),
+  const reviewRows = createMemo(
+    () => {
+      const rows = reviewStatusOrder.map((status) => ({
+        status,
+        items: [] as {
+          target: SourceReference;
+          status: ReviewDisplayStatus;
+          note: string;
+        }[],
+      }));
+      const byStatus = new Map(
+        rows.map(({ status, items }) => [status, items]),
+      );
+      for (const mark of review()?.marks ?? [])
+        byStatus.get(mark.effectiveStatus)?.push({
+          target: mark.target,
+          status: mark.effectiveStatus,
+          note: mark.note,
+        });
+      for (const target of review()?.unreviewed ?? [])
+        byStatus
+          .get('unreviewed')
+          ?.push({ target, status: 'unreviewed', note: '' });
+      return rows;
+    },
+    { name: 'review.statusGroups' },
+  );
+  const rows = createMemo(
+    () => {
+      const status = statusFilter();
+      const query = filter().trim().toLowerCase();
+      return reviewRows().flatMap((group) =>
+        !status || group.status === status
+          ? group.items.filter(
+              (row) =>
+                !query ||
+                `${sourceLabel(row.target)} ${row.target.id} ${reviewStatusLabel(row.status)} ${row.note}`
+                  .toLowerCase()
+                  .includes(query),
+            )
+          : [],
+      );
+    },
+    { name: 'review.filteredRows' },
   );
   createEffect(
     () => ({ dirty: dirty(), notify: props.onDraftChange }),
@@ -137,12 +220,7 @@ export default function ReviewPanel(props: {
     const project = props.controller.project();
     if (!project) return;
     setTarget(source);
-    setNote(
-      review()?.marks.find(
-        (mark) =>
-          mark.target.kind === source.kind && mark.target.id === source.id,
-      )?.note ?? '',
-    );
+    setNote(sourceMark(source)?.note ?? '');
     expected = props.controller.observe();
     setDirty(false);
   }
@@ -152,17 +230,34 @@ export default function ReviewPanel(props: {
     const group = Object.values(project.groups).find((candidate) =>
       candidate.geometryIds.includes(geometryId),
     );
-    props.controller.showGeometry(geometryId, group?.id ?? '');
-    props.onShowPlan();
+    props.onRemember?.({ target: target(), statusFilter: statusFilter() });
+    props.onShowOnPlan([geometryId], group?.id);
     props.onClose();
   }
+  const constructionProblems = createMemo(
+    () =>
+      (props.controller.construction()?.diagnostics ?? []).map((problem) => {
+        const reference: SourceReference | undefined = problem.wallId
+          ? { kind: 'wall', id: problem.wallId }
+          : problem.ceilingId
+            ? { kind: 'ceiling', id: problem.ceilingId }
+            : undefined;
+        const details = reference ? sourceDetails(reference) : undefined;
+        const geometry = problem.geometryId
+          ? props.controller.project()?.geometries[problem.geometryId]
+          : details?.geometry;
+        return {
+          name: details?.name || geometry?.name || 'Project',
+          geometryId: geometry?.id,
+          message: problem.message,
+        };
+      }),
+    { name: 'review.constructionProblems' },
+  );
   async function mark(status: 'reviewed' | 'question' | 'needs-review') {
     const source = target();
     if (!source) return;
-    const existing = review()?.marks.find(
-      (mark) =>
-        mark.target.kind === source.kind && mark.target.id === source.id,
-    );
+    const existing = sourceMark(source);
     await props.controller.execute(
       {
         name: 'review.mark',
@@ -314,7 +409,10 @@ export default function ReviewPanel(props: {
       <div class="panel-heading">
         <div>
           <h2>Takeoff review</h2>
-          <p>Check source details, changes, and unresolved dimensions.</p>
+          <p>
+            Mark items reviewed as you check them. Editing a reviewed item
+            automatically flags it &quot;Changed since reviewed&quot;.
+          </p>
         </div>
         <button
           type="button"
@@ -330,6 +428,8 @@ export default function ReviewPanel(props: {
         <button
           type="button"
           disabled={dirty()}
+          aria-pressed={tab() === 'review' ? 'true' : 'false'}
+          class={{ active: tab() === 'review' }}
           onClick={() => setTab('review')}
         >
           Review status
@@ -337,6 +437,8 @@ export default function ReviewPanel(props: {
         <button
           type="button"
           disabled={dirty()}
+          aria-pressed={tab() === 'snippets' ? 'true' : 'false'}
+          class={{ active: tab() === 'snippets' }}
           onClick={() => setTab('snippets')}
         >
           Plan snippets
@@ -358,23 +460,70 @@ export default function ReviewPanel(props: {
                 onInput={(e) => setFilter(e.currentTarget.value)}
               />
             </label>
+            <div
+              class="button-row"
+              role="group"
+              aria-label="Filter by review status"
+            >
+              <For each={reviewRows()} keyed={(group) => group.status}>
+                {(group) => (
+                  <button
+                    type="button"
+                    aria-pressed={
+                      statusFilter() === group().status ? 'true' : 'false'
+                    }
+                    class={{ active: statusFilter() === group().status }}
+                    onClick={() => {
+                      const status = group().status;
+                      const next = statusFilter() === status ? null : status;
+                      setStatusFilter(next);
+                      props.onRemember?.({
+                        target: target(),
+                        statusFilter: next,
+                      });
+                    }}
+                  >
+                    {reviewStatusLabel(group().status)} {group().items.length}
+                  </button>
+                )}
+              </For>
+            </div>
+            <Show when={review()?.complete}>
+              <p>Everything is reviewed.</p>
+            </Show>
             <div class="review-list">
               <For
                 each={rows().slice(0, 300)}
                 keyed={(row) => `${row.target.kind}:${row.target.id}`}
+                fallback={
+                  <Show when={statusFilter() || filter().trim()}>
+                    <p>No items match this filter.</p>
+                  </Show>
+                }
               >
                 {(row) => (
                   <div class="review-row">
                     <button
                       type="button"
                       disabled={dirty()}
+                      aria-pressed={
+                        target()?.kind === row().target.kind &&
+                        target()?.id === row().target.id
+                          ? 'true'
+                          : 'false'
+                      }
                       onClick={() => {
-                        selectSource(row().target);
+                        const next = row().target;
+                        selectSource(next);
+                        props.onRemember?.({
+                          target: next,
+                          statusFilter: statusFilter(),
+                        });
                       }}
                     >
-                      {row().target.kind} · {sourceName(row().target)}
+                      {sourceLabel(row().target)}
                     </button>
-                    <span>{row().status}</span>
+                    <span>{reviewStatusLabel(row().status)}</span>
                   </div>
                 )}
               </For>
@@ -388,7 +537,7 @@ export default function ReviewPanel(props: {
               {(source) => (
                 <>
                   <h3>
-                    {source().kind} · {selectedSource()?.name}
+                    {selectedSource()?.kind} · {selectedSource()?.name}
                   </h3>
                   <label class="field">
                     Review note
@@ -423,7 +572,7 @@ export default function ReviewPanel(props: {
                         runSave(() => mark('needs-review'));
                       }}
                     >
-                      Needs review
+                      Flag for review
                     </button>
                   </div>
                   <div class="button-row">
@@ -431,6 +580,7 @@ export default function ReviewPanel(props: {
                       {(geometry) => (
                         <button
                           type="button"
+                          title="Show on plan"
                           disabled={dirty()}
                           onClick={() => {
                             showSource(geometry().id);
@@ -462,16 +612,32 @@ export default function ReviewPanel(props: {
                 </>
               )}
             </Show>
-            <h3>Unresolved calculations</h3>
-            <For each={props.controller.construction()?.diagnostics ?? []}>
+            <h3>Construction problems</h3>
+            <For each={constructionProblems()}>
               {(item) => (
                 <p class="warning">
-                  {item.wallId ?? item.geometryId ?? 'Project'}: {item.message}
+                  <Show
+                    when={item.geometryId}
+                    fallback={`${item.name}: ${item.message}`}
+                  >
+                    {(geometryId) => (
+                      <button
+                        type="button"
+                        title="Show on plan"
+                        disabled={dirty()}
+                        onClick={() => {
+                          showSource(geometryId());
+                        }}
+                      >
+                        {item.name}: {item.message}
+                      </button>
+                    )}
+                  </Show>
                 </p>
               )}
             </For>
-            <Show when={!props.controller.construction()?.diagnostics.length}>
-              <p>No unresolved construction dimensions.</p>
+            <Show when={!constructionProblems().length}>
+              <p>No construction problems.</p>
             </Show>
           </div>
         </div>
@@ -570,36 +736,37 @@ export default function ReviewPanel(props: {
                     }}
                   />
                 </label>
-                <div class="snippet-fields">
-                  <For each={['x', 'y', 'width', 'height'] as const}>
-                    {(field) => (
-                      <label class="field">
-                        {field} (page units)
-                        <input
-                          type="number"
-                          step="any"
-                          value={snippet().bounds[field]}
-                          onInput={(e) => {
-                            update({
-                              bounds: {
-                                ...snippet().bounds,
-                                [field]: e.currentTarget.valueAsNumber,
-                              },
-                            });
-                          }}
-                        />
-                      </label>
-                    )}
-                  </For>
-                </div>
+                <details>
+                  <summary>Exact crop (page units)</summary>
+                  <div class="snippet-fields">
+                    <For each={['x', 'y', 'width', 'height'] as const}>
+                      {(field) => (
+                        <label class="field">
+                          {field} (page units)
+                          <input
+                            type="number"
+                            step="any"
+                            value={snippet().bounds[field]}
+                            onInput={(e) => {
+                              update({
+                                bounds: {
+                                  ...snippet().bounds,
+                                  [field]: e.currentTarget.valueAsNumber,
+                                },
+                              });
+                            }}
+                          />
+                        </label>
+                      )}
+                    </For>
+                  </div>
+                </details>
                 <fieldset class="construction-section">
                   <legend>Linked takeoff items</legend>
                   <For each={snippet().sources}>
                     {(source) => (
                       <div class="button-row">
-                        <span>
-                          {source.kind} · {sourceName(source)}
-                        </span>
+                        <span>{sourceLabel(source)}</span>
                         <button
                           type="button"
                           onClick={() => {
@@ -629,7 +796,7 @@ export default function ReviewPanel(props: {
                       <For each={sourceChoices()}>
                         {(source) => (
                           <option value={JSON.stringify(source)}>
-                            {source.kind} · {sourceName(source)}
+                            {sourceLabel(source)}
                           </option>
                         )}
                       </For>

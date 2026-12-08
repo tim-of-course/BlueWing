@@ -26,7 +26,7 @@ for (const editor of ['construction', 'review note', 'snippet'] as const) {
       await dialog.getByLabel('Construction type').selectOption('levels');
       await dialog.getByRole('button', { name: 'New level' }).click();
     } else if (editor === 'review note') {
-      await dialog.getByRole('button', { name: /geometry · Path 1/ }).click();
+      await dialog.getByRole('button', { name: 'Path · Path 1' }).click();
     } else {
       await dialog.getByRole('button', { name: 'Plan snippets' }).click();
       await dialog

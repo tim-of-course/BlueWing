@@ -51,9 +51,7 @@ export async function navigatorWorkflow(page: Page) {
     .hover();
   await expect(preview).toHaveAttribute('data-sheet-id', firstId);
   await expect(canvas).toHaveAttribute('data-sheet-id', firstId);
-  await page
-    .getByLabel('Group for new drawing', { exact: true })
-    .selectOption('');
+  await page.getByLabel('Add new items to', { exact: true }).selectOption('');
   await firstBranch
     .getByRole('button', { name: 'Walls, 1 drawing objects', exact: true })
     .click();
@@ -63,7 +61,7 @@ export async function navigatorWorkflow(page: Page) {
     .press('Escape');
   await expect(page.getByText('1 selected', { exact: true })).toBeVisible();
   await page.getByRole('button', { name: 'Select (V)', exact: true }).click();
-  await expect(page.getByLabel('Object name', { exact: true })).toHaveValue(
+  await expect(page.getByLabel('Item name', { exact: true })).toHaveValue(
     'Path 1',
   );
   await expect(
@@ -74,7 +72,7 @@ export async function navigatorWorkflow(page: Page) {
   await firstBranch
     .getByRole('button', { name: /^Collapse groups for / })
     .click();
-  await page.getByLabel('Object name', { exact: true }).fill('North wall');
+  await page.getByLabel('Item name', { exact: true }).fill('North wall');
   await expect(firstBranch.locator('.sheet-row')).toBeDisabled();
   await page.getByRole('button', { name: 'Save name', exact: true }).click();
   await expect(
@@ -110,7 +108,7 @@ export async function navigatorWorkflow(page: Page) {
   await editor.getByRole('button', { name: 'Close', exact: true }).click();
   await page.getByRole('button', { name: 'Path (L)', exact: true }).click();
   await expect(
-    page.getByLabel('Group for new drawing', { exact: true }),
+    page.getByLabel('Add new items to', { exact: true }),
   ).toHaveValue('');
   await expect(page.getByText('1 selected', { exact: true })).toBeVisible();
   await page

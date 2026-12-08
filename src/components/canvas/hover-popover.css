@@ -1,0 +1,110 @@
+.hover-popover {
+  position: absolute;
+  visibility: hidden;
+  pointer-events: none;
+  user-select: none;
+  box-sizing: border-box;
+  width: max-content;
+  max-width: min(300px, calc(100% - 16px));
+  max-height: min(360px, calc(100% - 16px));
+  overflow: hidden;
+  display: grid;
+  gap: 4px;
+  padding: 8px 10px;
+  color: #e2e8f0;
+  background: #161b24;
+  border: 1px solid #364256;
+  border-radius: 6px;
+  font-size: 11px;
+  line-height: 1.35;
+}
+
+.hover-popover-header,
+.hover-popover-groups,
+.object-material-heading {
+  display: flex;
+  align-items: baseline;
+  gap: 5px;
+  min-width: 0;
+}
+
+.hover-popover-header {
+  flex-wrap: wrap;
+  font-size: 12px;
+}
+
+.hover-popover-header > strong {
+  flex: 1 1 60px;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.hover-popover-chip {
+  padding: 0 4px;
+  border: 1px solid #364256;
+  border-radius: 4px;
+  white-space: nowrap;
+  font-size: 10px;
+}
+
+.hover-popover-groups {
+  flex-wrap: wrap;
+  color: #94a3b8;
+}
+
+.hover-popover-group {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 4px;
+  overflow-wrap: anywhere;
+}
+
+.hover-popover-group > span,
+.object-material-swatch {
+  flex: 0 0 auto;
+  width: 8px;
+  height: 8px;
+}
+
+.hover-popover-group > span {
+  border-radius: 50%;
+}
+
+.object-materials {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.object-material-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 6px;
+  padding-left: 12px;
+}
+
+.object-material-heading > .muted,
+.object-material-quantity {
+  white-space: nowrap;
+}
+
+.object-material-warning {
+  color: #f59e0b;
+}
+
+.object-material-row > .object-material-warning {
+  max-width: 150px;
+  text-align: right;
+}
+
+.object-material-empty > strong,
+.object-material-footer {
+  color: #94a3b8;
+}
+
+.object-material-footer {
+  padding-top: 4px;
+  border-top: 1px solid #364256;
+}

@@ -270,6 +270,9 @@ export async function alignmentDesktopWorkflow(
   const uncalibrated = { ...first };
   Reflect.deleteProperty(uncalibrated, 'calibration');
   await alignmentMutation(page, 'sheet.put', uncalibrated);
+  await expect(
+    page.locator(`[data-sheet-id="${first.id}"] .sheet-row`),
+  ).toHaveAttribute('aria-label', `${first.name}, scale not set`);
   await scope.selectOption('combined');
   await viewer
     .getByRole('button', { name: 'Align pages', exact: true })

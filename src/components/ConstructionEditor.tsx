@@ -251,7 +251,7 @@ export function ConstructionFields(props: {
                                 >
                                   {(b) => (
                                     <option value={b().name}>
-                                      {b().coverage} SF per bag
+                                      {b().coverage} ft² per bag
                                     </option>
                                   )}
                                 </For>

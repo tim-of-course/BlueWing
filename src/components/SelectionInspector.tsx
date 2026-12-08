@@ -3,7 +3,13 @@ import { createEffect, createMemo, createSignal, For, Show } from 'solid-js';
 import type { Observation } from '../app/application';
 import type { WorkspaceController } from '../app/contracts';
 import { convertQuantity, measureGeometry } from '../core/geometry';
+import {
+  buildObjectSummary,
+  indexOutputsByGeometry,
+  itemKindNames,
+} from '../core/object-summary';
 import type { GeometryKind, Measurement, Unit } from '../core/types';
+import { ObjectMaterials } from './canvas/HoverPopover';
 
 interface Props {
   controller: WorkspaceController;
@@ -18,11 +24,6 @@ interface NameDraft {
   expected: Observation;
 }
 
-const typeNames: Record<GeometryKind, string> = {
-  path: 'Path',
-  area: 'Area',
-  count: 'Count set',
-};
 const metrics: Record<
   GeometryKind,
   { key: Exclude<keyof Measurement, 'diagnostic'>; label: string; unit: Unit }[]
@@ -54,12 +55,24 @@ export default function SelectionInspector(props: Props) {
       ? first.kind
       : undefined;
   });
-  const typeName = () => {
-    const type = kind();
-    return type ? typeNames[type] : 'Mixed types';
-  };
+  const objectIndex = createMemo(
+    () => indexOutputsByGeometry(props.controller.quantities()),
+    { name: 'selectionInspector.objectIndex' },
+  );
+  const summary = createMemo(
+    () => {
+      const object = single();
+      const project = props.controller.project();
+      return object && project
+        ? buildObjectSummary(project, objectIndex(), object.id)
+        : null;
+    },
+    { name: 'selectionInspector.objectSummary' },
+  );
   const measured = createMemo(
     () => {
+      const current = summary();
+      if (current) return [current.measurement];
       const project = props.controller.project();
       return project
         ? selected().map((object) => measureGeometry(project, object))
@@ -85,13 +98,17 @@ export default function SelectionInspector(props: Props) {
         })
       : [];
   });
-  const diagnostics = () => [
-    ...new Set(
-      measured().flatMap((value) =>
-        value.diagnostic ? [value.diagnostic] : [],
+  const diagnostics = createMemo(
+    () => [
+      ...new Set(
+        measured().flatMap((value) =>
+          value.diagnostic ? [value.diagnostic] : [],
+        ),
       ),
-    ),
-  ];
+    ],
+    { name: 'selectionInspector.diagnostics' },
+  );
+  const unscaled = () => diagnostics().includes('Sheet is not calibrated');
   const groups = createMemo(() =>
     Object.values(props.controller.project()?.groups ?? {}).map((group) => ({
       ...group,
@@ -146,9 +163,12 @@ export default function SelectionInspector(props: Props) {
       <div class="stack">
         <section class="panel-section stack">
           <h3>
-            {selected().length === 1
-              ? 'Selection'
-              : `${String(selected().length)} objects selected`}
+            <Show
+              when={single()}
+              fallback={<>{selected().length} items selected</>}
+            >
+              {(item) => <>{itemKindNames[item().kind]}</>}
+            </Show>
           </h3>
           <Show when={single()}>
             {(object) => (
@@ -169,7 +189,7 @@ export default function SelectionInspector(props: Props) {
                 }}
               >
                 <label class="field">
-                  Object name
+                  Item name
                   <input
                     value={
                       draft()?.id === object().id
@@ -211,12 +231,14 @@ export default function SelectionInspector(props: Props) {
               </form>
             )}
           </Show>
-          <p class="muted">Type: {typeName()}</p>
+          <Show when={selected().length > 1 && kind()}>
+            {(type) => <p class="muted">Type: {itemKindNames[type()]}</p>}
+          </Show>
           <Show
             when={kind()}
             fallback={
               <p class="hint">
-                Mixed selection. Select objects of one type to see combined
+                Mixed selection. Select items of one type to see combined
                 measurements.
               </p>
             }
@@ -231,7 +253,9 @@ export default function SelectionInspector(props: Props) {
                   </span>
                   <strong>
                     {metric.value === null
-                      ? 'Unavailable'
+                      ? unscaled()
+                        ? 'Scale not set'
+                        : 'Unavailable'
                       : metric.unit === 'ft'
                         ? formatLength(metric.value)
                         : `${number.format(metric.value)} ${metric.unit === 'ft2' ? 'ft²' : metric.unit}`}
@@ -243,19 +267,29 @@ export default function SelectionInspector(props: Props) {
           <For each={diagnostics()}>
             {(message) => (
               <p class="hint">
-                {message}.{' '}
                 {message === 'Sheet is not calibrated'
-                  ? 'Calibrate the sheet to measure lengths and areas.'
-                  : ''}
+                  ? 'Scale not set. Set scale (R) to measure lengths and areas.'
+                  : `${message}.`}
               </p>
             )}
           </For>
         </section>
         <section class="panel-section stack">
+          <h3>Materials</h3>
+          <Show
+            when={summary()}
+            fallback={
+              <p class="muted">Select one item to see its materials.</p>
+            }
+          >
+            {(item) => <ObjectMaterials summary={item()} />}
+          </Show>
+        </section>
+        <section class="panel-section stack">
           <h3>Groups</h3>
           <Show
             when={groups().some((group) => group.selectedMembers > 0)}
-            fallback={<p class="muted">No group memberships.</p>}
+            fallback={<p class="muted">Not in any group.</p>}
           >
             <For each={groups().filter((group) => group.selectedMembers > 0)}>
               {(group) => (
@@ -264,7 +298,7 @@ export default function SelectionInspector(props: Props) {
                   <Show when={selected().length > 1}>
                     <span class="muted">
                       {group.selectedMembers} of {selected().length} selected
-                      objects
+                      items
                     </span>
                   </Show>
                   <div class="button-row">
@@ -276,7 +310,7 @@ export default function SelectionInspector(props: Props) {
                           changeMembership(group.id, true);
                         }}
                       >
-                        Add all selected
+                        Add the rest
                       </button>
                     </Show>
                     <button
@@ -286,7 +320,7 @@ export default function SelectionInspector(props: Props) {
                         changeMembership(group.id, false);
                       }}
                     >
-                      Remove selection
+                      Remove from group
                     </button>
                     <button
                       type="button"
@@ -298,7 +332,7 @@ export default function SelectionInspector(props: Props) {
                         props.controller.setSelection([]);
                       }}
                     >
-                      Edit group recipes
+                      Open group
                     </button>
                   </div>
                 </div>
@@ -312,8 +346,8 @@ export default function SelectionInspector(props: Props) {
             fallback={
               <p class="hint">
                 {groups().length === 0
-                  ? 'Create a group above to use recipes.'
-                  : 'All selected objects belong to every group.'}
+                  ? 'Create a group above to assign assemblies.'
+                  : 'All selected items belong to every group.'}
               </p>
             }
           >

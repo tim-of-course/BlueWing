@@ -996,7 +996,7 @@ export function validateAssembly(input: unknown): asserts input is Recipe {
       )
     )
       throw new Error(
-        'Recipe input names must be unique identifiers distinct from metrics',
+        'Assembly input names must be unique identifiers distinct from metrics',
       );
     names.add(field.name);
     if (
@@ -1015,7 +1015,7 @@ export function validateAssembly(input: unknown): asserts input is Recipe {
     new Set(entry.outputs.map((output) => output.id)).size !==
       entry.outputs.length
   )
-    throw new Error('Recipe needs outputs with unique ids');
+    throw new Error('Assembly needs outputs with unique ids');
   validateSystem(entry);
   for (const component of entry.components ?? [])
     validateAssembly(component.assembly);
@@ -1226,7 +1226,11 @@ export function validateProject(
         'change-order'
     )
       throw new Error('Only change orders can deduct');
-    const definition = requireEntity(project.recipes, entry.recipeId, 'Recipe');
+    const definition = requireEntity(
+      project.recipes,
+      entry.recipeId,
+      'Assembly',
+    );
     for (const geometryId of Object.keys(entry.geometryDetails ?? {}))
       if (!project.groups[entry.groupId]?.geometryIds.includes(geometryId))
         throw new Error('Material overrides must belong to the assigned group');
@@ -1676,14 +1680,14 @@ export function executeCommandOnDraft(
       break;
     case 'assembly.delete':
     case 'recipe.delete':
-      requireEntity(next.recipes, entityId, 'Recipe');
+      requireEntity(next.recipes, entityId, 'Assembly');
       if (
         Object.values(next.assignments).some(
           (entry) => entry.recipeId === entityId,
         )
       )
         throw new Error(
-          'Remove recipe assignments before deleting this recipe',
+          'Remove this assembly from its groups before deleting it.',
         );
       Reflect.deleteProperty(next.recipes, entityId);
       break;

@@ -326,6 +326,7 @@ export default function RecipeEditor(props: {
         <h2>Assemblies</h2>
         <button
           type="button"
+          title="Formula estimate: quantities from length, area or count. No 3D placement."
           disabled={saving() || dirty()}
           onClick={() => {
             begin({
@@ -351,6 +352,7 @@ export default function RecipeEditor(props: {
         </button>
         <button
           type="button"
+          title="Framed wall: studs, track, finishes and openings placed in 3D."
           disabled={saving() || dirty()}
           onClick={() => {
             begin({
@@ -379,6 +381,7 @@ export default function RecipeEditor(props: {
         </button>
         <button
           type="button"
+          title="Ceiling: board or grid placed in 3D over an area."
           disabled={saving() || dirty()}
           onClick={() => {
             begin({
@@ -398,6 +401,7 @@ export default function RecipeEditor(props: {
           {(material) => (
             <button
               type="button"
+              title="Single material placed in 3D along a path or over an area."
               disabled={saving() || dirty()}
               onClick={() => {
                 begin({
@@ -419,6 +423,7 @@ export default function RecipeEditor(props: {
         </For>
         <button
           type="button"
+          title="Bundle of formula assemblies that share inputs (e.g. framing + both drywall faces)."
           disabled={saving() || dirty()}
           onClick={() => {
             begin({
@@ -853,7 +858,7 @@ export default function RecipeEditor(props: {
                 in 3D.
               </p>
               <fieldset disabled={saving() || !!recipe().ceilingTemplate}>
-                <legend>Compatible geometry</legend>
+                <legend>Applies to</legend>
                 <div class="button-row">
                   <For each={kinds}>
                     {(kind) => (

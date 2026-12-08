@@ -106,6 +106,13 @@ export interface WorkspaceController {
   isGroupVisible(groupId: string, sheetId: string): boolean;
   setGroupVisible(groupId: string, sheetId: string, visible: boolean): void;
   showGeometry(id: string, groupId: string): void;
+  /**
+   * Opens the sheet holding the most of `ids`, reveals them, selects the ones on
+   * that sheet and requests a fit. Returns what was shown for status copy.
+   */
+  showGeometries(ids: string[], groupId?: string): ShownGeometries | null;
+  /** Bumped by `showGeometries`; the plan canvas fits the selection on change. */
+  fitSelectionRequest: Accessor<number>;
   activeGroupId: Accessor<string | null>;
   setActiveGroupId(id: string | null): void;
   drawingGroupId: Accessor<string | null>;
@@ -206,3 +213,13 @@ export interface WorkspaceController {
   installWebUpdate(manifestUrl: string): Promise<string>;
   activateWebUpdate(version: string): Promise<void>;
 }
+
+export type ShownGeometries = {
+  sheetId: string;
+  /** Items selected on `sheetId`. */
+  shown: number;
+  /** Existing items among the requested ids, across all sheets. */
+  total: number;
+  /** Distinct other sheets holding the remaining items. */
+  otherSheets: number;
+};

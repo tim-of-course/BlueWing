@@ -6,14 +6,25 @@ export async function scaleWorkflow(page: Page) {
     page.getByRole('button', { name: 'Set scale (R)', exact: true }).click();
   const dialog = page.getByRole('dialog', { name: 'Set sheet scale' });
   const status = page.locator('footer');
+  const setScale = status.getByRole('button', {
+    name: 'Scale not set · Set scale',
+    exact: true,
+  });
+  await expect(page.locator('.sheet-row').first()).toHaveAttribute(
+    'aria-label',
+    /, scale not set$/,
+  );
   await open();
   await expect(
     dialog.getByRole('button', { name: 'Preset', exact: true }),
   ).toHaveAttribute('aria-pressed', 'true');
   await expect(dialog.getByLabel('Printed scale')).toHaveValue('1/4″ = 1′-0″');
   await dialog.press('Escape');
-  await expect(status).toContainText('Sheet uncalibrated');
-  await open();
+  await expect(setScale).toBeVisible();
+  await setScale.click();
+  await expect(
+    dialog.getByText('Current: Not set', { exact: true }),
+  ).toBeVisible();
   await dialog.getByRole('button', { name: 'Apply scale' }).click();
   await expect(dialog).toBeHidden();
   await expect(status).toContainText('Scale: 1/4″ = 1′-0″');
@@ -28,9 +39,12 @@ export async function scaleWorkflow(page: Page) {
   await dialog.getByLabel('Printed scale').selectOption('1/8″ = 1′-0″');
   await dialog.getByRole('button', { name: 'Apply scale' }).click();
   await expect(page.getByText("32'", { exact: true })).toBeVisible();
+  await expect(status).toContainText('Scale: 1/8″ = 1′-0″');
   await page.getByRole('button', { name: 'Undo', exact: true }).click();
   await expect(page.getByText("16'", { exact: true })).toBeVisible();
+  await expect(status).toContainText('Scale: 1/4″ = 1′-0″');
   await page.getByRole('button', { name: 'Redo', exact: true }).click();
+  await expect(status).toContainText('Scale: 1/8″ = 1′-0″');
   await open();
   await expect(dialog.getByLabel('Printed scale')).toHaveValue('1/8″ = 1′-0″');
   await dialog

@@ -46,7 +46,7 @@ function Thumbnail(props: {
     if (!project?.takeoffs[view.takeoffId]) return;
     return view.view.kind === 'plan'
       ? project.sheets[view.view.sheetId]?.name
-      : 'Construction · 3D';
+      : '3D view';
   });
   return (
     <button
@@ -56,9 +56,11 @@ function Thumbnail(props: {
       aria-label="Swap to agent view"
       aria-describedby={`wingman-caption-${props.entry.id}`}
       title={
-        props.turn.navigationDisabled
-          ? 'Finish your edit to open this view'
-          : undefined
+        source()
+          ? props.turn.navigationDisabled
+            ? 'Finish your edit to open this view'
+            : "Open the AI's view in your workspace. Return to your view goes back."
+          : 'View unavailable'
       }
       disabled={!source() || props.turn.navigationDisabled}
       onClick={() => {
@@ -106,6 +108,23 @@ export default function WingmanTurn(props: Props) {
       ? props.entries.filter((e) => e.visual).at(-1)
       : undefined,
   );
+  const replySummary = createMemo(
+    () => {
+      let changes = 0;
+      let failures = 0;
+      for (const entry of props.entries) {
+        if (entry.outcome === 'failed') failures++;
+        if (entry.category === 'Changed' && entry.outcome === 'succeeded')
+          changes++;
+      }
+      return (
+        (changes
+          ? ` · ${String(changes)} ${changes === 1 ? 'change' : 'changes'}`
+          : '') + (failures ? ` · ${String(failures)} failed` : '')
+      );
+    },
+    { name: 'wingman.replySummary' },
+  );
   function available(target: ActivityTarget, entry: WingmanActivity) {
     const project = entry.takeoffId
       ? props.controller.projectForTakeoff(entry.takeoffId)
@@ -114,7 +133,7 @@ export default function WingmanTurn(props: Props) {
     return !!activityEntity(project, target.kind, target.id);
   }
   return (
-    <section class="wingman-turn" aria-label="Agent activity">
+    <section class="wingman-turn" aria-label="AI activity">
       <Show when={props.endedAt !== undefined}>
         <button
           class="wingman-disclosure"
@@ -127,6 +146,7 @@ export default function WingmanTurn(props: Props) {
             props.entries[0]?.turnStartedAt ?? props.entries[0]?.startedAt ?? 0,
             props.endedAt ?? 0,
           )}
+          {replySummary()}
         </button>
       </Show>
       <Show when={props.endedAt === undefined || expanded()}>
@@ -150,6 +170,11 @@ export default function WingmanTurn(props: Props) {
                 <button
                   class="wingman-disclosure"
                   type="button"
+                  title={
+                    category === 'Changed'
+                      ? 'Already applied to your takeoff. Undo reverses AI edits one step at a time.'
+                      : undefined
+                  }
                   aria-expanded={open() ? 'true' : 'false'}
                   onClick={() =>
                     setOpenCategories((previous) =>
@@ -170,13 +195,10 @@ export default function WingmanTurn(props: Props) {
                     <For each={entries()}>
                       {(entry) => (
                         <li>
-                          <span>
+                          <span title={entry.command}>
                             {entry.outcome === 'failed' ? 'Failed · ' : ''}
-                            {entry.command}
+                            {entry.description}
                           </span>
-                          <Show when={entry.description !== entry.command}>
-                            <p>{entry.description}</p>
-                          </Show>
                           <Show when={entry.takeoffName}>
                             <small>{entry.takeoffName}</small>
                           </Show>

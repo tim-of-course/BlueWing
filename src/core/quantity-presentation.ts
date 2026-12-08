@@ -145,11 +145,19 @@ export function quantityLabel(project: Project, output: Output) {
   };
 }
 
+interface PresentedQuantity extends ReturnType<typeof quantityLabel> {
+  output: Output;
+  missing?: 'input' | 'calibration' | 'piece-length';
+  row: OrderRow | null;
+  subItems: TakeoffRow[];
+  issue: QuantityIssue | null;
+}
+
 /** One projection per existing engine bucket: never reapply waste, round, or split purchases. */
 export function presentQuantities(
   project: Project,
   result: CalculationSnapshot,
-) {
+): PresentedQuantity[] {
   project = takeoffProject(project);
   const takeoff = takeoffContext(project);
   if (result.context && result.context.takeoffId !== takeoff.id)
@@ -265,12 +273,16 @@ export function presentQuantities(
       output.complete &&
       output.stockLength == null &&
       output.cutLength == null;
+    const missing = missingInput
+      ? 'input'
+      : missingCalibration
+        ? 'calibration'
+        : missingPieceLength
+          ? 'piece-length'
+          : undefined;
     // A known material with missing dimensions is deliberately import-ready at zero.
     // EstiMaker receives descriptions and numbers, not a second validity workflow.
-    if (
-      output.unit !== 'scalar' &&
-      (missingInput || missingCalibration || missingPieceLength)
-    ) {
+    if (output.unit !== 'scalar' && missing) {
       const unit: TakeoffRow['unit'] =
         output.unit === 'ft2'
           ? 'SF'
@@ -298,6 +310,7 @@ export function presentQuantities(
       return {
         output,
         ...label,
+        missing,
         row,
         subItems: orderLines(project, output, row),
         issue: null,

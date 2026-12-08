@@ -184,6 +184,9 @@ export function createWorkspace(
     null,
     { name: 'workspace.drawingGroup' },
   );
+  const [fitSelectionRequest, setFitSelectionRequest] = createSignal(0, {
+    name: 'workspace.fitSelectionRequest',
+  });
   const [annotationsVisible, setAnnotationsVisible] = createSignal(true);
   const [visibility, setVisibility] = createSignal<DrawingVisibility>(
     { hiddenSheets: [], hiddenGroups: {} },
@@ -733,6 +736,65 @@ export function createWorkspace(
       setActiveGroupId(groupId || null);
       setSelection([id]);
     },
+    showGeometries(ids, groupId) {
+      const current = app.project;
+      if (!current) return null;
+      const bySheet = new Map<string, string[]>();
+      for (const id of new Set(ids)) {
+        const geometry = current.geometries[id];
+        if (!geometry) continue;
+        const list = bySheet.get(geometry.sheetId) ?? [];
+        list.push(id);
+        bySheet.set(geometry.sheetId, list);
+      }
+      let sheetId: string | null = null;
+      let shownIds: string[] = [];
+      let total = 0;
+      for (const [sheet, list] of bySheet) {
+        total += list.length;
+        if (
+          list.length > shownIds.length ||
+          (list.length === shownIds.length && sheet === currentSheet)
+        ) {
+          sheetId = sheet;
+          shownIds = list;
+        }
+      }
+      if (!sheetId) return null;
+      const shown = new Set(shownIds);
+      const revealGroups = Object.values(current.groups)
+        .filter((group) => group.geometryIds.some((id) => shown.has(id)))
+        .map((group) => group.id);
+      const view = visibility();
+      const revealedVisibility = {
+        hiddenSheets: view.hiddenSheets.filter((id) => id !== sheetId),
+        hiddenGroups: {
+          ...view.hiddenGroups,
+          [sheetId]: (view.hiddenGroups[sheetId] ?? []).filter(
+            (hidden) => !revealGroups.includes(hidden),
+          ),
+        },
+      };
+      const tags = visibleCategoryTags(current, revealedVisibility);
+      if (
+        shownIds.some(
+          (id) => !geometryMatchesCategories(tags[id] ?? [], categoryFilter()),
+        )
+      )
+        setCategoryFilter(undefined);
+      changeVisibility(revealedVisibility);
+      setActiveSheetId(sheetId);
+      setActiveGroupId(groupId || null);
+      setSelection(shownIds);
+      setFitSelectionRequest((count) => count + 1);
+      return {
+        sheetId,
+        shown: shownIds.length,
+        total,
+        otherSheets: bySheet.size - 1,
+      };
+    },
+    fitSelectionRequest,
     activeGroupId,
     setActiveGroupId,
     drawingGroupId,

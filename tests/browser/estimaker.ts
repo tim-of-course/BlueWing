@@ -32,7 +32,7 @@ export async function productionQuantityWorkflow(page: Page) {
     .click();
   await page.getByRole('button', { name: 'Quantities', exact: true }).click();
   const totals = page.getByRole('table', { name: 'Material totals' });
-  await expect(totals).toContainText('192 SF');
+  await expect(totals).toContainText('192 ft²');
   const detail = page
     .locator('details.quantity-output')
     .filter({ has: page.locator('summary').filter({ hasText: 'Wall area' }) });

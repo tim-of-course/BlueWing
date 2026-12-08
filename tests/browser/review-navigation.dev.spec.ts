@@ -1,8 +1,9 @@
 import { expect, test, type Page } from '@playwright/test';
 import type { WorkspaceViewSnapshot } from '../../src/app/wingman-types';
+import type { Project, Recipe } from '../../src/core/types';
 import { captureErrors, cli, mutate, startWingmanProject } from './wingman';
 
-const assembly = {
+const assembly: Recipe = {
   id: 'review-assembly',
   name: 'Review assembly',
   category: 'Insulation',
@@ -36,7 +37,72 @@ async function setupReviewSource(page: Page) {
       { x: 200, y: 150 },
     ],
   });
-  return { canvas, geometryId };
+  return { canvas, geometryId, sheetId };
+}
+
+async function assignReviewAssembly(
+  page: Page,
+  geometryIds: string[],
+  definition: Recipe = assembly,
+) {
+  await mutate(page, 'recipe.put', definition);
+  await mutate(page, 'group.put', {
+    id: `${definition.id}-group`,
+    name: definition.name,
+    geometryIds,
+  });
+  await mutate(page, 'assignment.put', {
+    id: `${definition.id}-assignment`,
+    groupId: `${definition.id}-group`,
+    recipeId: definition.id,
+    inputs: {},
+    allowances: {},
+  });
+}
+
+async function addReviewSheet(page: Page, sheetId: string) {
+  const project = (await cli<Project>(page, 'project.inspect')).response.data;
+  const sheet = project.sheets[sheetId];
+  if (!sheet) throw new Error('Expected an imported sheet');
+  const second = {
+    ...sheet,
+    id: 'second-review-sheet',
+    name: 'Second review sheet',
+  };
+  delete second.calibration;
+  await mutate(page, 'sheet.put', second);
+  return second;
+}
+
+async function calibrateReviewSheet(page: Page, sheetId: string) {
+  await mutate(page, 'sheet.calibrate', {
+    id: sheetId,
+    start: { x: 0, y: 0 },
+    end: { x: 120, y: 0 },
+    distance: { value: 10, unit: 'ft' },
+  });
+}
+
+async function addReviewPath(
+  page: Page,
+  id: string,
+  name: string,
+  sheetId: string,
+) {
+  await mutate(page, 'geometry.put', {
+    id,
+    name,
+    sheetId,
+    kind: 'path',
+    points: [
+      { x: 160, y: 170 },
+      { x: 250, y: 220 },
+    ],
+  });
+}
+
+async function openQuantities(page: Page) {
+  await page.getByRole('button', { name: 'Quantities', exact: true }).click();
 }
 
 async function openReview(page: Page) {
@@ -103,9 +169,7 @@ for (const start of [
     }
     expect((await inspectView(page)).context.selection).toEqual([]);
     const review = await openReview(page);
-    await review
-      .getByRole('button', { name: 'geometry · Review trace' })
-      .click();
+    await review.getByRole('button', { name: 'Path · Review trace' }).click();
     await review.getByRole('button', { name: 'Show on plan' }).click();
     await expect(review).toBeHidden();
     await expect(canvas).toBeVisible();
@@ -136,12 +200,265 @@ test('Review hides Show on plan for an assembly without source geometry', async 
   });
   const review = await openReview(page);
   await review
-    .getByRole('button', { name: 'assembly · Review assembly' })
+    .getByRole('button', { name: 'Assembly · Review assembly' })
     .click();
   await expect(
-    review.getByRole('heading', { name: 'assembly · Review assembly' }),
+    review.getByRole('heading', { name: 'Assembly · Review assembly' }),
   ).toBeVisible();
   await expect(
     review.getByRole('button', { name: 'Show on plan' }),
   ).toHaveCount(0);
+});
+
+test('Quantities source returns from 3D to its selected item on the plan', async ({
+  page,
+}) => {
+  const { canvas, geometryId, sheetId } = await setupReviewSource(page);
+  await calibrateReviewSheet(page, sheetId);
+  await assignReviewAssembly(page, [geometryId]);
+  const view = page.getByLabel('Workspace view', { exact: true });
+  await view.selectOption('3d');
+  await expect(canvas).toBeHidden();
+  await openQuantities(page);
+  const attention = page.getByRole('group', { name: 'Needs attention' });
+  await expect(
+    attention.getByText('All drawn items are covered and calculated.'),
+  ).toBeVisible();
+  await attention
+    .getByRole('button', { name: '1 not reviewed', exact: true })
+    .click();
+  const review = page.getByRole('dialog', { name: 'Takeoff review' });
+  await review
+    .getByRole('button', { name: 'Path · Review trace', exact: true })
+    .click();
+  await review
+    .getByRole('button', { name: 'Mark reviewed', exact: true })
+    .click();
+  await expect(review.getByText('Everything is reviewed.')).toBeVisible();
+  await review.getByRole('button', { name: 'Close', exact: true }).click();
+  const coverage = page.getByRole('group', { name: 'Quantity coverage' });
+  await expect(
+    coverage.getByText('All drawn items are covered and calculated.'),
+  ).toBeVisible();
+  await expect(coverage.getByRole('button')).toHaveCount(0);
+  const detail = page.locator('details.quantity-output').filter({
+    has: page
+      .locator('summary')
+      .filter({ hasText: 'Review assembly / Length' }),
+  });
+  await expect(
+    detail.getByRole('button', { name: 'Show on plan', exact: true }),
+  ).toHaveAttribute('title', 'Show Length on plan');
+  await detail
+    .locator('summary')
+    .getByText('Review assembly / Length', { exact: true })
+    .click();
+  const source = detail
+    .getByRole('table', { name: 'Drawing contributions' })
+    .getByRole('button', { name: 'Review trace', exact: true });
+  await expect(source).toHaveAttribute('title', 'Show on plan');
+  await source.click();
+  await expect(view).toHaveValue('plan');
+  await expect(canvas).toBeVisible();
+  await expect
+    .poll(async () => (await inspectView(page)).context.selection)
+    .toEqual([geometryId]);
+});
+
+test('Quantities attention counts filter totals and reopen the selected Review item', async ({
+  page,
+}) => {
+  const { canvas, sheetId } = await setupReviewSource(page);
+  const unscaled = await addReviewSheet(page, sheetId);
+  await calibrateReviewSheet(page, sheetId);
+  await addReviewPath(page, 'unscaled-trace', 'Unscaled trace', unscaled.id);
+  await addReviewPath(
+    page,
+    'missing-input-trace',
+    'Missing input trace',
+    sheetId,
+  );
+  await addReviewPath(page, 'complete-trace', 'Complete trace', sheetId);
+  await assignReviewAssembly(page, ['unscaled-trace']);
+  await assignReviewAssembly(page, ['missing-input-trace'], {
+    ...assembly,
+    id: 'area-assembly',
+    name: 'Wall area assembly',
+    inputs: [{ name: 'height', type: 'number', unit: 'ft' }],
+    outputs: [
+      {
+        id: 'area',
+        name: 'Wall area',
+        materialId: 'review-wall-area',
+        unit: 'ft2',
+        formula: 'length * height',
+        allowance: { wastePercent: 0 },
+      },
+    ],
+  });
+  await assignReviewAssembly(page, ['complete-trace'], {
+    ...assembly,
+    id: 'complete-assembly',
+    name: 'Complete assembly',
+    outputs: assembly.outputs.map((output) => ({
+      ...output,
+      name: 'Complete length',
+      materialId: 'review-complete',
+    })),
+  });
+  await mutate(page, 'review.mark', {
+    id: 'height-question',
+    target: { kind: 'geometry', id: 'missing-input-trace' },
+    status: 'question',
+    note: 'Check height',
+  });
+  await mutate(page, 'review.mark', {
+    id: 'complete-flag',
+    target: { kind: 'geometry', id: 'complete-trace' },
+    status: 'needs-review',
+    note: '',
+  });
+  await openQuantities(page);
+  const attention = page.getByRole('group', { name: 'Needs attention' });
+  const uncovered = attention.getByRole('button', {
+    name: '1 drawn item is not in any quantity',
+    exact: true,
+  });
+  await uncovered.click();
+  await expect(
+    page.getByRole('button', { name: 'Review trace', exact: true }),
+  ).toBeVisible();
+  await uncovered.click();
+  await expect(
+    page.getByRole('button', { name: 'Review trace', exact: true }),
+  ).toBeHidden();
+  const missing = attention.getByRole('button', {
+    name: '1 missing input',
+    exact: true,
+  });
+  await expect(missing).toHaveAttribute('title', 'Show only incomplete lines');
+  const noScale = attention.getByRole('button', {
+    name: '1 sheet without scale',
+    exact: true,
+  });
+  const totals = page.getByRole('table', {
+    name: 'Material totals',
+    exact: true,
+  });
+  await expect(totals).toContainText('Complete length');
+  await missing.click();
+  await expect(totals).not.toContainText('Complete length');
+  await expect(totals).toContainText(
+    `Incomplete · Scale not set on ${unscaled.name}`,
+  );
+  await expect(totals).toContainText(
+    "Incomplete · Missing input (set on group's assembly)",
+  );
+  await expect(
+    page.getByText('Totals are incomplete. 2 lines need attention.'),
+  ).toBeVisible();
+  await noScale.click();
+  await expect(totals).toContainText('Complete length');
+  await expect(
+    attention.getByRole('button', { name: '2 not reviewed', exact: true }),
+  ).toBeVisible();
+  await expect(
+    attention.getByRole('button', {
+      name: '1 flagged for review',
+      exact: true,
+    }),
+  ).toBeVisible();
+  await attention
+    .getByRole('button', { name: '1 needs clarification', exact: true })
+    .click();
+  const review = page.getByRole('dialog', { name: 'Takeoff review' });
+  const questionFilter = review.getByRole('button', {
+    name: 'Needs clarification 1',
+  });
+  await expect(questionFilter).toHaveAttribute('aria-pressed', 'true');
+  await expect(review.locator('.review-row')).toHaveCount(1);
+  await questionFilter.click();
+  await expect(review.locator('.review-row').first()).toContainText(
+    'Needs clarification',
+  );
+  await expect(review.locator('.review-row').nth(1)).toContainText(
+    'Flagged for review',
+  );
+  await expect(review.locator('.review-row')).toHaveCount(4);
+  await questionFilter.click();
+  await review
+    .getByRole('button', { name: 'Path · Missing input trace' })
+    .click();
+  await review
+    .getByRole('button', { name: 'Show on plan', exact: true })
+    .click();
+  await expect(canvas).toBeVisible();
+  await expect
+    .poll(async () => (await inspectView(page)).context.selection)
+    .toEqual(['missing-input-trace']);
+  await openReview(page);
+  await expect(questionFilter).toHaveAttribute('aria-pressed', 'true');
+  await expect(
+    review.getByRole('heading', { name: 'Path · Missing input trace' }),
+  ).toBeVisible();
+  await expect(review.getByLabel('Review note')).toHaveValue('Check height');
+});
+
+test('Material totals Show on plan selects and frames the sources on the busiest sheet', async ({
+  page,
+}) => {
+  const { canvas, geometryId, sheetId } = await setupReviewSource(page);
+  const second = await addReviewSheet(page, sheetId);
+  await calibrateReviewSheet(page, sheetId);
+  await calibrateReviewSheet(page, second.id);
+  await addReviewPath(
+    page,
+    'second-local-trace',
+    'Second local trace',
+    sheetId,
+  );
+  await addReviewPath(
+    page,
+    'other-sheet-trace',
+    'Other sheet trace',
+    second.id,
+  );
+  await assignReviewAssembly(page, [
+    geometryId,
+    'second-local-trace',
+    'other-sheet-trace',
+  ]);
+  await page.getByRole('button', { name: second.name, exact: true }).click();
+  await expect(canvas).toHaveAttribute('data-sheet-id', second.id);
+  await openQuantities(page);
+  const showLine = page
+    .getByRole('table', { name: 'Material totals', exact: true })
+    .getByRole('row', { name: /Length/ })
+    .getByRole('button', { name: 'Show on plan', exact: true });
+  await expect(showLine).toHaveAttribute('title', 'Show Length on plan');
+  await showLine.click();
+  await expect(canvas).toBeVisible();
+  await expect(canvas).toHaveAttribute('data-sheet-id', sheetId);
+  await expect
+    .poll(async () => [...(await inspectView(page)).context.selection].sort())
+    .toEqual([geometryId, 'second-local-trace'].sort());
+  await expect(
+    page.getByText(/Showing 2 of 3 sources on .+ · 1 on another sheet/, {
+      exact: false,
+    }),
+  ).toBeVisible();
+  await expect
+    .poll(() =>
+      canvas.evaluate((element) => {
+        const x = Number(element.getAttribute('data-camera-x'));
+        const y = Number(element.getAttribute('data-camera-y'));
+        const zoom = Number(element.getAttribute('data-camera-zoom'));
+        // The union of (80, 100)–(200, 150) and (160, 170)–(250, 220) centers at (165, 160).
+        return Math.hypot(
+          x + 165 * zoom - element.clientWidth / 2,
+          y + 160 * zoom - element.clientHeight / 2,
+        );
+      }),
+    )
+    .toBeLessThan(2);
 });

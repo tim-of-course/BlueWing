@@ -66,7 +66,9 @@ export async function systemWorkflow(page: Page): Promise<void> {
   await page.getByRole('button', { name: 'Quantities', exact: true }).click();
   const totals = page.getByRole('table', { name: 'Material totals' });
   await expect(totals).toContainText('240 ft²');
-  await expect(totals).toContainText('19 ea');
+  await expect(
+    totals.getByRole('row').filter({ hasText: 'Studs' }),
+  ).toContainText('19 pc');
   await page.getByLabel('height', { exact: true }).fill('12');
   await page
     .getByRole('button', { name: 'Save assignment', exact: true })
@@ -80,7 +82,9 @@ export async function systemWorkflow(page: Page): Promise<void> {
   await page.getByRole('button', { name: 'Open project', exact: true }).click();
   await page.getByRole('button', { name: 'Quantities', exact: true }).click();
   await expect(totals).toContainText('288 ft²');
-  await expect(totals).toContainText('19 ea');
+  await expect(
+    totals.getByRole('row').filter({ hasText: 'Studs' }),
+  ).toContainText('19 pc');
   await openPanel(page, 'Sheets');
   await page
     .getByRole('button', {
@@ -233,12 +237,16 @@ export async function detailedWorkflow(page: Page): Promise<void> {
       }),
   );
   await viewer.getByRole('img').click();
+  const detail = viewer.getByRole('complementary', {
+    name: 'Selected construction item',
+  });
+  await expect(detail).toContainText('362S162-33');
+  await expect(detail).toContainText("Cut length: 10'");
+  await expect(detail).toContainText('From: Path 1 on');
+  await expect(detail).toContainText('Assembly: W1 steel and board');
   await expect(
-    viewer.getByRole('complementary', { name: 'Selected construction item' }),
-  ).toContainText('362S162-33');
-  await expect(
-    viewer.getByRole('complementary', { name: 'Selected construction item' }),
-  ).toContainText("Cut length: 10'");
+    detail.getByRole('button', { name: 'Show on plan', exact: true }),
+  ).toBeEnabled();
   await viewer
     .getByRole('button', { name: 'Fit selection', exact: true })
     .click();
@@ -280,7 +288,7 @@ export async function detailedWorkflow(page: Page): Promise<void> {
   await page.getByRole('button', { name: 'Review', exact: true }).click();
   const review = page.getByRole('dialog', { name: 'Takeoff review' });
   await review
-    .getByRole('button', { name: /^wall ·/ })
+    .getByRole('button', { name: /^Wall ·/ })
     .first()
     .click();
   await review
@@ -289,7 +297,18 @@ export async function detailedWorkflow(page: Page): Promise<void> {
   await review
     .getByRole('button', { name: 'Mark reviewed', exact: true })
     .click();
-  await expect(review.locator('.review-row').first()).toContainText('reviewed');
+  await expect(
+    review
+      .locator('.review-row')
+      .filter({
+        has: page.getByRole('button', {
+          name: 'Wall · Path 1',
+          exact: true,
+          pressed: true,
+        }),
+      })
+      .getByText('Reviewed', { exact: true }),
+  ).toBeVisible();
   await review
     .getByRole('button', { name: 'Attach plan snippet', exact: true })
     .click();
@@ -318,7 +337,9 @@ export async function detailedWorkflow(page: Page): Promise<void> {
     page.getByRole('table', { name: 'Material totals' }),
   ).toContainText('240 ft²');
   await page.getByRole('button', { name: 'Review', exact: true }).click();
-  await expect(review.locator('.review-row').first()).toContainText('changed');
+  await expect(review.locator('.review-row').first()).toContainText(
+    'Changed since reviewed',
+  );
   await review
     .getByRole('button', { name: 'Plan snippets', exact: true })
     .click();

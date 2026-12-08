@@ -31,8 +31,8 @@ export default function UpdateDialog(props: {
     >
       <h2 id="update-title">Web application updates</h2>
       <p>
-        Download a complete release, then activate it after closing your project
-        and finishing edits.
+        Paste the release manifest URL you were given, download it, then close
+        your project to activate it.
       </p>
       <label class="field">
         Manifest URL
@@ -56,6 +56,13 @@ export default function UpdateDialog(props: {
       </button>
       <Show when={version()}>
         <p>Release {version()} is ready.</p>
+        <Show when={props.hasDraft || props.controller.project()}>
+          <p class="hint">
+            {props.hasDraft
+              ? 'Finish your current edit first.'
+              : 'Close your project to activate this release.'}
+          </p>
+        </Show>
         <button
           class="primary"
           type="button"

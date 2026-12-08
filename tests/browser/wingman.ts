@@ -191,10 +191,21 @@ export async function activityWorkflow(page: Page) {
   const working = page.getByText('Working', { exact: true });
   const idle = page.getByText(/^Idle · last active/);
   await expect(noContact).toBeVisible();
+  await expect(noContact).toHaveAttribute(
+    'title',
+    'No AI has connected to this project yet',
+  );
   const start = Date.now() + 60_000;
   await page.clock.setFixedTime(start);
   expect((await cli(page, 'unknown.command')).exitCode).not.toBe(0);
   await expect(working).toBeVisible();
+  for (const id of ['addition', 'revision']) {
+    await mutate(page, 'takeoff.create', {
+      id,
+      name: id,
+      kind: 'change-order',
+    });
+  }
   expect(
     (
       await cli(page, 'messages.send', {
@@ -202,6 +213,16 @@ export async function activityWorkflow(page: Page) {
       })
     ).exitCode,
   ).toBe(0);
+  const rollup = page.getByRole('button', {
+    name: /^Worked for .+ · 2 changes · 1 failed$/,
+  });
+  await expect(rollup).toBeVisible();
+  await rollup.click();
+  await page.getByRole('button', { name: /^Read \d+ · 1 failed$/ }).click();
+  await expect(
+    page.getByText(/^Failed · Unknown command unknown\.command/),
+  ).toHaveAttribute('title', 'unknown.command');
+  await rollup.click();
   await expect(idle).toContainText('0s ago');
   await page.clock.setFixedTime(start + 65_000);
   await expect(idle).toContainText('1m ago', { timeout: 10_000 });
@@ -242,7 +263,7 @@ export async function keyboardWorkflow(page: Page) {
   const input = page.getByLabel('Message', { exact: true });
   const log = page.getByRole('log', { name: 'Messages' });
   await expect(log).toContainText(
-    'Messages are saved here. Your AI sees them on its next Bluewing command.',
+    'Wingman connects to an AI agent you run on this computer. Copy a prompt below and paste it into your AI to get started.',
   );
   await input.fill('First line');
   await input.press('Shift+Enter');
@@ -366,7 +387,7 @@ export async function promptWorkflow(page: Page) {
   const reopen = () =>
     page.getByRole('button', { name: 'Copy AI prompt', exact: true }).click();
   await expect(panel).toContainText(
-    'Wingman + chat: talk here or in your AI’s chat.',
+    'Wingman + chat: the AI replies here and waits for your next message. Chat only: replies stay in your AI app.',
   );
   await page
     .getByRole('button', { name: 'Wingman + chat', exact: true })
@@ -557,7 +578,7 @@ export async function viewWorkflow(page: Page) {
   const latest = (await inspect(page)).data.agent;
   if (!latest || latest.view.kind !== 'plan')
     throw new Error('Expected a published plan');
-  const catchUp = page.getByRole('button', { name: 'Show latest agent view' });
+  const catchUp = page.getByRole('button', { name: 'Show latest AI view' });
   await expect(catchUp).toBeHidden();
   await page.evaluate((source) => {
     const bridge = window as unknown as {
@@ -845,7 +866,7 @@ export async function messagingWorkflow(page: Page) {
   await expect(
     page.getByRole('menuitem', { name: 'End conversation', exact: true }),
   ).toBeHidden();
-  await page.getByRole('button', { name: 'Pause CLI', exact: true }).click();
+  await page.getByRole('button', { name: 'Pause AI', exact: true }).click();
   for (const name of [
     'commands.list',
     'project.inspect',
@@ -878,7 +899,7 @@ export async function messagingWorkflow(page: Page) {
     page.getByRole('menuitem', { name: 'End conversation' }),
   ).toBeEnabled();
   await page.getByRole('menuitem', { name: 'Copy AI prompt' }).press('Escape');
-  await page.getByRole('button', { name: 'Resume CLI', exact: true }).click();
+  await page.getByRole('button', { name: 'Resume AI', exact: true }).click();
   expect((await resumeWait).response.data.status).toBe('resumed');
   const current = await cli(page, 'project.inspect');
   expect(current.exitCode).toBe(0);
@@ -1414,7 +1435,7 @@ export async function captureWorkflow(page: Page) {
     .locator('img')
     .first()
     .elementHandle();
-  await page.getByRole('button', { name: 'Pause CLI', exact: true }).click();
+  await page.getByRole('button', { name: 'Pause AI', exact: true }).click();
   expect(
     await sentImage.evaluate(
       (image) => image === document.querySelector('.wingman-message img'),

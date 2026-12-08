@@ -36,7 +36,8 @@ import type { Sheet } from './core/types';
 import type { Application, Observation } from './app/application';
 import ConstructionView from './components/ConstructionView';
 import ConstructionEditor from './components/ConstructionEditor';
-import ReviewPanel from './components/ReviewPanel';
+import ReviewPanel, { type ReviewMemory } from './components/ReviewPanel';
+import type { ReviewDisplayStatus } from './components/quantity-label';
 import NotesPanel from './components/NotesPanel';
 import HandoffViewer from './components/HandoffViewer';
 import { chooseHandoff } from './app/files';
@@ -62,6 +63,15 @@ const tools: { id: DrawingTool; label: string; key: string; icon: string }[] = [
   { id: 'calibrate', label: 'Set scale', key: 'R', icon: '↔' },
   { id: 'annotations', label: 'Annotations', key: 'A', icon: '✎' },
 ];
+const toolTitles: Record<DrawingTool, string> = {
+  select:
+    'Select (V) — click or drag to select · hover to inspect · B: paint · Shift adds · Alt subtracts',
+  path: 'Path (L) — measure lengths: walls, track, trim',
+  area: 'Area (F) — measure areas in ft²: ceilings, board, sheathing',
+  count: 'Count (C) — count items in ea: doors, fixtures, hangers',
+  calibrate: "Set scale (R) — set this sheet's scale",
+  annotations: 'Annotations (A) — notes and markup on the plan; not measured',
+};
 const groupColors = [
   '#3b82f6',
   '#f97316',
@@ -167,6 +177,62 @@ export default function App(props: { application?: Application }) {
     createSignal<ActivityTarget | null>(null);
   const [constructionOpen, setConstructionOpen] = createSignal(false);
   const [reviewOpen, setReviewOpen] = createSignal(false);
+  const projectSession = createMemo(() => ({ id: controller.project()?.id }), {
+    name: 'workspace.projectSession',
+    equals: (previous, next) => previous.id === next.id,
+  });
+  const [reviewMemory, setReviewMemory] = createSignal<{
+    session: ReturnType<typeof projectSession>;
+    state: ReviewMemory;
+  } | null>(null, { name: 'workspace.reviewMemory' });
+  const reviewInitialProps = () => {
+    const memory = reviewMemory();
+    if (memory?.session !== projectSession()) return {};
+    const { statusFilter, target } = memory.state;
+    return {
+      ...(statusFilter && { initialStatusFilter: statusFilter }),
+      ...(target && { initialTarget: target }),
+    };
+  };
+  const [planNotice, setPlanNotice] = createSignal<{ text: string } | null>(
+    null,
+    { name: 'workspace.planNotice' },
+  );
+  const planStatus = createMemo<{
+    notice: ReturnType<typeof planNotice>;
+    selection: string[];
+    sheetId: string | null;
+    tool: DrawingTool;
+    session: ReturnType<typeof projectSession>;
+    text: string | undefined;
+  }>(
+    (previous) => {
+      const notice = planNotice();
+      const selection = controller.selection();
+      const sheetId = controller.activeSheetId();
+      const currentTool = tool();
+      const session = projectSession();
+      if (notice !== previous?.notice)
+        return {
+          notice,
+          selection,
+          sheetId,
+          tool: currentTool,
+          session,
+          text: notice?.text,
+        };
+      if (
+        previous.text &&
+        (selection !== previous.selection ||
+          sheetId !== previous.sheetId ||
+          currentTool !== previous.tool ||
+          session !== previous.session)
+      )
+        return { ...previous, text: undefined };
+      return previous;
+    },
+    { name: 'workspace.planStatus' },
+  );
   const [handoff, setHandoff] = createSignal<HandoffDocument | null>(null, {
     name: 'workspace.handoff',
   });
@@ -217,15 +283,60 @@ export default function App(props: { application?: Application }) {
     },
     { name: 'workspace.unfinishedEdits' },
   );
+  const activeSheet = () =>
+    controller.project()?.sheets[controller.activeSheetId() ?? ''];
+  function openScale(sheet: Sheet) {
+    setScaleDialog({ sheet, expected: controller.observe() });
+    setTool('select');
+    setQuantities(false);
+    setAnnotationMenu(false);
+  }
+  function showOnPlan(ids: string[], groupId?: string) {
+    const result = controller.showGeometries(ids, groupId);
+    if (!result) return;
+    if (quantities() || view() === '3d') setView('plan');
+    setQuantities(false);
+    setTool('select');
+    setAnnotationMenu(false);
+    const { sheetId, shown, total, otherSheets } = result;
+    const sheet = controller.project()?.sheets[sheetId]?.name ?? sheetId;
+    const text = otherSheets
+      ? `Showing ${String(shown)} of ${String(total)} sources on ${sheet} · ${String(total - shown)} on ${otherSheets === 1 ? 'another sheet' : 'other sheets'}`
+      : `Showing ${String(shown)} ${shown === 1 ? 'source' : 'sources'} on ${sheet}`;
+    setPlanNotice({ text });
+  }
+  function rememberReview(state: ReviewMemory) {
+    setReviewMemory({ session: projectSession(), state });
+  }
+  function openFilteredReview(status?: ReviewDisplayStatus) {
+    rememberReview({ target: null, statusFilter: status ?? null });
+    setReviewOpen(true);
+  }
+  const toolHint = () => {
+    switch (tool()) {
+      case 'select':
+        return 'Click to select · Drag to box-select · Hover to inspect · Hold B: paint · Space: pan · Q: quantities';
+      case 'path':
+      case 'area':
+        return draft()
+          ? 'Enter or double-click: finish · Esc: cancel · Shift: bypass snap'
+          : `Click to start ${tool() === 'path' ? 'a path' : 'an area'} · Space: pan · Wheel: zoom`;
+      case 'count':
+        return draft()
+          ? 'Enter or Finish: save count · Esc: cancel'
+          : 'Click each item to place a marker · Space: pan · Wheel: zoom';
+      case 'annotations':
+        return 'Pick an annotation tool, then click the plan · Space: pan';
+      case 'calibrate':
+        return 'Pick two points on a known dimension · Esc: cancel';
+    }
+  };
   const chooseTool = (id: DrawingTool) => {
     setAnnotationMenu(false);
     if (id === 'annotations') setAnnotationChoice(lastAnnotationChoice);
     if (id === 'calibrate') {
-      const sheet =
-        controller.project()?.sheets[controller.activeSheetId() ?? ''];
-      if (sheet) setScaleDialog({ sheet, expected: controller.observe() });
-      setTool('select');
-      setQuantities(false);
+      const sheet = activeSheet();
+      if (sheet) openScale(sheet);
       return;
     }
     setTool(id);
@@ -477,9 +588,10 @@ export default function App(props: { application?: Application }) {
         enabled={!!controller.project() && !controller.busy() && !hasDraft()}
         unavailableMessage={
           controller.project()
-            ? 'Finish your current action before importing PDFs'
-            : 'Open a project to import PDFs'
+            ? 'Finish your current action before importing PDFs.'
+            : 'Create or open a project first, then drop PDFs.'
         }
+        onError={setError}
         onDrop={(files) => {
           run(() => controller.importPdfFiles(files));
         }}
@@ -495,6 +607,11 @@ export default function App(props: { application?: Application }) {
         <button
           type="button"
           disabled={controller.busy() || hasDraft() || !!controller.project()}
+          title={
+            controller.project()
+              ? 'Close the current project to start a new one'
+              : undefined
+          }
           onClick={(event) => {
             projectOpener = event.currentTarget;
             setProjectName('Untitled project');
@@ -515,6 +632,7 @@ export default function App(props: { application?: Application }) {
         <button
           type="button"
           disabled={handoffLoading()}
+          title="View a read-only takeoff report someone sent you"
           onClick={() => {
             setHandoffLoading(true);
             run(async () => {
@@ -636,6 +754,7 @@ export default function App(props: { application?: Application }) {
         </button>
         <button
           type="button"
+          title="Install a Bluewing web release from a manifest URL"
           onClick={(event) => {
             updateOpener = event.currentTarget;
             setUpdateOpen(true);
@@ -681,6 +800,7 @@ export default function App(props: { application?: Application }) {
             }
             onError={setError}
             onDraftChange={setSheetDraft}
+            onSetScale={openScale}
             onAutoName={() => {
               setSheetNamesDialog({
                 sheets: Object.values(controller.project()?.sheets ?? {}).sort(
@@ -822,7 +942,7 @@ export default function App(props: { application?: Application }) {
                     controller.setAnnotationsVisible(e.currentTarget.checked);
                   }}
                 />
-                Annotations
+                Show annotations
               </label>
               <label class="view-select">
                 View
@@ -850,7 +970,8 @@ export default function App(props: { application?: Application }) {
               <Quantities
                 controller={controller}
                 onError={setError}
-                onShowDrawing={() => setQuantities(false)}
+                onShowOnPlan={showOnPlan}
+                onOpenReview={openFilteredReview}
                 navigationDisabled={inspectorDraft()}
               />
             </Show>
@@ -907,6 +1028,7 @@ export default function App(props: { application?: Application }) {
                     )}
                     showPlan={showPlan()}
                     onShowPlanChange={setShowPlan}
+                    onShowOnPlan={showOnPlan}
                     onViewport={(port) => {
                       modelViewport = port;
                     }}
@@ -1012,11 +1134,11 @@ export default function App(props: { application?: Application }) {
                 }
               >
                 <section class="panel-section new-work stack">
-                  <h3>New {tool() === 'path' ? 'path' : tool()}</h3>
+                  <h3>Drawing {tool()}s</h3>
                   <label class="field">
-                    Group for new drawing
+                    Add new items to
                     <select
-                      aria-label="Group for new drawing"
+                      aria-label="Add new items to"
                       value={controller.drawingGroupId() ?? ''}
                       disabled={draft()}
                       onChange={(event) => {
@@ -1030,28 +1152,80 @@ export default function App(props: { application?: Application }) {
                         each={Object.values(controller.project()?.groups ?? {})}
                       >
                         {(group) => (
-                          <option value={group.id}>{group.name}</option>
+                          <option
+                            value={group.id}
+                            selected={group.id === controller.drawingGroupId()}
+                          >
+                            {group.name}
+                          </option>
                         )}
                       </For>
                     </select>
                   </label>
-                  <p class="hint">New drawings join this group.</p>
+                  <p class="hint">
+                    <Show
+                      when={
+                        controller.project()?.groups[
+                          controller.drawingGroupId() ?? ''
+                        ]?.name
+                      }
+                      fallback="New items won't have materials until added to a group."
+                    >
+                      {(name) => <>New items will join {name()}.</>}
+                    </Show>
+                  </p>
+                  <Show
+                    when={
+                      controller.activeGroupId() !==
+                        controller.drawingGroupId() &&
+                      controller.project()?.groups[
+                        controller.activeGroupId() ?? ''
+                      ]?.name
+                    }
+                  >
+                    {(name) => (
+                      <button
+                        type="button"
+                        disabled={draft() || inspectorDraft()}
+                        title={
+                          draft() || inspectorDraft()
+                            ? 'Finish your current drawing first'
+                            : undefined
+                        }
+                        onClick={() => {
+                          controller.setDrawingGroupId(
+                            controller.activeGroupId(),
+                          );
+                        }}
+                      >
+                        Draw into {name()}
+                      </button>
+                    )}
+                  </Show>
                   <button
                     type="button"
-                    disabled={draft() || inspectorDraft()}
+                    disabled={
+                      draft() ||
+                      inspectorDraft() ||
+                      !controller.drawingGroupId()
+                    }
+                    title={
+                      draft() || inspectorDraft()
+                        ? 'Finish your current drawing first'
+                        : undefined
+                    }
                     onClick={() => {
                       controller.setDrawingGroupId(null);
-                      controller.setActiveGroupId(null);
                     }}
                   >
-                    Clear context
+                    Stop adding to group
                   </button>
                 </section>
               </Show>
               <section class="create-group-section">
                 <h3>
                   {controller.selection().length
-                    ? 'Group selected drawing'
+                    ? 'Group selected items'
                     : 'Create group'}
                 </h3>
                 <Show when={controller.project()}>
@@ -1079,6 +1253,7 @@ export default function App(props: { application?: Application }) {
                     />
                     <button
                       type="submit"
+                      title="Create a group from the name above"
                       disabled={
                         !groupName().trim() ||
                         controller.busy() ||
@@ -1141,15 +1316,16 @@ export default function App(props: { application?: Application }) {
                 }
                 aria-pressed={tool() === item.id ? 'true' : 'false'}
                 title={
-                  item.id === 'select'
-                    ? 'Select (V) · Hold B to paint select · Shift adds · Alt/Option subtracts'
-                    : `${item.label} (${item.key})`
+                  item.id === 'calibrate' && !activeSheet()
+                    ? 'Set scale (R) — open a sheet first'
+                    : toolTitles[item.id]
                 }
                 disabled={
                   draft() ||
                   selectionDraft() ||
                   inspectorDraft() ||
-                  !controller.project()
+                  !controller.project() ||
+                  (item.id === 'calibrate' && !activeSheet())
                 }
                 onClick={() => {
                   const open = !annotationMenu();
@@ -1250,10 +1426,9 @@ export default function App(props: { application?: Application }) {
                     : undefined
                 }
                 controller={controller}
-                onShowPlan={() => {
-                  if (quantities() || view() === '3d') setView('plan');
-                  setQuantities(false);
-                }}
+                onShowOnPlan={showOnPlan}
+                {...reviewInitialProps()}
+                onRemember={rememberReview}
                 onClose={() => {
                   setActivityTarget(null);
                   setReviewOpen(false);
@@ -1300,7 +1475,7 @@ export default function App(props: { application?: Application }) {
       <footer>
         <button
           type="button"
-          title="Record a performance report while you use Bluewing, then save it to help investigate slowdowns."
+          title="Record a performance trace to share with support"
           onClick={() => {
             run(() =>
               controller.performanceRecording()
@@ -1321,7 +1496,7 @@ export default function App(props: { application?: Application }) {
                 ? 'Unfinished edits'
                 : controller.saved()
                   ? 'Saved'
-                  : 'Not saved'
+                  : 'Action failed'
             : 'No project open'}
         </span>
         <Show when={controller.preparationStatus().total > 0}>
@@ -1361,18 +1536,41 @@ export default function App(props: { application?: Application }) {
           </span>
         </Show>
         <span>
-          {draft()
-            ? 'Enter to finish · Escape to cancel'
-            : 'Wheel: zoom · Space: pan · Hold B: paint select · Alt: subtract · Q: quantities'}
+          <span role="status">{planStatus().text}</span>
+          {planStatus().text === undefined && toolHint()}
         </span>
         <span>
-          {controller.activeSheetId() &&
-          controller.project()?.sheets[controller.activeSheetId() ?? '']
-            ?.calibration
-            ? `Scale: ${formatScale(controller.project()?.sheets[controller.activeSheetId() ?? '']?.calibration)}`
-            : controller.activeSheetId()
-              ? 'Sheet uncalibrated'
-              : 'Ready'}{' '}
+          <Show when={activeSheet()} fallback="No sheet open">
+            {(sheet) => (
+              <Show
+                when={sheet().calibration && formatScale(sheet().calibration)}
+                fallback={
+                  <button
+                    type="button"
+                    style={{
+                      'background-color': 'transparent',
+                      border: 'none',
+                      color: 'inherit',
+                      'text-decoration': 'underline',
+                    }}
+                    disabled={hasDraft() || controller.busy()}
+                    title={
+                      hasDraft()
+                        ? 'Finish your current drawing first'
+                        : undefined
+                    }
+                    onClick={() => {
+                      openScale(sheet());
+                    }}
+                  >
+                    Scale not set · Set scale
+                  </button>
+                }
+              >
+                {(scale) => <>Scale: {scale()}</>}
+              </Show>
+            )}
+          </Show>{' '}
           · {controller.selection().length} selected
         </span>
       </footer>
@@ -1385,6 +1583,7 @@ export default function App(props: { application?: Application }) {
             onClose={() => setScaleDialog(null)}
             onMeasure={() => {
               setScaleDialog(null);
+              controller.setActiveSheetId(target.sheet.id);
               if (view() === '3d') setView('plan');
               setTool('calibrate');
             }}

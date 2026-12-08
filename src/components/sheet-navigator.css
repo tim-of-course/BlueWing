@@ -77,9 +77,10 @@
   min-width: 0;
   font-size: 11px;
 }
-.sheet-row.uncalibrated {
-  font-style: italic;
-  color: #94a3b8;
+.sheet-scale-warning {
+  margin-left: auto;
+  padding-left: 4px;
+  color: #fbbf24;
 }
 .sheet-row[data-recent-rank]:not(.active) {
   background: hsl(

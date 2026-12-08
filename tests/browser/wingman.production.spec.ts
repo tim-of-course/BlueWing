@@ -30,19 +30,19 @@ test('built Wingman sends a marked plan view and reopens it', async ({
   await startWingmanProject(page);
   await openPanel(page, 'Wingman');
   await page.getByRole('button', { name: 'Attach view', exact: true }).click();
-  const dialog = page.getByRole('dialog', { name: 'Annotate view' });
+  const dialog = page.getByRole('dialog', { name: 'Mark up view' });
   await expect(dialog.getByRole('button', { name: 'Done' })).toBeEnabled();
-  await dialog.getByLabel('View annotation tool').selectOption('text');
+  await dialog.getByLabel('View markup tool').selectOption('text');
   await dialog
-    .getByLabel('View annotation surface')
+    .getByLabel('View markup surface')
     .click({ position: { x: 100, y: 120 } });
-  await dialog.getByLabel('Annotation text').fill('Verify dimension');
+  await dialog.getByLabel('Markup text').fill('Verify dimension');
   await dialog.getByRole('button', { name: 'Done' }).click();
   await page.getByRole('button', { name: 'Send', exact: true }).click();
   const card = page
     .getByRole('log')
     .getByRole('button', { name: /^Open view:/ });
-  await expect(card.getByLabel('View annotations')).toBeVisible();
+  await expect(card.getByLabel('View markup')).toBeVisible();
   await card.click();
   await page.getByRole('button', { name: 'Return to your view' }).click();
   expect(errors).toEqual([]);

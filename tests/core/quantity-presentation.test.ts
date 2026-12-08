@@ -247,7 +247,13 @@ void test('inferred counts round up per group without a rounding child', () => {
 });
 
 void test('producer prepares count and named zero area rows without a skipped import workflow', () => {
-  const result = takeoff(importFixture());
+  const project = importFixture();
+  const entries = presentQuantities(project, calculateProject(project));
+  assert.equal(
+    entries.find((entry) => entry.description === '5/8 Gyp')?.missing,
+    'input',
+  );
+  const result = takeoff(project);
   assert.deepEqual(result, countsContract);
   assert.equal(result.calculationComplete, false);
   assert.equal(result.rows.length, 4);

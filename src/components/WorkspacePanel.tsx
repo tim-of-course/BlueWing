@@ -313,9 +313,11 @@ export default function WorkspacePanel(props: WorkspacePanelProps) {
         aria-controls={spec.id}
         aria-expanded={visible() ? 'true' : 'false'}
         title={
-          pinned()
-            ? `Collapse ${props.label}`
-            : `Pin ${props.label} (hover to peek)`
+          props.temporarilyCollapsed && props.name === 'sheets'
+            ? 'Sheets (collapsed to make room) — click to show'
+            : pinned()
+              ? `Collapse ${props.label}`
+              : `Pin ${props.label} (hover to peek)`
         }
         onClick={() => {
           clearTimers();

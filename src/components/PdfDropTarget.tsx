@@ -11,6 +11,7 @@ export function PdfDropTarget(props: {
   native: boolean;
   enabled: boolean;
   unavailableMessage: string;
+  onError: (message: string) => void;
   onDrop: (readers: ImportedFileReader[]) => void;
 }) {
   const [dragging, setDragging] = createSignal(false);
@@ -19,6 +20,11 @@ export function PdfDropTarget(props: {
     let depth = 0;
     let disposed = false;
     let unlisten: (() => void) | undefined;
+    const receive = (readers: ImportedFileReader[]) => {
+      if (!readers.length) props.onError('Only PDF files can be imported.');
+      else if (!props.enabled) props.onError(props.unavailableMessage);
+      else props.onDrop(readers);
+    };
     const enter = (event: DragEvent) => {
       if (!event.dataTransfer?.types.includes('Files')) return;
       event.preventDefault();
@@ -44,10 +50,8 @@ export function PdfDropTarget(props: {
       event.preventDefault();
       depth = 0;
       setDragging(false);
-      if (!props.native && props.enabled) {
-        const readers = pdfFileReaders(Array.from(event.dataTransfer.files));
-        if (readers.length) props.onDrop(readers);
-      }
+      if (!props.native)
+        receive(pdfFileReaders(Array.from(event.dataTransfer.files)));
     };
     window.addEventListener('dragenter', enter);
     window.addEventListener('dragover', over);
@@ -59,13 +63,12 @@ export function PdfDropTarget(props: {
         // eslint-disable-next-line solid/reactivity
         .onDragDropEvent(({ payload }) => {
           if (payload.type === 'enter') {
-            setDragging(pdfPathReaders(payload.paths).length > 0);
+            setDragging(payload.paths.length > 0);
           } else if (payload.type === 'leave') {
             setDragging(false);
           } else if (payload.type === 'drop') {
             setDragging(false);
-            const readers = pdfPathReaders(payload.paths);
-            if (props.enabled && readers.length) props.onDrop(readers);
+            receive(pdfPathReaders(payload.paths));
           }
         })
         .then((stop) => {

@@ -28,15 +28,18 @@
   max-width: 180px;
 }
 .construction-toolbar button,
-.construction-toolbar select {
+.construction-toolbar select,
+.construction-detail button {
   color: #263747;
   background: #fff;
   border-color: #aebdca;
 }
-.construction-toolbar button:hover {
+.construction-toolbar button:hover,
+.construction-detail button:hover {
   background: #e4edf5;
 }
-.construction-toolbar button:disabled {
+.construction-toolbar button:disabled,
+.construction-detail button:disabled {
   color: #6a7885;
 }
 .construction-toolbar .construction-check input {

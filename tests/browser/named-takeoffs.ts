@@ -93,7 +93,7 @@ export async function namedTakeoffs(page: Page) {
     context: { takeoffId: 'main' },
   });
   await page.getByRole('button', { name: 'Takeoffs', exact: true }).click();
-  await page.getByLabel('Takeoff name', { exact: true }).fill('CO 01');
+  await page.getByLabel('New takeoff name', { exact: true }).fill('CO 01');
   await page.getByLabel('New takeoff kind').selectOption('change-order');
   await page
     .getByRole('button', { name: 'Create takeoff', exact: true })

@@ -102,7 +102,7 @@ export async function calculateAndReopen(page: Page): Promise<void> {
   await expect(
     page.getByLabel('Drawing canvas', { exact: true }),
   ).toBeVisible();
-  await expect(page.getByLabel('Object name', { exact: true })).toHaveValue(
+  await expect(page.getByLabel('Item name', { exact: true })).toHaveValue(
     'Path 1',
   );
   await page.getByLabel('New group name', { exact: true }).fill('Walls');
@@ -226,9 +226,30 @@ export async function calculateAndReopen(page: Page): Promise<void> {
     ),
   ).toBeLessThan(2);
   await page.getByRole('button', { name: 'Drawing', exact: true }).click();
-  await page
-    .getByRole('button', { name: 'Clear context', exact: true })
-    .click();
+  const drawingGroup = page.getByLabel('Add new items to', { exact: true });
+  const drawIntoFloor = page.getByRole('button', {
+    name: 'Draw into Floor',
+    exact: true,
+  });
+  const stopAdding = page.getByRole('button', {
+    name: 'Stop adding to group',
+    exact: true,
+  });
+  // Floor is both the inspected group and the drawing target here.
+  await expect(drawingGroup).not.toHaveValue('');
+  await expect(page.getByText('New items will join Floor.')).toBeVisible();
+  await expect(drawIntoFloor).toHaveCount(0);
+  await stopAdding.click();
+  await expect(drawingGroup).toHaveValue('');
+  await expect(
+    page.getByText("New items won't have materials until added to a group."),
+  ).toBeVisible();
+  // Stopping keeps Floor inspected, so it can be made the target again.
+  await drawIntoFloor.click();
+  await expect(drawingGroup).not.toHaveValue('');
+  await stopAdding.click();
+  await expect(drawingGroup).toHaveValue('');
+  await expect(drawIntoFloor).toBeVisible();
   await page.getByRole('button', { name: 'Count (C)', exact: true }).click();
   for (const [x, y] of [
     [100, 200],

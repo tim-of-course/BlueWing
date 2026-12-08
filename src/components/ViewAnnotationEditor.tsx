@@ -151,7 +151,7 @@ export default function ViewAnnotationEditor(props: {
     <dialog
       ref={dialog}
       class="view-editor"
-      aria-label="Annotate view"
+      aria-label="Mark up view"
       onCancel={(event) => {
         event.preventDefault();
         props.onCancel();
@@ -175,7 +175,7 @@ export default function ViewAnnotationEditor(props: {
         <canvas
           ref={overlay}
           class="view-editor-ink"
-          aria-label="View annotation surface"
+          aria-label="View markup surface"
           onPointerDown={start}
           onPointerMove={extend}
           onPointerUp={finish}
@@ -188,7 +188,7 @@ export default function ViewAnnotationEditor(props: {
           {(p) => (
             <input
               class="view-editor-text"
-              aria-label="Annotation text"
+              aria-label="Markup text"
               ref={(el) => {
                 queueMicrotask(() => {
                   el.focus();
@@ -209,7 +209,7 @@ export default function ViewAnnotationEditor(props: {
       </div>
       <div class="view-editor-tools">
         <select
-          aria-label="View annotation tool"
+          aria-label="View markup tool"
           value={kind()}
           onChange={(event) => {
             commitText();
@@ -220,6 +220,9 @@ export default function ViewAnnotationEditor(props: {
             {(item) => <option value={item}>{annotationName(item)}</option>}
           </For>
         </select>
+        <small style={{ 'max-width': '24ch' }}>
+          Mark up for the AI. Stays with this message; the plan is unchanged.
+        </small>
         <button
           type="button"
           onClick={() => {

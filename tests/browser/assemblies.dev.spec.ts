@@ -162,7 +162,7 @@ test('company sizes copy into new jobs and project purchasing settings persist i
     name: 'Project standard sizes',
     exact: true,
   });
-  const minimum = 'Special-order stud minimum';
+  const minimum = 'Special-order minimum (studs of one cut length)';
   await openEditor.click();
   await editor
     .getByRole('button', { name: 'Global library', exact: true })

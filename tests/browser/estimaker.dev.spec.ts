@@ -92,13 +92,16 @@ test('Quantities and CLI share purchased footage and count rows; source/review n
       const countRow = totals
         .getByRole('row')
         .filter({ hasText: 'Count-only clips' });
-      await expect(countRow).toContainText('3 count');
+      await expect(countRow).toContainText('3 ea');
       await expect(countRow).not.toContainText('Unavailable');
       await expect(countRow).toContainText('Count-only clips (count)');
       const missingRow = totals
         .getByRole('row')
         .filter({ hasText: '5/8 Gyp (missing quantity)' });
-      await expect(missingRow).toContainText('0 SF');
+      await expect(missingRow).toContainText('0 ft²');
+      await expect(missingRow).toContainText(
+        "Incomplete · Missing input (set on group's assembly)",
+      );
       const detail = page
         .locator('details.quantity-output')
         .filter({ has: page.locator('summary').filter({ hasText: 'Tee' }) });
@@ -106,7 +109,7 @@ test('Quantities and CLI share purchased footage and count rows; source/review n
       await detail.locator('summary').click();
       await expect(detail).toContainText('Net / base');
       await expect(detail).toContainText('Required cuts');
-      await expect(detail).toContainText('question');
+      await expect(detail).toContainText('Needs clarification');
       const ui = JSON.parse(
         await readDownload(page, () =>
           page

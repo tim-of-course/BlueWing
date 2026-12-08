@@ -1,7 +1,7 @@
 import { expect, type Page } from '@playwright/test';
 import { pagePoint } from './takeoff';
 
-async function moveTo(page: Page, x: number, y: number) {
+export async function moveTo(page: Page, x: number, y: number) {
   const position = await page
     .getByLabel('Drawing canvas', { exact: true })
     .evaluate(
