@@ -163,6 +163,34 @@ export async function chooseHandoff(
   });
   return file ? { name: file.name, html: await file.text() } : null;
 }
+/** Shells that predate raw writes; checked per invoker so tests stay independent. */
+const base64Writers = new WeakSet<typeof invoke>();
+/**
+ * Sends export bytes as the raw IPC body. Headers are ASCII, so the path
+ * travels as base64 of its UTF-8 bytes. A bridge 9 shell without the command
+ * receives base64 JSON instead.
+ */
+export async function writeNativeFile(
+  path: string,
+  data: Uint8Array,
+  call: typeof invoke = invoke,
+): Promise<void> {
+  if (!base64Writers.has(call)) {
+    try {
+      await call('write_file_bytes', data, {
+        headers: {
+          'x-bluewing-file-path': encodeBase64(new TextEncoder().encode(path)),
+        },
+      });
+      return;
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      if (message !== 'Command write_file_bytes not found') throw error;
+      base64Writers.add(call);
+    }
+  }
+  await call('write_file', { path, data: encodeBase64(data) });
+}
 export async function writeOutput(
   native: boolean,
   name: string,
@@ -173,7 +201,7 @@ export async function writeOutput(
     const destination =
       path ?? (await save({ title: 'Export', defaultPath: name }));
     if (!destination) return null;
-    await invoke('write_file', { path: destination, data: encodeBase64(data) });
+    await writeNativeFile(destination, data);
     return destination;
   }
   const blob = new Blob([data.slice().buffer]);

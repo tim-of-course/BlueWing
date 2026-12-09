@@ -30,12 +30,27 @@ void test('registry CLI command saves exact shared JSON text with no save/revisi
     configurable: true,
     value: {
       __TAURI_INTERNALS__: {
-        invoke(command: string, args: { path: string; data: string }) {
+        invoke(
+          command: string,
+          args: Uint8Array | { path: string; data: string },
+          options?: { headers?: Record<string, string> },
+        ) {
           if (command === 'plugin:dialog|save') return Promise.resolve(null);
+          if (command === 'write_file_bytes') {
+            assert.ok(args instanceof Uint8Array);
+            const encodedPath = options?.headers?.['x-bluewing-file-path'];
+            assert.ok(encodedPath);
+            files.push({
+              path: Buffer.from(encodedPath, 'base64').toString('utf8'),
+              text: Buffer.from(args).toString('utf8'),
+            });
+            return Promise.resolve();
+          }
           assert.equal(command, 'write_file');
+          const payload = args as { path: string; data: string };
           files.push({
-            path: args.path,
-            text: Buffer.from(args.data, 'base64').toString('utf8'),
+            path: payload.path,
+            text: Buffer.from(payload.data, 'base64').toString('utf8'),
           });
           return Promise.resolve();
         },

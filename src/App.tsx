@@ -84,10 +84,6 @@ const groupColors = [
 ];
 export default function App(props: { application?: Application }) {
   const controller = createWorkspace(untrack(() => props.application));
-  const construction = createMemo(() => {
-    const project = controller.project();
-    return project ? resolveConstruction(project) : undefined;
-  });
   const panels = {
     sheets: createPanelPreferences('sheets'),
     inspector: createPanelPreferences('inspector'),
@@ -1008,91 +1004,102 @@ export default function App(props: { application?: Application }) {
                   controller.construction()
                 }
               >
-                {(result) => (
-                  <ConstructionView
-                    controller={controller}
-                    alignmentController={controller}
-                    alignmentDisabled={hasDraft() || controller.busy()}
-                    onDraftChange={setAlignmentDraft}
-                    interactionDisabled={alignmentDraft()}
-                    sheet={
-                      controller.project()?.sheets[
-                        controller.activeSheetId() ?? ''
-                      ]
-                    }
-                    placement={Object.values(
-                      construction()?.placements ?? {},
-                    ).find(
-                      (placement) =>
-                        placement.sheetId === controller.activeSheetId(),
-                    )}
-                    showPlan={showPlan()}
-                    onShowPlanChange={setShowPlan}
-                    onShowOnPlan={showOnPlan}
-                    onViewport={(port) => {
-                      modelViewport = port;
-                    }}
-                    presentationActive={followingAgent()}
-                    messageView={messageView()}
-                    result={result()}
-                    estimateOutputs={
-                      controller.quantities()?.coverage.estimateOutputs ?? 0
-                    }
-                    levels={Object.values(
-                      controller.project()?.construction?.levels ?? {},
-                    ).map((level) => ({
-                      id: level.id,
-                      name: level.name,
-                      elevation: level.elevation,
-                      sheetIds: [
-                        ...new Set(
-                          [
-                            ...Object.values(construction()?.walls ?? {}),
-                            ...Object.values(construction()?.ceilings ?? {}),
-                            ...Object.values(construction()?.materials ?? {}),
-                          ]
-                            .filter((source) => source.levelId === level.id)
-                            .map(
-                              (source) =>
-                                controller.project()?.geometries[
-                                  source.geometryId
-                                ]?.sheetId,
-                            )
-                            .filter((id): id is string => !!id),
-                        ),
-                      ],
-                      geometryIds: [
-                        ...new Set(
-                          [
-                            ...Object.values(construction()?.walls ?? {}),
-                            ...Object.values(construction()?.ceilings ?? {}),
-                            ...Object.values(construction()?.materials ?? {}),
-                          ]
-                            .filter((source) => source.levelId === level.id)
-                            .map((source) => source.geometryId),
-                        ),
-                      ],
-                    }))}
-                    selectedGeometryIds={controller.selection()}
-                    onSelect={(id) => {
-                      const geometry = controller.project()?.geometries[id];
-                      if (geometry) {
-                        controller.setSheetVisible(geometry.sheetId, true);
-                        for (const group of Object.values(
-                          controller.project()?.groups ?? {},
-                        ))
-                          if (group.geometryIds.includes(id))
-                            controller.setGroupVisible(
-                              group.id,
-                              geometry.sheetId,
-                              true,
-                            );
-                        controller.setActiveSheetId(geometry.sheetId);
-                        controller.setSelection([id]);
+                {(result) => {
+                  // Owned by this branch, so construction is resolved only
+                  // while the 3D view is mounted.
+                  const construction = createMemo(
+                    () => {
+                      const project = controller.project();
+                      return project ? resolveConstruction(project) : undefined;
+                    },
+                    { name: 'workspace.construction' },
+                  );
+                  return (
+                    <ConstructionView
+                      controller={controller}
+                      alignmentController={controller}
+                      alignmentDisabled={hasDraft() || controller.busy()}
+                      onDraftChange={setAlignmentDraft}
+                      interactionDisabled={alignmentDraft()}
+                      sheet={
+                        controller.project()?.sheets[
+                          controller.activeSheetId() ?? ''
+                        ]
                       }
-                    }}
-                  />
-                )}
+                      placement={Object.values(
+                        construction()?.placements ?? {},
+                      ).find(
+                        (placement) =>
+                          placement.sheetId === controller.activeSheetId(),
+                      )}
+                      showPlan={showPlan()}
+                      onShowPlanChange={setShowPlan}
+                      onShowOnPlan={showOnPlan}
+                      onViewport={(port) => {
+                        modelViewport = port;
+                      }}
+                      presentationActive={followingAgent()}
+                      messageView={messageView()}
+                      result={result()}
+                      estimateOutputs={
+                        controller.quantities()?.coverage.estimateOutputs ?? 0
+                      }
+                      levels={Object.values(
+                        controller.project()?.construction?.levels ?? {},
+                      ).map((level) => ({
+                        id: level.id,
+                        name: level.name,
+                        elevation: level.elevation,
+                        sheetIds: [
+                          ...new Set(
+                            [
+                              ...Object.values(construction()?.walls ?? {}),
+                              ...Object.values(construction()?.ceilings ?? {}),
+                              ...Object.values(construction()?.materials ?? {}),
+                            ]
+                              .filter((source) => source.levelId === level.id)
+                              .map(
+                                (source) =>
+                                  controller.project()?.geometries[
+                                    source.geometryId
+                                  ]?.sheetId,
+                              )
+                              .filter((id): id is string => !!id),
+                          ),
+                        ],
+                        geometryIds: [
+                          ...new Set(
+                            [
+                              ...Object.values(construction()?.walls ?? {}),
+                              ...Object.values(construction()?.ceilings ?? {}),
+                              ...Object.values(construction()?.materials ?? {}),
+                            ]
+                              .filter((source) => source.levelId === level.id)
+                              .map((source) => source.geometryId),
+                          ),
+                        ],
+                      }))}
+                      selectedGeometryIds={controller.selection()}
+                      onSelect={(id) => {
+                        const geometry = controller.project()?.geometries[id];
+                        if (geometry) {
+                          controller.setSheetVisible(geometry.sheetId, true);
+                          for (const group of Object.values(
+                            controller.project()?.groups ?? {},
+                          ))
+                            if (group.geometryIds.includes(id))
+                              controller.setGroupVisible(
+                                group.id,
+                                geometry.sheetId,
+                                true,
+                              );
+                          controller.setActiveSheetId(geometry.sheetId);
+                          controller.setSelection([id]);
+                        }
+                      }}
+                    />
+                  );
+                }}
               </Show>
             </div>
           </Show>

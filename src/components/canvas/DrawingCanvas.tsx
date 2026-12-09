@@ -253,8 +253,12 @@ export default function DrawingCanvas(props: {
   const [hoverTarget, setHoverTarget] = createSignal<HoverTarget | null>(null, {
     name: 'canvas.hoveredId',
   });
+  // While the plan is hidden, its memos read only `active`, so project edits skip them.
   const objectIndex = createMemo(
-    () => indexOutputsByGeometry(props.controller.quantities()),
+    () =>
+      indexOutputsByGeometry(
+        props.active === false ? null : props.controller.quantities(),
+      ),
     { name: 'canvas.objectIndex' },
   );
   let reviewCache:
@@ -354,24 +358,25 @@ export default function DrawingCanvas(props: {
       ? presentation()
       : null,
   );
+  function sheetGeometries() {
+    const project = props.controller.project();
+    const tags =
+      project && activePresentation() ? geometryCategories(project) : {};
+    return Object.values(project?.geometries ?? {}).filter(
+      (item) =>
+        item.sheetId === sheet()?.id &&
+        (activePresentation()
+          ? (!activePresentation()?.visibleGeometryIds ||
+              activePresentation()?.visibleGeometryIds?.includes(item.id)) &&
+            geometryMatchesCategories(
+              tags[item.id] ?? [],
+              props.controller.categoryFilter(),
+            )
+          : props.controller.visibleGeometryIds().has(item.id)),
+    );
+  }
   const geometries = createMemo(
-    () => {
-      const project = props.controller.project();
-      const tags =
-        project && activePresentation() ? geometryCategories(project) : {};
-      return Object.values(project?.geometries ?? {}).filter(
-        (item) =>
-          item.sheetId === sheet()?.id &&
-          (activePresentation()
-            ? (!activePresentation()?.visibleGeometryIds ||
-                activePresentation()?.visibleGeometryIds?.includes(item.id)) &&
-              geometryMatchesCategories(
-                tags[item.id] ?? [],
-                props.controller.categoryFilter(),
-              )
-            : props.controller.visibleGeometryIds().has(item.id)),
-      );
-    },
+    (): Geometry[] => (props.active === false ? [] : sheetGeometries()),
     {
       name: 'canvas.geometries',
       equals: (previous, next) =>
@@ -381,6 +386,7 @@ export default function DrawingCanvas(props: {
   );
   const geometryColors = createMemo(
     () => {
+      if (props.active === false) return {};
       const project = props.controller.project();
       if (!project) return {};
       const categories = activePresentation()
@@ -1580,7 +1586,11 @@ export default function DrawingCanvas(props: {
             width: size.width / view.zoom,
             height: size.height / view.zoom,
           },
-          visibleGeometryIds: geometries().map((item) => item.id),
+          // A hidden plan's memo is empty; a captured view still needs its objects.
+          visibleGeometryIds: (props.active === false
+            ? sheetGeometries()
+            : geometries()
+          ).map((item) => item.id),
           categories: props.controller.categoryFilter(),
         };
       },

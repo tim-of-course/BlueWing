@@ -32,9 +32,11 @@ import type { CategoryFilter } from '../core/categories';
 import {
   constructionSceneContext,
   prepareConstructionScene,
+  sameConstructionSceneContext,
   defaultCamera,
   fitCamera,
   viewPresets,
+  type ConstructionSceneContext,
   type DisplayMode,
   type Point3,
   type ViewPreset,
@@ -111,6 +113,17 @@ function requireTakeoffIn(
   if (!takeoff) throw new Error(`Unknown takeoff ${id}`);
   return takeoff;
 }
+/** Geometry on one construction level, resolved only when a render filters by level. */
+function levelGeometryIds(project: Project, levelId: string): string[] {
+  const resolved = resolveConstruction(project);
+  return [
+    ...Object.values(resolved.walls),
+    ...Object.values(resolved.ceilings),
+    ...Object.values(resolved.materials ?? {}),
+  ]
+    .filter((source) => source.levelId === levelId)
+    .map((source) => source.geometryId);
+}
 /** These act on the project file, the app or the device library, so a branch cannot run them. */
 const liveOnly =
   /^(project\.(create|open|close|import|backup)|web\.(stage|activate)|branch\.(start|list)|messages\.\w+|wingman\.\w+|performance\.\w+|library\.(put|delete|addStarters|sizes\.put))$/;
@@ -157,6 +170,13 @@ export class Application {
     typeof acquireConstructionSnapshot
   > | null = null;
   private constructionRendererEpoch = 0;
+  /** The last CLI 3D scene, reused while its inputs are identical. */
+  private constructionScene: {
+    key: string;
+    model: Parameters<typeof prepareConstructionScene>[1];
+    context: ConstructionSceneContext;
+    prepared: ReturnType<typeof prepareConstructionScene>;
+  } | null = null;
   private projectPath: string | null = null;
   private recentBrowserPath: string | null = null;
 
@@ -236,6 +256,7 @@ export class Application {
     this.constructionRendererEpoch++;
     this.constructionRenderer?.dispose();
     this.constructionRenderer = null;
+    this.constructionScene = null;
   }
   private publish() {
     this.publishedCliContact = this.lastCliContact;
@@ -277,6 +298,7 @@ export class Application {
     });
   }
   private attach(project: Project, branches: readonly unknown[] = []) {
+    this.constructionScene = null;
     this.textPrefetch.clear();
     this.annotationsVisible = true;
     this.activeTakeoffId = mainId(project);
@@ -806,47 +828,65 @@ export class Application {
             const result =
               calculationFor(project.takeoffId ?? mainId(project))?.model ??
               calculateSnapshot(project).model;
-            const resolved = resolveConstruction(project);
             const requestedSheets = payload.sheetIds as string[] | undefined;
             for (const id of requestedSheets ?? [])
               if (!Object.hasOwn(project.sheets, id))
                 throw new Error(`Sheet not found: ${id}`);
-            const { scene, sheetIds, alignment, appliedAlignments } =
-              prepareConstructionScene(
-                constructionSceneContext(project),
-                result,
-                {
-                  ...(requestedSheets === undefined
-                    ? {}
-                    : { sheetIds: requestedSheets }),
-                  alignment:
-                    (payload.alignment as 'saved' | 'none' | undefined) ??
-                    'saved',
-                  categories: payload.categories as CategoryFilter,
-                  ...(payload.levelId === undefined
-                    ? {}
-                    : {
-                        levelGeometryIds: [
-                          ...Object.values(resolved.walls),
-                          ...Object.values(resolved.ceilings),
-                          ...Object.values(resolved.materials ?? {}),
-                        ]
-                          .filter(
-                            (source) => source.levelId === payload.levelId,
-                          )
-                          .map((source) => source.geometryId),
-                      }),
-                  ...(payload.geometryIds === undefined
-                    ? {}
-                    : { geometryIds: payload.geometryIds as string[] }),
-                  ...(payload.materialId === undefined
-                    ? {}
-                    : { materialId: payload.materialId as string }),
-                  ...(payload.role === undefined
-                    ? {}
-                    : { role: payload.role as string }),
-                },
-              );
+            const sceneAlignment =
+              (payload.alignment as 'saved' | 'none' | undefined) ?? 'saved';
+            // Camera, size and display mode do not change the scene. Reusing
+            // the object lets the renderer keep its GPU buffers.
+            const sceneKey = JSON.stringify([
+              project.id,
+              branchName ?? null,
+              project.takeoffId ?? mainId(project),
+              project.revision,
+              requestedSheets ?? null,
+              sceneAlignment,
+              payload.categories ?? null,
+              payload.levelId ?? null,
+              payload.geometryIds ?? null,
+              payload.materialId ?? null,
+              payload.role ?? null,
+            ]);
+            const sceneContext = constructionSceneContext(project);
+            const cached = this.constructionScene;
+            const prepared =
+              cached?.key === sceneKey &&
+              cached.model === result &&
+              sameConstructionSceneContext(cached.context, sceneContext)
+                ? cached.prepared
+                : prepareConstructionScene(sceneContext, result, {
+                    ...(requestedSheets === undefined
+                      ? {}
+                      : { sheetIds: requestedSheets }),
+                    alignment: sceneAlignment,
+                    categories: payload.categories as CategoryFilter,
+                    ...(payload.levelId === undefined
+                      ? {}
+                      : {
+                          levelGeometryIds: levelGeometryIds(
+                            project,
+                            payload.levelId as string,
+                          ),
+                        }),
+                    ...(payload.geometryIds === undefined
+                      ? {}
+                      : { geometryIds: payload.geometryIds as string[] }),
+                    ...(payload.materialId === undefined
+                      ? {}
+                      : { materialId: payload.materialId as string }),
+                    ...(payload.role === undefined
+                      ? {}
+                      : { role: payload.role as string }),
+                  });
+            this.constructionScene = {
+              key: sceneKey,
+              model: result,
+              context: sceneContext,
+              prepared,
+            };
+            const { scene, sheetIds, alignment, appliedAlignments } = prepared;
             const camera = {
               ...fitCamera(scene, {
                 ...defaultCamera,

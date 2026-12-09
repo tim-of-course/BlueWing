@@ -149,6 +149,35 @@ fn write_file(path: String, data: String) -> Result<(), String> {
         &STANDARD.decode(data).map_err(|e| e.to_string())?,
     )
 }
+/// Headers are ASCII, so the export path arrives as base64 of its UTF-8 bytes.
+const FILE_PATH_HEADER: &str = "x-bluewing-file-path";
+fn file_path_header(value: Option<&[u8]>) -> Result<PathBuf, String> {
+    let bytes = STANDARD
+        .decode(value.ok_or("Output path header is missing")?)
+        .map_err(|e| e.to_string())?;
+    let path = String::from_utf8(bytes).map_err(|_| "Output path is not valid UTF-8")?;
+    if path.is_empty() {
+        return Err("Output path is empty".into());
+    }
+    Ok(PathBuf::from(path))
+}
+/// Raw-body export write; `write_file` stays for bridge 9 web releases.
+#[tauri::command]
+async fn write_file_bytes(request: tauri::ipc::Request<'_>) -> Result<(), String> {
+    let path = file_path_header(
+        request
+            .headers()
+            .get(FILE_PATH_HEADER)
+            .map(|value| value.as_bytes()),
+    )?;
+    let tauri::ipc::InvokeBody::Raw(data) = request.body() else {
+        return Err("File write requires raw bytes".into());
+    };
+    let data = data.clone();
+    tauri::async_runtime::spawn_blocking(move || storage::atomic_write(&path, &data))
+        .await
+        .map_err(|e| e.to_string())?
+}
 fn app_data_path(key: &str) -> Result<std::path::PathBuf, String> {
     if key.is_empty()
         || !key
@@ -390,6 +419,7 @@ pub fn run() {
             app_data_export,
             read_file,
             write_file,
+            write_file_bytes,
             page_cache::page_cache_read,
             page_cache::page_cache_exists,
             page_cache::page_cache_write,
@@ -479,6 +509,37 @@ mod tests {
         ] {
             assert!(args.contains(&flag), "missing {flag}");
         }
+    }
+
+    #[test]
+    fn file_path_header_decodes_utf8_paths() {
+        for path in [
+            "C:/exports/plan.png",
+            "/Users/estimator/Job Files/level 2.png",
+            r"C:\Users\Zoë\Обмер\平面図 ✓.png",
+        ] {
+            let header = STANDARD.encode(path.as_bytes());
+            assert_eq!(
+                file_path_header(Some(header.as_bytes())).unwrap(),
+                PathBuf::from(path)
+            );
+        }
+        assert!(file_path_header(None).is_err());
+        assert!(file_path_header(Some(b"".as_slice())).is_err());
+        assert!(file_path_header(Some(b"not base64!".as_slice())).is_err());
+        let invalid = STANDARD.encode([0x66, 0xff, 0xfe]);
+        assert!(file_path_header(Some(invalid.as_bytes())).is_err());
+    }
+
+    #[test]
+    fn decoded_header_path_receives_exact_bytes() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("Zoë plan ✓.png");
+        let header = STANDARD.encode(path.to_str().unwrap().as_bytes());
+        let decoded = file_path_header(Some(header.as_bytes())).unwrap();
+        storage::atomic_write(&decoded, &[0, 255, 128, 13, 10]).unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), [0, 255, 128, 13, 10]);
+        assert_eq!(std::fs::read_dir(directory.path()).unwrap().count(), 1);
     }
 
     #[test]
