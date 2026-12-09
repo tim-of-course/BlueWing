@@ -1,5 +1,5 @@
 import { validateProject } from '../core/commands';
-import type { BranchWrite, Project } from '../core/types';
+import type { BranchWrite, PersistencePort, Project } from '../core/types';
 import {
   StagedStorage,
   branchCollection,
@@ -171,6 +171,7 @@ export class BrowserStorage extends StagedStorage implements ProjectStorage {
     previous: Project | undefined,
     next: Project,
     branches: BranchWrite[] = [],
+    persistence?: PersistencePort,
   ): Promise<void> {
     const transaction = this.transaction(
       'readwrite',
@@ -195,7 +196,7 @@ export class BrowserStorage extends StagedStorage implements ProjectStorage {
         request(projects.put({ project: metadata(next) }, this.path)),
       ];
       const records = transaction.objectStore('records');
-      for (const change of recordChanges(previous, next)) {
+      for (const change of recordChanges(previous, next, persistence)) {
         const key = [this.path, change.collection, change.id];
         pending.push(
           change.value === undefined
@@ -227,12 +228,10 @@ export class BrowserStorage extends StagedStorage implements ProjectStorage {
     next: Project,
     branches?: BranchWrite[],
   ): Promise<void> {
-    checkSave(
-      previous,
-      next,
-      this.save === BrowserStorage.prototype.save ? this : undefined,
-    );
-    return this.persist(previous, next, branches);
+    const persistence =
+      this.save === BrowserStorage.prototype.save ? this : undefined;
+    checkSave(previous, next, persistence);
+    return this.persist(previous, next, branches, persistence);
   }
   async readAsset(id: string): Promise<Uint8Array> {
     const transaction = this.transaction('readonly', ['assets']);

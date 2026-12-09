@@ -2,8 +2,12 @@ import {
   commandRegistry,
   executeCommandOnDraft,
   validateCommand,
+  validatePayload,
   validateProject,
 } from './commands';
+import { emptyConstructionContext } from './applied-assemblies';
+import { constructionSchema, reviewSchema } from './detailed-commands';
+import { emptyReview } from './review';
 import {
   calculateSnapshot,
   changesCalculation,
@@ -45,18 +49,28 @@ interface RecordChange {
   id: string;
   before: Entity | undefined;
   after: Entity | undefined;
+  /** Existing takeoffs carry their construction and review changes separately. */
+  nested?: NestedExtensions;
 }
 interface ExtensionChange<T> {
   before: T;
   after: T;
 }
+interface NestedChange extends ExtensionChange<boolean> {
+  records: (ExtensionChange<{ id: string } | undefined> & {
+    collection: string;
+    id: string;
+  })[];
+}
+interface NestedExtensions {
+  construction?: NestedChange;
+  review?: NestedChange;
+}
 /** Record-level before/after values that can be applied in either direction. */
-interface Changes {
+interface Changes extends NestedExtensions {
   beforeName: string;
   afterName: string;
   records: RecordChange[];
-  construction: ExtensionChange<Project['construction']> | undefined;
-  review: ExtensionChange<Project['review']> | undefined;
   allowSpecialOrderStuds: ExtensionChange<boolean> | undefined;
   standardSizes: ExtensionChange<Project['standardSizes']> | undefined;
   categoryColors: ExtensionChange<Project['categoryColors']> | undefined;
@@ -171,22 +185,21 @@ function changesBetween(before: Project, after: Project): Changes {
       ...Object.keys(previous),
       ...Object.keys(next),
     ])) {
-      if (JSON.stringify(previous[id]) !== JSON.stringify(next[id])) {
-        records.push({
-          collection,
-          id,
-          before: structuredClone(previous[id]),
-          after: structuredClone(next[id]),
-        });
-      }
+      if (previous[id] === next[id]) continue;
+      const oldValue = Object.hasOwn(previous, id) ? previous[id] : undefined;
+      const newValue = Object.hasOwn(next, id) ? next[id] : undefined;
+      const change =
+        collection === 'takeoffs' && oldValue && newValue
+          ? takeoffChange(oldValue as Takeoff, newValue as Takeoff)
+          : extensionChange(oldValue, newValue);
+      if (change) records.push({ collection, id, ...change });
     }
   }
   return {
     beforeName: before.name,
     afterName: after.name,
     records,
-    construction: extensionChange(before.construction, after.construction),
-    review: extensionChange(before.review, after.review),
+    ...nestedExtensions(before, after),
     allowSpecialOrderStuds: extensionChange(
       before.allowSpecialOrderStuds,
       after.allowSpecialOrderStuds,
@@ -198,6 +211,66 @@ function changesBetween(before: Project, after: Project): Changes {
     ),
     notes: extensionChange(before.notes, after.notes),
   };
+}
+function takeoffChange(before: Takeoff, after: Takeoff) {
+  if (
+    !before.construction &&
+    !after.construction &&
+    !before.review &&
+    !after.review
+  )
+    return extensionChange(before, after);
+  const fields = (takeoff: Takeoff) => {
+    const rest = { ...takeoff };
+    delete rest.construction;
+    delete rest.review;
+    return rest;
+  };
+  const oldFields = fields(before);
+  const newFields = fields(after);
+  const nested = nestedExtensions(before, after);
+  if (!nested.construction && !nested.review && sameValue(oldFields, newFields))
+    return undefined;
+  return {
+    before: structuredClone(oldFields),
+    after: structuredClone(newFields),
+    nested,
+  };
+}
+function nestedExtensions(
+  before: Project | Takeoff,
+  after: Project | Takeoff,
+): NestedExtensions {
+  const construction = nestedChange(before.construction, after.construction);
+  const review = nestedChange(before.review, after.review);
+  return { ...(construction && { construction }), ...(review && { review }) };
+}
+
+// All persisted fields of ConstructionContext and ReviewData are required record maps.
+// Walls, ceilings and materials are resolved from assemblies and never persisted here.
+function nestedChange<
+  T extends { [K in keyof T]: Record<string, { id: string }> },
+>(before: T | undefined, after: T | undefined): NestedChange | undefined {
+  if (before === after) return undefined;
+  const records: NestedChange['records'] = [];
+  for (const collection of Object.keys(before ?? after ?? {}) as (keyof T &
+    string)[]) {
+    const previous = before?.[collection];
+    const next = after?.[collection];
+    if (previous === next) continue;
+    for (const id of new Set([
+      ...Object.keys(previous ?? {}),
+      ...Object.keys(next ?? {}),
+    ])) {
+      const change = extensionChange(
+        previous && Object.hasOwn(previous, id) ? previous[id] : undefined,
+        next && Object.hasOwn(next, id) ? next[id] : undefined,
+      );
+      if (change) records.push({ collection, id, ...change });
+    }
+  }
+  if (!records.length && before && after) return undefined;
+  return { before: !!before, after: !!after, records };
 }
 function difference(
   before: Project,
@@ -240,16 +313,7 @@ function applyChanges(
     if (colors) next.categoryColors = structuredClone(colors);
     else delete next.categoryColors;
   }
-  if (changes.construction) {
-    const construction = changes.construction[direction];
-    if (construction) next.construction = structuredClone(construction);
-    else delete next.construction;
-  }
-  if (changes.review) {
-    const review = changes.review[direction];
-    if (review) next.review = structuredClone(review);
-    else delete next.review;
-  }
+  applyNested(next, changes, direction);
   if (changes.notes) {
     const notes = changes.notes[direction];
     if (notes === undefined) delete next.notes;
@@ -259,7 +323,39 @@ function applyChanges(
     const records: Record<string, Entity> = next[change.collection];
     const entity = change[direction];
     if (entity === undefined) Reflect.deleteProperty(records, change.id);
-    else records[change.id] = structuredClone(entity);
+    else if (change.nested) {
+      const takeoff = structuredClone(entity as Takeoff);
+      const live = next.takeoffs[change.id];
+      if (live?.construction) takeoff.construction = live.construction;
+      if (live?.review) takeoff.review = live.review;
+      applyNested(takeoff, change.nested, direction);
+      next.takeoffs[change.id] = takeoff;
+    } else records[change.id] = structuredClone(entity);
+  }
+}
+
+function applyNested(
+  target: Project | Takeoff,
+  changes: NestedExtensions,
+  direction: 'before' | 'after',
+) {
+  for (const key of ['construction', 'review'] as const) {
+    const change = changes[key];
+    if (!change) continue;
+    if (!change.before || !change.after) Reflect.deleteProperty(target, key);
+    if (!change[direction]) continue;
+    const maps =
+      key === 'construction'
+        ? (target.construction ??= emptyConstructionContext())
+        : (target.review ??= emptyReview());
+    const collections: Record<string, Record<string, { id: string }>> = {
+      ...maps,
+    };
+    for (const record of change.records) {
+      const collection = collections[record.collection];
+      if (!collection) throw new Error('Unknown nested collection');
+      setPath(collection, [record.id], record[direction]);
+    }
   }
 }
 function restore(
@@ -285,6 +381,54 @@ type SessionResult = [project: Project, result: Omit<CommandResult, 'project'>];
 const memory: PersistencePort = { save: () => Promise.resolve() };
 // Only the save implementation that received the validated copy can consume it.
 const validatedSaves = new WeakMap<Project, PersistencePort>();
+interface StorageChange {
+  collection: string;
+  id: string;
+  value: unknown;
+}
+const storageSaves = new WeakMap<
+  Project,
+  {
+    previous: Project;
+    persistence: PersistencePort;
+    records: StorageChange[];
+  }
+>();
+
+export function consumeStorageChanges(
+  previous: Project | undefined,
+  next: Project,
+  persistence: PersistencePort,
+) {
+  const save = storageSaves.get(next);
+  if (!save || save.previous !== previous || save.persistence !== persistence)
+    return undefined;
+  storageSaves.delete(next);
+  return save.records;
+}
+
+function storageRecords(changes: Changes, next: Project) {
+  const records: StorageChange[] = changes.records.map(
+    ({ collection, id }) => ({
+      collection,
+      id,
+      value: Object.hasOwn(next[collection], id)
+        ? next[collection][id]
+        : undefined,
+    }),
+  );
+  for (const id of [
+    'construction',
+    'review',
+    'categoryColors',
+    'standardSizes',
+    'allowSpecialOrderStuds',
+    'notes',
+  ] as const)
+    if (changes[id])
+      records.push({ collection: 'extensions', id, value: next[id] });
+  return records;
+}
 export function consumeValidatedProject(
   project: Project,
   persistence: PersistencePort,
@@ -306,19 +450,56 @@ export interface BranchLogEntry {
  * A branch saved without its starting copy. Restoring applies its changes to
  * the current project, so untouched records come from live.
  */
-interface BranchCheckpoint {
-  version: 1;
+type LegacyChanges = Omit<Changes, keyof NestedExtensions> & {
+  [K in keyof NestedExtensions]?: ExtensionChange<Project[K]>;
+};
+type BranchCheckpoint = {
   name: string;
   revision: number;
   baseRevision: number;
   takeoffId?: string;
   edits: number;
   log: BranchLogEntry[];
-  changes: Changes;
+} & ({ version: 1; changes: LegacyChanges } | { version: 2; changes: Changes });
+
+function restoreCheckpoint(
+  project: Project,
+  checkpoint: BranchCheckpoint,
+  side: 'before' | 'after',
+) {
+  if (checkpoint.version === 2)
+    return restore(project, checkpoint.changes, side);
+  const { construction, review, ...changes } = checkpoint.changes;
+  const next = restore(project, changes, side);
+  if (construction) {
+    const value = construction[side];
+    if (value) next.construction = structuredClone(value);
+    else delete next.construction;
+  }
+  if (review) {
+    const value = review[side];
+    if (value) next.review = structuredClone(value);
+    else delete next.review;
+  }
+  return next;
 }
 interface LoadedBranch {
   base: Project;
+  /** Reload can keep older conflict values in a base tagged with the live revision. */
+  baseMatchesLive: boolean;
   head: ProjectSession;
+  diff?: {
+    branchRevision: number;
+    liveRevision: number;
+    takeoffId: string;
+    payload: {
+      changes: ReturnType<typeof changedPaths>;
+      conflicts: MergeConflict[];
+      mergeable: boolean;
+      invalid?: string;
+      quantityChanges?: ReturnType<typeof quantityChanges>;
+    };
+  };
   /** Restored work can reference records that live has since removed. */
   problem?: string;
 }
@@ -333,6 +514,7 @@ interface Branch {
   timer: ReturnType<typeof setTimeout> | undefined;
   usedAt: number;
   loaded: LoadedBranch | undefined;
+  /** Present only while this checkpoint represents the exact branch state. */
   stored: BranchCheckpoint | undefined;
 }
 export interface BranchView {
@@ -349,13 +531,84 @@ export interface BranchView {
   takeoffId: string | undefined;
 }
 
-function readCheckpoint(input: unknown): BranchCheckpoint | undefined {
-  const value = input as Partial<BranchCheckpoint> | null;
+function objectRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+const safeKey = (key: string) =>
+  !['__proto__', 'constructor', 'prototype'].includes(key);
+function safeCheckpointTree(
+  value: unknown,
+  ancestors = new Set<object>(),
+): boolean {
+  if (typeof value !== 'object' || value === null) return true;
+  if (ancestors.has(value)) return false;
+  if (
+    !Array.isArray(value) &&
+    Object.getPrototypeOf(value) !== Object.prototype &&
+    Object.getPrototypeOf(value) !== null
+  )
+    return false;
+  ancestors.add(value);
+  const safe = Object.entries(value).every(
+    ([key, child]) => safeKey(key) && safeCheckpointTree(child, ancestors),
+  );
+  ancestors.delete(value);
+  return safe;
+}
+const nestedSchemas = {
+  construction: constructionSchema,
+  review: reviewSchema,
+};
+function validNested(key: keyof NestedExtensions, change: unknown): boolean {
+  if (
+    !objectRecord(change) ||
+    Object.keys(change).some(
+      (k) => !['before', 'after', 'records'].includes(k),
+    ) ||
+    typeof change.before !== 'boolean' ||
+    typeof change.after !== 'boolean' ||
+    (!change.before && !change.after) ||
+    !Array.isArray(change.records) ||
+    (change.before === change.after && !change.records.length)
+  )
+    return false;
+  const seen = new Set<string>();
+  return change.records.every((row: unknown) => {
+    if (
+      !objectRecord(row) ||
+      typeof row.collection !== 'string' ||
+      !safeKey(row.collection) ||
+      typeof row.id !== 'string' ||
+      !safeKey(row.id) ||
+      Object.keys(row).some(
+        (k) => !['collection', 'id', 'before', 'after'].includes(k),
+      ) ||
+      (row.before === undefined && row.after === undefined)
+    )
+      return false;
+    const schema =
+      nestedSchemas[key].properties?.[row.collection]?.additionalProperties;
+    if (!schema || typeof schema !== 'object') return false;
+    const identity = JSON.stringify([row.collection, row.id]);
+    if (seen.has(identity)) return false;
+    seen.add(identity);
+    for (const side of ['before', 'after'] as const) {
+      const value = row[side];
+      if (value === undefined) continue;
+      if (!change[side] || !objectRecord(value) || value.id !== row.id)
+        return false;
+      validatePayload(schema, value);
+    }
+    return true;
+  });
+}
+
+function readCheckpoint(value: unknown): BranchCheckpoint | undefined {
+  if (!objectRecord(value)) return undefined;
   const integer = (item: unknown) =>
     typeof item === 'number' && Number.isSafeInteger(item) && item >= 0;
   if (
-    !value ||
-    value.version !== 1 ||
+    (value.version !== 1 && value.version !== 2) ||
     typeof value.name !== 'string' ||
     !branchNamePattern.test(value.name) ||
     !integer(value.revision) ||
@@ -363,20 +616,72 @@ function readCheckpoint(input: unknown): BranchCheckpoint | undefined {
     !integer(value.edits) ||
     !Array.isArray(value.log) ||
     (value.takeoffId !== undefined && typeof value.takeoffId !== 'string') ||
-    typeof value.changes?.beforeName !== 'string' ||
+    !objectRecord(value.changes) ||
+    typeof value.changes.beforeName !== 'string' ||
     typeof value.changes.afterName !== 'string' ||
-    !Array.isArray(value.changes.records) ||
-    !value.changes.records.every(
-      (change: RecordChange | null) =>
-        typeof change === 'object' &&
-        change !== null &&
-        (collections as readonly string[]).includes(change.collection) &&
-        typeof change.id === 'string' &&
-        !['__proto__', 'constructor', 'prototype'].includes(change.id),
-    )
+    !Array.isArray(value.changes.records)
   )
     return undefined;
-  return value as BranchCheckpoint;
+  try {
+    if (!safeCheckpointTree(value)) return undefined;
+    for (const key of ['construction', 'review'] as const) {
+      const change = value.changes[key];
+      if (change === undefined) continue;
+      if (value.version === 2) {
+        if (!validNested(key, change)) return undefined;
+      } else {
+        if (
+          !objectRecord(change) ||
+          Object.keys(change).some((k) => k !== 'before' && k !== 'after') ||
+          (!change.before && !change.after)
+        )
+          return undefined;
+        for (const side of ['before', 'after'] as const)
+          if (change[side] !== undefined)
+            validatePayload(nestedSchemas[key], change[side]);
+      }
+    }
+    if (
+      !value.changes.records.every((row: unknown) =>
+        validCheckpointRecord(row, value.version === 2),
+      )
+    )
+      return undefined;
+    return structuredClone(value) as BranchCheckpoint;
+  } catch {
+    return undefined;
+  }
+}
+
+function validCheckpointRecord(row: unknown, nestedAllowed: boolean): boolean {
+  if (
+    !objectRecord(row) ||
+    !(collections as readonly unknown[]).includes(row.collection) ||
+    typeof row.id !== 'string' ||
+    !safeKey(row.id)
+  )
+    return false;
+  if (row.nested === undefined) return true;
+  if (
+    !nestedAllowed ||
+    row.collection !== 'takeoffs' ||
+    !objectRecord(row.nested) ||
+    Object.keys(row.nested).some((k) => k !== 'construction' && k !== 'review')
+  )
+    return false;
+  for (const side of [row.before, row.after]) {
+    if (
+      !objectRecord(side) ||
+      side.id !== row.id ||
+      'construction' in side ||
+      'review' in side
+    )
+      return false;
+  }
+  for (const key of ['construction', 'review'] as const)
+    if (row.nested[key] !== undefined && !validNested(key, row.nested[key]))
+      return false;
+  return true;
 }
 
 /** Owns accepted state; drafts and source asset bytes belong outside this session. */
@@ -542,21 +847,18 @@ export class ProjectSession {
   /** Saves every branch with edits since its last checkpoint. */
   flushBranches(): Promise<void> {
     return this.#enqueue(async () => {
-      const failed: string[] = [];
-      let reason: unknown;
-      for (const branch of this.#branches.values()) {
-        if (branch.unsaved === 0) continue;
-        try {
-          await this.#checkpoint(branch);
-        } catch (error) {
-          failed.push(branch.name);
-          reason ??= error;
-        }
-      }
-      if (failed.length)
+      const dirty = [...this.#branches.values()].filter(
+        (branch) => branch.unsaved > 0,
+      );
+      if (!dirty.length) return;
+      try {
+        await this.#saveCheckpoints(dirty);
+      } catch (reason) {
+        const failed = dirty.map((branch) => branch.name);
         throw new Error(
           `Branch edits were not saved for ${failed.join(', ')}: ${reason instanceof Error ? reason.message : String(reason)}`,
         );
+      }
     });
   }
 
@@ -617,8 +919,8 @@ export class ProjectSession {
       request.takeoffId !== undefined &&
       request.takeoffId !== mainId(this.#project);
     const beforePreview = preview
-      ? scoped
-        ? calculateSnapshot(takeoffProject(this.#project, request.takeoffId))
+      ? scoped && request.takeoffId !== undefined
+        ? this.calculationFor(request.takeoffId)
         : this.calculation
       : undefined;
     let calculation = base
@@ -792,6 +1094,7 @@ export class ProjectSession {
         : undefined;
     await this.#save(
       next,
+      entry,
       calculationChanged,
       scoped ? undefined : calculation,
     );
@@ -835,7 +1138,7 @@ export class ProjectSession {
     if (!entry) throw new Error(undo ? 'Nothing to undo' : 'Nothing to redo');
     const next = restore(this.#project, entry, undo ? 'before' : 'after');
     validateProject(next);
-    await this.#save(next, entry.calculationChanged);
+    await this.#save(next, entry, entry.calculationChanged);
     source.pop();
     destination.push(entry);
     this.#log(entry, undo ? 'before' : 'after');
@@ -852,6 +1155,7 @@ export class ProjectSession {
 
   async #save(
     next: Project,
+    changes: Changes | undefined,
     calculationChanged: boolean,
     calculation?: CalculationSnapshot,
     branches?: BranchWrite[],
@@ -863,12 +1167,21 @@ export class ProjectSession {
       const copy = structuredClone(next);
       if (next.takeoffId === undefined)
         validatedSaves.set(copy, this.#persistence);
+      storageSaves.set(copy, {
+        previous,
+        persistence: this.#persistence,
+        records: storageRecords(
+          changes ?? changesBetween(this.#project, next),
+          copy,
+        ),
+      });
       try {
         await (branches
           ? this.#persistence.save(previous, copy, branches)
           : this.#persistence.save(previous, copy));
       } finally {
         validatedSaves.delete(copy);
+        storageSaves.delete(copy);
       }
     }
     this.#project = next;
@@ -880,7 +1193,7 @@ export class ProjectSession {
   }
   /** Replaces a branch head after a rebase; its earlier undo steps no longer apply. */
   async #adopt(next: Project): Promise<void> {
-    await this.#save(next, true);
+    await this.#save(next, undefined, true);
     this.#undo = [];
     this.#redo = [];
     this.#changes = [];
@@ -936,26 +1249,36 @@ export class ProjectSession {
       return stored;
     }
     const head = loaded.head.#project;
+    const takeoffId = this.#selected(branch);
     return {
-      version: 1,
+      version: 2,
       name: branch.name,
       revision: head.revision,
       baseRevision: branch.baseRevision,
-      ...(branch.takeoffId === undefined
-        ? {}
-        : { takeoffId: branch.takeoffId }),
+      ...(takeoffId === undefined ? {} : { takeoffId }),
       edits: branch.edits,
-      log: branch.log,
+      log: [...branch.log],
       changes: changesBetween(loaded.base, head),
     };
   }
-  async #checkpoint(branch: Branch): Promise<BranchCheckpoint> {
-    const checkpoint = this.#checkpointOf(branch);
-    await this.#persistence.saveBranches?.([
-      { name: branch.name, checkpoint: structuredClone(checkpoint) },
-    ]);
-    branch.unsaved = 0;
-    return checkpoint;
+  #checkpoint(branch: Branch): Promise<void> {
+    return this.#saveCheckpoints([branch]);
+  }
+  async #saveCheckpoints(branches: Branch[]): Promise<void> {
+    const pending = branches.map((branch) => ({
+      branch,
+      checkpoint: this.#checkpointOf(branch),
+    }));
+    await this.#persistence.saveBranches?.(
+      pending.map(({ branch, checkpoint }) => ({
+        name: branch.name,
+        checkpoint: structuredClone(checkpoint),
+      })),
+    );
+    for (const { branch, checkpoint } of pending) {
+      branch.stored = checkpoint;
+      branch.unsaved = 0;
+    }
   }
   /** Reloading shows later live edits, so earlier reads of the branch are stale. */
   #reloadRevision(stored: BranchCheckpoint): number {
@@ -967,8 +1290,10 @@ export class ProjectSession {
   #selected(branch: Branch): string | undefined {
     const id = branch.takeoffId;
     if (id !== undefined && branch.loaded)
-      if (!Object.hasOwn(branch.loaded.head.#project.takeoffs, id))
+      if (!Object.hasOwn(branch.loaded.head.#project.takeoffs, id)) {
         branch.takeoffId = undefined;
+        branch.stored = undefined;
+      }
     return branch.takeoffId;
   }
   /** Keeps memory bounded by unloading the least recently used branches. */
@@ -980,7 +1305,7 @@ export class ProjectSession {
       const victim = loaded.shift();
       if (!victim) break;
       try {
-        victim.stored = await this.#checkpoint(victim);
+        if (!victim.stored || victim.unsaved) await this.#checkpoint(victim);
         victim.loaded = undefined;
       } catch {
         /* Keep it in memory; its edits are not saved anywhere else. */
@@ -998,8 +1323,8 @@ export class ProjectSession {
     // the old base value at each conflict so branch.merge still reports it.
     const live = this.#project;
     const { project: head, conflicts } = mergeProjects(
-      restore(live, stored.changes, 'before'),
-      restore(live, stored.changes, 'after'),
+      restoreCheckpoint(live, stored, 'before'),
+      restoreCheckpoint(live, stored, 'after'),
       live,
       true,
     );
@@ -1016,10 +1341,12 @@ export class ProjectSession {
     branch.baseRevision = this.#project.revision;
     branch.loaded = {
       base,
+      baseMatchesLive: conflicts.length === 0,
       head: new ProjectSession(head, memory, this.#historyLimit, false),
       ...(problem === undefined ? {} : { problem }),
     };
-    branch.stored = undefined;
+    if (stored.baseRevision !== live.revision || conflicts.length)
+      branch.stored = undefined;
     return branch.loaded;
   }
   async #removeBranch(branch: Branch): Promise<void> {
@@ -1049,6 +1376,8 @@ export class ProjectSession {
     if (branch.log.length > branchLogLimit) branch.log.shift();
     branch.edits++;
     branch.unsaved++;
+    branch.stored = undefined;
+    if (branch.loaded) delete branch.loaded.diff;
     if (branch.timer !== undefined) return;
     branch.timer = setTimeout(() => {
       branch.timer = undefined;
@@ -1116,41 +1445,13 @@ export class ProjectSession {
           entries: structuredClone(branch.log),
           omitted: branch.edits - branch.log.length,
         });
-      case 'branch.diff': {
-        const { project: merged, conflicts } = mergeProjects(
-          loaded.base,
-          current,
-          live,
-        );
-        let invalid: string | undefined;
-        if (!conflicts.length)
-          try {
-            validateProject(merged);
-          } catch (error) {
-            invalid = error instanceof Error ? error.message : String(error);
-          }
-        const takeoffId = request.takeoffId ?? mainId(live);
-        const quantities =
-          !conflicts.length &&
-          invalid === undefined &&
-          live.takeoffs[takeoffId] &&
-          merged.takeoffs[takeoffId]
-            ? quantityChanges(
-                this.calculationFor(takeoffId),
-                calculateSnapshot(takeoffProject(merged, takeoffId)),
-              )
-            : undefined;
+      case 'branch.diff':
         return unchanged({
           ...this.#info(branch),
-          changes: changedPaths(loaded.base, current),
-          conflicts,
-          mergeable: !conflicts.length && invalid === undefined,
-          ...(invalid === undefined ? {} : { invalid }),
-          ...(quantities
-            ? { quantityChanges: structuredClone(quantities) }
-            : {}),
+          ...structuredClone(
+            this.#diff(branch, loaded, request.takeoffId ?? mainId(live)),
+          ),
         });
-      }
       case 'branch.discard':
         await this.#removeBranch(branch);
         return [
@@ -1182,6 +1483,7 @@ export class ProjectSession {
         }
         await head.#adopt(rebased);
         loaded.base = structuredClone(live);
+        loaded.baseMatchesLive = true;
         delete loaded.problem;
         branch.baseRevision = live.revision;
         this.#record(branch, request, head.#project.revision);
@@ -1201,6 +1503,60 @@ export class ProjectSession {
       default:
         throw new Error(`Unknown branch command ${definition.name}`);
     }
+  }
+
+  #diff(branch: Branch, loaded: LoadedBranch, takeoffId: string) {
+    const live = this.#project;
+    const head = loaded.head;
+    const current = head.#project;
+    const cached = loaded.diff;
+    if (
+      cached &&
+      cached.branchRevision === current.revision &&
+      cached.liveRevision === live.revision &&
+      cached.takeoffId === takeoffId
+    )
+      return cached.payload;
+    const useHead =
+      branch.baseRevision === live.revision &&
+      loaded.baseMatchesLive &&
+      loaded.problem === undefined;
+    const { project: merged, conflicts } = useHead
+      ? { project: current, conflicts: [] }
+      : mergeProjects(loaded.base, current, live);
+    let invalid: string | undefined;
+    if (!useHead && !conflicts.length)
+      try {
+        validateProject(merged);
+      } catch (error) {
+        invalid = error instanceof Error ? error.message : String(error);
+      }
+    const quantities =
+      !conflicts.length &&
+      invalid === undefined &&
+      live.takeoffs[takeoffId] &&
+      merged.takeoffs[takeoffId]
+        ? quantityChanges(
+            this.calculationFor(takeoffId),
+            useHead
+              ? head.calculationFor(takeoffId)
+              : calculateSnapshot(takeoffProject(merged, takeoffId)),
+          )
+        : undefined;
+    const payload = {
+      changes: changedPaths(loaded.base, current),
+      conflicts,
+      mergeable: !conflicts.length && invalid === undefined,
+      ...(invalid === undefined ? {} : { invalid }),
+      ...(quantities ? { quantityChanges: quantities } : {}),
+    };
+    loaded.diff = {
+      branchRevision: current.revision,
+      liveRevision: live.revision,
+      takeoffId,
+      payload,
+    };
+    return payload;
   }
 
   async #startBranch(request: CommandRequest): Promise<SessionResult> {
@@ -1234,6 +1590,7 @@ export class ProjectSession {
     const closed = this.#closedBranches.get(name);
     branch.loaded = {
       base: this.project,
+      baseMatchesLive: true,
       head: new ProjectSession(
         { ...this.#project, revision: closed === undefined ? 0 : closed + 1 },
         memory,
@@ -1308,7 +1665,7 @@ export class ProjectSession {
       this.#historyLimit > 0
         ? difference(live, merged, 'branch.merge', request.origin, true)
         : undefined;
-    await this.#save(merged, true, undefined, [
+    await this.#save(merged, entry, true, undefined, [
       { name: branch.name, checkpoint: null },
     ]);
     this.#closeBranch(branch);

@@ -91,6 +91,26 @@ void test('fields changed differently on both sides conflict', () => {
   assert.equal(prefer.project.assignments.a, undefined);
 });
 
+void test('ID-list merge keeps live order, then appends distinct incoming additions in order', () => {
+  const { base, incoming, live } = sides();
+  const start = base.groups.group,
+    left = incoming.groups.group,
+    right = live.groups.group;
+  assert.ok(start && left && right);
+  start.geometryIds = ['keep', 'remove-on-branch', 'remove-on-live'];
+  left.geometryIds = ['common', 'left-2', 'remove-on-live', 'keep', 'left-1'];
+  right.geometryIds = ['right', 'keep', 'common', 'remove-on-branch'];
+  const merged = mergeProjects(base, incoming, live);
+  assert.deepEqual(merged.conflicts, []);
+  assert.deepEqual(merged.project.groups.group?.geometryIds, [
+    'right',
+    'keep',
+    'common',
+    'left-2',
+    'left-1',
+  ]);
+});
+
 void test('records created on both sides with one ID merge field by field', () => {
   const { base, incoming, live } = sides();
   trace(incoming, 'new');

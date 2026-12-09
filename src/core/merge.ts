@@ -92,8 +92,9 @@ function mergeValue(
     const before = new Set(base ?? []);
     const after = new Set(incoming);
     const result = live.filter((id) => !before.has(id) || after.has(id));
+    const retained = new Set(result);
     for (const id of incoming)
-      if (!before.has(id) && !result.includes(id)) result.push(id);
+      if (!before.has(id) && !retained.has(id)) result.push(id);
     return result;
   }
   conflicts.push({ path, base, incoming, live });

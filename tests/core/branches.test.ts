@@ -303,6 +303,81 @@ void test('merge conflicts save nothing; rebase keeps branch values', async () =
   assert.ok(session.project.geometries.h && session.project.geometries.k);
 });
 
+void test('diff and scoped previews reuse warm calculations; diff replies isolate cached results and use fresh metadata', async () => {
+  const { session, live, on } = harness();
+  await live({
+    name: 'takeoff.create',
+    payload: { id: 'phase', name: 'Phase', kind: 'phase' },
+  });
+  await live({ name: 'branch.start', payload: { name: 'warm' } });
+  await on('warm', { name: 'assignment.delete', payload: { id: 'a' } });
+  const head = (await session.branchView('warm')).session;
+  for (const id of ['main', 'phase']) {
+    session.calculationFor(id);
+    head.calculationFor(id);
+  }
+  const diff = async (id: string) =>
+    (await on('warm', { name: 'branch.diff', takeoffId: id })).data as {
+      changes: { path: string[] }[];
+      quantityChanges?: { delta: number }[];
+      unsavedEdits: number;
+      liveRevision: number;
+      conflicts: unknown[];
+      mergeable: boolean;
+    };
+  const freeze = Object.freeze;
+  let calculations = 0;
+  Object.freeze = new Proxy(freeze, {
+    apply(target, receiver: unknown, args: [unknown]) {
+      const [value] = args;
+      if (
+        value &&
+        typeof value === 'object' &&
+        'totals' in value &&
+        'model' in value
+      )
+        calculations++;
+      return Reflect.apply(target, receiver, args) as unknown;
+    },
+  });
+  try {
+    const first = await diff('main');
+    const expected = structuredClone(first);
+    assert.ok(first.quantityChanges);
+    assert.ok(first.quantityChanges.some(({ delta }) => delta < 0));
+    first.quantityChanges.length = 0;
+    first.changes[0]?.path.push('altered');
+    first.conflicts.push('altered');
+    await session.flushBranches();
+    assert.deepEqual(await diff('main'), { ...expected, unsavedEdits: 0 });
+    assert.deepEqual((await diff('phase')).quantityChanges, []);
+    const preview = await live({
+      name: 'preview',
+      takeoffId: 'phase',
+      payload: {
+        commands: [{ name: 'notes.write', payload: { markdown: 'Temporary' } }],
+      },
+    });
+    assert.deepEqual(preview.quantityChanges, []);
+    assert.deepEqual({ calculations }, { calculations: 0 });
+
+    await live({ name: 'notes.write', payload: { markdown: 'Live' } });
+    const divergent = await diff('main');
+    assert.equal(divergent.liveRevision, 2);
+    assert.ok(calculations > 0);
+    const once = calculations;
+    assert.deepEqual(await diff('main'), divergent);
+    assert.equal(calculations, once);
+    await on('warm', { name: 'branch.rebase' });
+    await on('warm', { name: 'takeoff.delete', payload: { id: 'phase' } });
+    const removed = await diff('phase');
+    assert.equal(removed.mergeable, true);
+    assert.equal(removed.quantityChanges, undefined);
+  } finally {
+    Object.freeze = freeze;
+  }
+});
+
 void test('branches support undo, batches and previews and reject misuse', async () => {
   const { session, live, on } = harness();
   await live({ name: 'branch.start', payload: { name: 'b' } });
@@ -460,6 +535,36 @@ void test('branches beyond eight unload to checkpoints and reload on use', async
   await assert.rejects(on('u0', { name: 'history.undo' }), /Nothing to undo/);
 });
 
+void test('clean eviction skips writes but a reload onto a later live revision must be checkpointed', async () => {
+  const { live, on, writes, session, checkpoints } = harness();
+  const start = (name: string) =>
+    live({ name: 'branch.start', payload: { name } });
+  for (let index = 0; index < 9; index++) await start(String(index));
+  assert.deepEqual(
+    writes.map((w) => w.name),
+    Array.from({ length: 9 }, (_, i) => String(i)),
+  );
+  await on('0', { name: 'project.inspect' });
+  assert.equal(writes.length, 9);
+  await live({ name: 'notes.write', payload: { markdown: 'Live edit' } });
+  await on('1', { name: 'project.inspect' });
+  const advanced = session.branches.find((b) => b.name === '1');
+  assert.equal(advanced?.revision, 1);
+  assert.equal(advanced.unsavedEdits, 0);
+  for (let index = 0; index < 8; index++) await start('new' + String(index));
+  const saved = checkpoints.get('1') as {
+    revision: number;
+    baseRevision: number;
+  };
+  assert.deepEqual([saved.revision, saved.baseRevision], [1, 1]);
+  assert.equal(writes.filter((w) => w.name === '1').length, 2);
+  await live({ name: 'notes.write', payload: { markdown: 'Another edit' } });
+  assert.equal(
+    (await on('1', { name: 'project.inspect' })).branch?.revision,
+    2,
+  );
+});
+
 void test('merges that would break references are refused until the branch is fixed', async () => {
   const { session, live, on, checkpoints } = harness();
   await live({ name: 'branch.start', payload: { name: 'd' } });
@@ -492,6 +597,13 @@ void test('merges that would break references are refused until the branch is fi
   reopened.session.restoreBranches([...checkpoints.values()]);
   await reopened.on('d', { name: 'project.inspect' });
   assert.match(reopened.session.branches[0]?.problem ?? '', /does not fit/);
+  for (let i = 0; i < 2; i++) {
+    const restoredDiff = (await reopened.on('d', { name: 'branch.diff' }))
+      .data as typeof diff & { quantityChanges?: unknown };
+    assert.equal(restoredDiff.invalid, diff.invalid);
+    assert.equal(restoredDiff.mergeable, false);
+    assert.equal(restoredDiff.quantityChanges, undefined);
+  }
   await assert.rejects(
     reopened.on('d', { name: 'project.rename', payload: { name: 'X' } }),
     /does not fit the current project/,
@@ -540,6 +652,25 @@ void test('a reloaded branch takes in live edits, keeps its conflicts and advanc
   const head = (await reopened.on('r', { name: 'project.inspect' }))
     .data as Project;
   assert.equal(head.notes, 'Branch');
+  const diff = async () =>
+    (await reopened.on('r', { name: 'branch.diff' })).data as {
+      conflicts: {
+        path: string[];
+        base?: unknown;
+        incoming: unknown;
+        live: unknown;
+      }[];
+      mergeable: boolean;
+      quantityChanges?: unknown;
+    };
+  const first = await diff();
+  assert.equal(first.mergeable, false);
+  assert.equal(first.quantityChanges, undefined);
+  assert.deepEqual(first.conflicts, [
+    { path: ['notes'], base: undefined, incoming: 'Branch', live: 'Live' },
+  ]);
+  first.conflicts[0]?.path.push('tampered');
+  assert.deepEqual((await diff()).conflicts[0]?.path, ['notes']);
   // The live trace stays in its phase rather than falling to Main.
   assert.deepEqual(
     [head.takeoffs.phase?.name, head.takeoffs.phase?.owned.geometries],
@@ -596,7 +727,7 @@ void test('a reused branch name does not accept requests meant for the earlier b
   assert.equal(session.project.name, 'Quantity contract');
 });
 
-void test('flushing saves every branch it can and names the ones it could not', async () => {
+void test('flush checkpoints all dirty branches atomically and retries the entire batch', async () => {
   const { session, live, on, persistence, checkpoints } = harness();
   for (const name of ['a', 'b']) {
     await live({ name: 'branch.start', payload: { name } });
@@ -604,19 +735,36 @@ void test('flushing saves every branch it can and names the ones it could not', 
   }
   const save = persistence.saveBranches?.bind(persistence);
   assert.ok(save);
-  persistence.saveBranches = (writes) =>
-    writes[0]?.name === 'a'
-      ? Promise.reject(new Error('disk full'))
-      : save(writes);
-  await assert.rejects(session.flushBranches(), /saved for a: disk full/);
+  const batches: string[][] = [];
+  let fail = true;
+  persistence.saveBranches = (writes) => {
+    batches.push(writes.map(({ name }) => name));
+    return fail ? Promise.reject(new Error('disk full')) : save(writes);
+  };
+  await assert.rejects(session.flushBranches(), {
+    message: 'Branch edits were not saved for a, b: disk full',
+  });
   assert.deepEqual(
     session.branches.map((branch) => [branch.name, branch.unsavedEdits]),
     [
       ['a', 1],
-      ['b', 0],
+      ['b', 1],
     ],
   );
-  assert.equal((checkpoints.get('b') as { edits: number }).edits, 1);
+  assert.equal((checkpoints.get('b') as { edits: number }).edits, 0);
+  fail = false;
+  await session.flushBranches();
+  await session.flushBranches();
+  assert.deepEqual(batches, [
+    ['a', 'b'],
+    ['a', 'b'],
+  ]);
+  assert.deepEqual(
+    session.branches.map(({ unsavedEdits }) => unsavedEdits),
+    [0, 0],
+  );
+  for (const name of ['a', 'b'])
+    assert.equal((checkpoints.get(name) as { edits: number }).edits, 1);
 });
 
 void test('an idle branch edit is saved within a minute', async () => {

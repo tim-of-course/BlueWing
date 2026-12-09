@@ -1,6 +1,6 @@
 import { invoke } from '@tauri-apps/api/core';
 import { validateProject } from '../core/commands';
-import type { BranchWrite, Project } from '../core/types';
+import type { BranchWrite, PersistencePort, Project } from '../core/types';
 import { encodeBase64 } from './base64';
 import { BrowserStorage } from './browser-storage';
 import { nativeRange } from './native-bytes';
@@ -128,8 +128,12 @@ export class NativeStorage extends StagedStorage implements ProjectStorage {
     validateProject(project);
     return project;
   }
-  private writes(previous: Project | undefined, next: Project): Statement[] {
-    const statements = recordChanges(previous, next).map(
+  private writes(
+    previous: Project | undefined,
+    next: Project,
+    persistence?: PersistencePort,
+  ): Statement[] {
+    const statements = recordChanges(previous, next, persistence).map(
       ({ collection, id, value }): Statement =>
         value === undefined
           ? {
@@ -217,11 +221,9 @@ export class NativeStorage extends StagedStorage implements ProjectStorage {
     next: Project,
     branches?: BranchWrite[],
   ): Promise<void> {
-    checkSave(
-      previous,
-      next,
-      this.save === NativeStorage.prototype.save ? this : undefined,
-    );
+    const persistence =
+      this.save === NativeStorage.prototype.save ? this : undefined;
+    checkSave(previous, next, persistence);
     // CHECK rejects stale revisions (and missing metadata) inside the same transaction.
     await this.transaction([
       {
@@ -235,7 +237,7 @@ export class NativeStorage extends StagedStorage implements ProjectStorage {
           next.formatVersion,
         ],
       },
-      ...this.writes(previous, next),
+      ...this.writes(previous, next, persistence),
       ...this.branchWrites(branches),
     ]);
     this.discardStagedAssets();

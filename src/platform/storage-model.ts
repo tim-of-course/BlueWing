@@ -1,5 +1,8 @@
 import { validateProject } from '../core/commands';
-import { consumeValidatedProject } from '../core/session';
+import {
+  consumeStorageChanges,
+  consumeValidatedProject,
+} from '../core/session';
 import type { BranchWrite, PersistencePort, Project } from '../core/types';
 
 /** Random access to a source asset without transferring its complete contents. */
@@ -54,7 +57,14 @@ export function metadata(project: Project) {
     revision: project.revision,
   };
 }
-export function recordChanges(previous: Project | undefined, next: Project) {
+export function recordChanges(
+  previous: Project | undefined,
+  next: Project,
+  persistence?: PersistencePort,
+) {
+  const prepared =
+    persistence && consumeStorageChanges(previous, next, persistence);
+  if (prepared) return prepared;
   const records: { collection: string; id: string; value: unknown }[] =
     collections.flatMap((collection) =>
       [
@@ -63,9 +73,13 @@ export function recordChanges(previous: Project | undefined, next: Project) {
           ...Object.keys(next[collection]),
         ]),
       ].flatMap((id) => {
-        const value = next[collection][id];
-        return JSON.stringify(previous?.[collection][id]) ===
-          JSON.stringify(value)
+        const old = previous?.[collection];
+        const value = Object.hasOwn(next[collection], id)
+          ? next[collection][id]
+          : undefined;
+        return JSON.stringify(
+          old && Object.hasOwn(old, id) ? old[id] : undefined,
+        ) === JSON.stringify(value)
           ? []
           : [{ collection, id, value }];
       }),
