@@ -461,7 +461,7 @@ export function generateMaterialLayout(
   project: Project,
   application: MaterialApplication,
   context: Pick<ConstructionContext, 'levels' | 'placements'>,
-  maxElements = 50000,
+  maxElements = 100000,
   traceOpenings: MaterialOpening[] = [],
 ): ConstructionResult {
   const template = application.template;

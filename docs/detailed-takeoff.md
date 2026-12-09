@@ -55,7 +55,7 @@ The optional `BLUEWING_TEST_DETAILED_PLAN` run imports the private 164-page set,
 
 The Canvas 2D painter has been replaced by a shared Three.js/WebGL 2 renderer. Opaque members and finishes use the GPU depth buffer, including edge lines and source picking. Rectangular sections and surface thickness come from the calculated records; the renderer adds no material. Concave finishes are triangulated in their own plane. Solid, framing, and X-ray finish-outline modes affect visibility only.
 
-Members use one instanced mesh and one instanced edge draw. Finish triangles and edges are merged. The interactive viewer renders when its state changes, preserves its GPU buffers while navigating, and fits selections from physical bounds. It uses native display density subject to the GPU's limits. CLI and Wingman share a separate snapshot renderer; screenshots copy or refresh the drawing buffer immediately instead of enabling persistent framebuffer storage. Closing viewers/projects disposes their resources. The former 4,000-object display limit is removed; the separate 50,000-object generation budget remains.
+Members use one instanced mesh and one instanced edge draw. Finish triangles and edges are merged. The interactive viewer renders when its state changes, preserves its GPU buffers while navigating, and fits selections from physical bounds. It uses native display density subject to the GPU's limits. CLI and Wingman share a separate snapshot renderer; screenshots copy or refresh the drawing buffer immediately instead of enabling persistent framebuffer storage. Closing viewers/projects disposes their resources. The former 4,000-object display limit is removed; the separate 100,000-object generation budget remains.
 
 New controls include orbit, pan, zoom, six standard views, fit selection, reset, and display mode. CLI exports accept the same camera target, span, zoom, angles, and mode, with matching Wingman swaps. The renderer loads only when a 3D view or export is requested.
 
@@ -84,7 +84,7 @@ All browser/build/native commands above retained the resource guard. The optiona
 - ACT layouts use nominal member centerlines with the finished underside as the ceiling elevation datum. Hangers, connector tabs, seismic accessories, fixture supports, and offcut reuse are not inferred. Tile purchasing uses area, not optimized tile-piece reuse.
 - Bent/stepped track joints remain explicitly unresolved. Multiple jambs and shared junction members require offsets and ownership.
 - Formula estimates for additional trades remain unmodeled until the necessary placement is supplied by an appropriate generator.
-- Generation stops at 50,000 pieces/surfaces and marks results incomplete. The Three.js viewer displays all generated objects matching its filters; schedules retain all generated records.
+- Generation stops at 100,000 pieces/surfaces and marks results incomplete. The Three.js viewer displays all generated objects matching its filters; schedules retain all generated records.
 - Native PDF imports and saved assets use random-access reads with automatic prefetch disabled. PDF.js still reserves a source-length worker buffer and retains fetched chunks until destruction. Two idle workers are retained; active operations are pinned. Large imports are not constant-memory operations, and browser development still loads complete source bytes.
 
 Recovery for this development change is through the branch and Git checkpoints. `project.backup` remains a user-requested copy of a current project, not a migration mechanism.

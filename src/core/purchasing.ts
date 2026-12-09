@@ -23,7 +23,7 @@ export function kickerStockLength(cut: number, lengths: number[]): number {
 export function packedStickCount(cuts: number[], stockLength: number): number {
   const lengths = [...cuts].sort((a, b) => b - a);
   // Each subtree records the largest offcut in that range of sticks. Finding
-  // the first fit stays logarithmic even at the 50,000-piece generation limit.
+  // the first fit stays logarithmic even at the 100,000-piece generation limit.
   const leaves = 2 ** Math.ceil(Math.log2(Math.max(1, lengths.length)));
   const remaining = new Float64Array(2 * leaves);
   const tolerance = Math.min(3.28e-8, stockLength * 1e-9);

@@ -26,7 +26,7 @@ import type {
 } from './construction-types';
 export type * from './construction-types';
 const EPS = 3.28e-8;
-export const CONSTRUCTION_GENERATION_BUDGET = 50000;
+export const CONSTRUCTION_GENERATION_BUDGET = 100000;
 export function emptyConstruction(): ConstructionData {
   return {
     walls: {},

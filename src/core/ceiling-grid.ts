@@ -322,7 +322,7 @@ export function generateCeilingGrid(
     complete: true,
   };
   const source = { ceilingId: input.id, geometryId: input.geometryId };
-  let budget = input.maxElements ?? 50000;
+  let budget = input.maxElements ?? 100000;
   const reserve = () => {
     if (budget-- <= 0) throw new Error('generation-budget');
   };

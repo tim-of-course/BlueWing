@@ -260,7 +260,7 @@ export interface ConstructionSurfacePurchase
   purchasedArea: number;
 }
 export interface ConstructionOptions {
-  /** Shared ceiling for emitted pieces and surface patches. Defaults to 50,000. */
+  /** Shared ceiling for emitted pieces and surface patches. Defaults to 100,000. */
   maxPieces?: number;
 }
 export interface ConstructionResult {
