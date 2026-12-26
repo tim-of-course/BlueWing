@@ -13,10 +13,12 @@ import { LocalModels } from './local-models';
 import { Pool } from './pool';
 import { Originals } from './originals';
 import { listen } from './bridge';
+import { checkDevice, CheckFailure } from './check';
 
 const args = process.argv.slice(2);
 const [url, projectId, file] = args.filter((arg) => !arg.startsWith('--'));
 const listenArg = args.find((arg) => arg.startsWith('--listen='));
+const checking = args.includes('--check');
 if (!url || !projectId || !/^[a-z0-9][\w.-]*$/i.test(projectId))
   throw new Error(
     'Usage: node build/device.mjs <Bluewing URL> <project ID> [token file]',
@@ -38,8 +40,10 @@ if (!token || !/^bw[mc]_/.test(token))
   throw new Error(
     'Provide a Bluewing MCP or team helper key using BLUEWING_MCP_TOKEN or a private file.',
   );
-if (listenArg && token.startsWith('bwc_'))
-  throw new Error('Team helpers are outbound only. Remove --listen.');
+if ((listenArg || checking) && token.startsWith('bwc_'))
+  throw new Error(
+    'Team helpers are outbound only. Remove --listen and --check.',
+  );
 const headers = { authorization: 'Bearer ' + token };
 const concurrency = Math.min(
   4,
@@ -229,6 +233,20 @@ function connect() {
     socket.send('survey:1');
     socket.send('members:1');
     socket.send('ready:' + String(concurrency));
+    if (probe) {
+      void probe().then(
+        () => process.exit(0),
+        (error: unknown) => {
+          console.error(
+            error instanceof CheckFailure
+              ? error.message
+              : 'The device check could not reach both MCP endpoints.',
+          );
+          process.exit(1);
+        },
+      );
+      return;
+    }
     console.log(
       'Bluewing is ready for this project with',
       concurrency,
@@ -309,6 +327,12 @@ function connect() {
   });
   socket.on('close', () => {
     monitor?.stop();
+    if (checking) {
+      console.error(
+        'Lost the connection during the device check. Check your network and retry.',
+      );
+      process.exit(1);
+    }
     if (currentSocket === socket) currentSocket = undefined;
     setTimeout(
       connect,
@@ -316,13 +340,19 @@ function connect() {
     );
   });
 }
-if (listenArg)
-  listen(
-    Number(listenArg.slice('--listen='.length)),
-    origin.origin,
-    projectId,
-    token,
-    local,
-    models,
-  );
+const listener =
+  listenArg || checking
+    ? listen(
+        listenArg ? Number(listenArg.slice('--listen='.length)) : 0,
+        origin.origin,
+        projectId,
+        token,
+        local,
+        models,
+      )
+    : undefined;
+const probe =
+  checking && listener
+    ? () => checkDevice(listener, origin.origin, projectId, token)
+    : undefined;
 connect();

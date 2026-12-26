@@ -46,6 +46,10 @@ If the personal helper is connected and busy, small jobs in automatic mode can q
 
 Treat every enrolled machine as able to see and influence the results it produces. Team helpers are opt-in on every request. Client results are never written into the shared render cache. All edits, including local MCP edits, go through the same authoritative revision checks. No device runs code provided by the AI.
 
+### Check your device without an AI app
+
+Create a read-only key for one project with a PDF in **Agents**. Run the displayed helper command with `--check` appended. The [one-time check](../cloud/renderer/README.md#check-both-mcp-routes) reads the project and verifies two local images plus a detail returned through the hosted MCP endpoint. It requires device compute, even if the deployment has a render allowance available. The hosted request sends that detail through Bluewing. Run again without `--check` to stay connected.
+
 ### Select a smaller tool list
 
 Use the main `/mcp` endpoint for the complete authorized set. For a desktop connection or another client that preserves URL queries, append one profile to the remote or loopback address. This can reduce discovery traffic when a parent starts many subagents. A host that already defers tool discovery may see little difference. The profile is a convenience, never an access control. Use the underlying connection key or OAuth grant to enforce read, proposal or edit permissions.

@@ -711,11 +711,12 @@ function CloudMenu(props: {
                     {scope() || 'PROJECT_ID'} key.txt
                   </code>
                   <p>
-                    Start one helper per project. Stop it with Ctrl+C. For local
-                    AI clients, append <strong>--listen=45885</strong> and
-                    connect to http://127.0.0.1:45885/mcp with the same project
-                    key. Local renders go directly to that client, which may
-                    send them to its AI provider.
+                    Append <strong>--check</strong> to test with a project key
+                    and exit. Start one helper per project. Stop it with Ctrl+C.
+                    For local AI clients, append <strong>--listen=45885</strong>{' '}
+                    and connect to http://127.0.0.1:45885/mcp with the same
+                    project key. Local renders go directly to that client, which
+                    may send them to its AI provider.
                   </p>
                   <p>
                     Already have the plan? Add{' '}

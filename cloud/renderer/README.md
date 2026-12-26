@@ -12,6 +12,12 @@ Two jobs can run at once by default. Set `BLUEWING_SLOTS` to 1 through 4 before 
 
 Only connect to your trusted Bluewing deployment. It can send the helper PDF data and takeoff calculations for the selected project.
 
+## Check both MCP routes
+
+Append `--check` to the command for a one-time test using a personal, project-specific key. A read-only key with hosted jobs disabled works. Use a project with at least one PDF sheet. Stop other personal helpers for this project first if you want to isolate this computer.
+
+The check opens a temporary authenticated loopback port. It reads the project revision, renders the first page and a detail in parallel on this computer, then requests the same detail through the remote MCP endpoint with device compute required. The last step sends the detail through Bluewing and can reuse cached pixels. It prints timings and where each job ran, then exits. It does not edit the project, invoke a model or request hosted rendering. The service still handles authorization, file reads, activity and usage. Restart without `--check` for normal use.
+
 ## Use a PDF you already have
 
 If the original plan is on this computer, append `"--pdf=C:\Plans\Alder Yard.pdf"` to the command. Repeat the option for another file. Select only files you are authorized to share with the chosen project. The helper never scans folders or sends your local path. This is optional.
