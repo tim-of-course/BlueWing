@@ -8,6 +8,7 @@ import {
   validateProject,
 } from './commands';
 import { emptyConstructionContext } from './applied-assemblies';
+import { rememberGeometry } from './accepted-geometry';
 import { constructionSchema, reviewSchema } from './detailed-commands';
 import { emptyReview } from './review';
 import {
@@ -41,19 +42,6 @@ import type {
   Project,
   Takeoff,
 } from './types';
-
-// Only session-owned plain data can enter this set. A caller freezing an
-// arbitrary object (possibly only shallowly) cannot opt out of validation.
-const acceptedGeometry = new WeakSet();
-export function isAcceptedGeometry(value: unknown): boolean {
-  return (
-    typeof value === 'object' && value !== null && acceptedGeometry.has(value)
-  );
-}
-function rememberGeometry(project: Project) {
-  for (const entry of Object.values(project.geometries))
-    acceptedGeometry.add(entry);
-}
 
 const collections = [
   'takeoffs',
@@ -1073,9 +1061,11 @@ export class ProjectSession {
         call,
         validateResult,
         readCalculation,
-        request.origin,
-        deferDelete ? deleted : undefined,
-        sharedGeometry,
+        {
+          origin: request.origin ?? 'ui',
+          ...(deferDelete && { deletedGeometryIds: deleted }),
+          shareMainMaps: sharedGeometry,
+        },
       );
       if (result.changed && view) {
         dirty = true;

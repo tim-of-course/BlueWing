@@ -119,6 +119,50 @@ void test('save precedes publication, snapshots and submitted requests are isola
   });
 });
 
+void test('an unchecked session must validate untouched paths before saving a move', async () => {
+  const initial = project();
+  initial.sheets.s = {
+    id: 's',
+    name: 'Plan',
+    assetId: 'pdf',
+    pageIndex: 0,
+    width: 100,
+    height: 100,
+  };
+  initial.geometries.a = {
+    id: 'a',
+    name: 'A',
+    sheetId: 's',
+    kind: 'path',
+    points: [
+      { x: 0, y: 0 },
+      { x: 10, y: 0 },
+    ],
+  };
+  initial.geometries.b = {
+    ...initial.geometries.a,
+    id: 'b',
+    points: [{ x: 0, y: 0 }],
+  };
+  const session = new ProjectSession(
+    initial,
+    { save: () => assert.fail('invalid project saved') },
+    50,
+    false,
+  );
+  await assert.rejects(
+    session.dispatch(
+      request(session, {
+        name: 'geometry.move',
+        payload: { ids: ['a'], dx: 2, dy: 0 },
+      }),
+    ),
+    /path requires at least 2 points/,
+  );
+  assert.deepEqual(session.project, initial);
+  assert.equal(session.canUndo, false);
+});
+
 void test('path edits and history preserve immutable snapshots until save succeeds', async () => {
   const initial = project();
   initial.sheets.s = {

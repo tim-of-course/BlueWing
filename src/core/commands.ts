@@ -19,7 +19,7 @@ import {
   type SheetAnnotation,
 } from './annotations';
 import { searchNotes } from './notes';
-import { isAcceptedGeometry } from './session';
+import { isAcceptedGeometry } from './accepted-geometry';
 import type {
   Assignment,
   CommandCall,
@@ -1409,9 +1409,15 @@ export function executeCommandOnDraft(
   validateResult = true,
   calculation: () => CalculationSnapshot = () =>
     calculateProject(takeoffProject(next, call.takeoffId)),
-  origin = 'ui',
-  deletedGeometryIds?: Set<string>,
-  shareMainMaps = false,
+  {
+    origin = 'ui',
+    deletedGeometryIds,
+    shareMainMaps = false,
+  }: {
+    origin?: string;
+    deletedGeometryIds?: Set<string>;
+    shareMainMaps?: boolean;
+  } = {},
 ): { project: Project; data: unknown; changed: boolean } {
   const definition = validateCommand(call);
   if (!next.takeoffId) {
