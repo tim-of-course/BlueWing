@@ -314,6 +314,8 @@ In a local Linux container with one CPU and two rendering threads, three rounds 
 
 ### Keep one agent pool on devices
 
+In **Cloud → Agents → Project compute today**, use **Refresh devices** to check free slots on your visible tabs, personal helpers and shared team computers. This is a snapshot of the project's remote handoff capacity. A local MCP client shares the helper process and can be using its threads even when the server has no outstanding handoffs. Existing sockets are checked against current membership and credentials.
+
 Choose **Devices and cached results only** while creating an MCP key in **Cloud → Agents** or approving an OAuth connection. The choice applies to all subagents using the connection and survives OAuth refresh. It is independent of read, proposal and edit permission. Revoke and reissue a connection to change this policy.
 
 Leave `compute` on `auto`. A matching authorized cache entry is usable, followed by the member's available helper or visible tab. A team helper still requires `team`. Even an explicit `cloud` call cannot start a new hosted job using a restricted connection. On a miss without a usable device the tool reports `DEVICE_REQUIRED`. A queued assignment remains claimed if its optional inspection is declined. Read the receipt before retrying the inspection separately.

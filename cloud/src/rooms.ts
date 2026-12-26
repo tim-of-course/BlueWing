@@ -374,6 +374,10 @@ export class ProjectRoom extends DurableObject<Env> {
     const stored = this.ledger.kv.get<Usage>('usage');
     return stored?.day === current.day ? stored : current;
   }
+  async computeReport(actor: Actor) {
+    const available = await this.devices.available(actor);
+    return { ...this.usage(), available };
+  }
   readPageText(keys: PageLookup[], actor: Actor, team: boolean) {
     const rows = keys.map((key) => {
       const saved = this.ledger.kv.get<ExtractedPage>('page-text:' + key.id);

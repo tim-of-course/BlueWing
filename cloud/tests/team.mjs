@@ -9,8 +9,14 @@ import {
   uuid,
 } from './pilot.mjs';
 import { spawn } from 'node:child_process';
+import { once } from 'node:events';
+import { createRequire } from 'node:module';
+import { URL } from 'node:url';
 import assert from 'node:assert/strict';
 import process from 'node:process';
+const { WebSocket } = createRequire(
+  new URL('../renderer/package.json', import.meta.url),
+)('ws');
 
 const owner = new Pilot(),
   member = new Pilot();
@@ -25,7 +31,7 @@ const { key } = await owner.api(
   201,
 );
 const person = await member.login(key);
-let client, device, teamCredential;
+let client, device, teamCredential, personal;
 try {
   const assetId = uuid();
   const base = '/api/projects/' + projectId;
@@ -90,6 +96,9 @@ try {
   const run = (name, args = {}, error = false) =>
     call(client, name, { projectId, ...args }, error);
   assert.ok((await run('activity')).devices.some((d) => d.device === 'team'));
+  const available = async () => (await member.api(base + '/compute')).available;
+  assert.ok((await available()).team >= 1);
+  assert.equal((await available()).helper, 0);
   const regions = [{ sheetId: 'sheet', maxDimension: 747 }];
   assert.equal(
     (await run('sheet_render', { regions, compute: 'device' }, true)).status,
@@ -137,8 +146,20 @@ try {
     403,
   );
   await run('work_discard', { workId, operationId: uuid() });
+  const own = await member.access(projectId, false);
+  personal = new WebSocket(origin.replace(/^http/, 'ws') + base + '/device', {
+    headers: { authorization: 'Bearer ' + own.token },
+  });
+  await once(personal, 'open');
+  const slots = await available();
+  assert.equal(slots.helper, 1);
+  assert.ok(slots.team >= 1);
+  assert.equal((await owner.api(base + '/compute')).available.helper, 0);
   await owner.revoke(teamCredential);
   teamCredential = null;
+  assert.deepEqual(await available(), { web: 0, helper: 1, team: 0 });
+  await member.revoke(own.credential);
+  assert.equal((await available()).helper, 0);
   assert.equal(
     (await run('sheet_render', { regions, compute: 'team' }, true)).status,
     503,
@@ -147,6 +168,7 @@ try {
     'Owner-only team helper, separate member opt-in, no private previews or workspaces, independent cloud output and revocation verified.',
   );
 } finally {
+  personal?.close();
   if (device?.exitCode === null) device.kill();
   if (teamCredential) await owner.revoke(teamCredential);
   await client?.close();

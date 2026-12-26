@@ -15,7 +15,7 @@ import { api, bindMember, CloudError, retry } from './api';
 import { transfer } from './portable';
 import { CloudStorage, type Panel } from './storage';
 import AgentDrafts from './AgentDrafts';
-import type { Directory, StorageReport, Usage } from './protocol';
+import type { Directory, StorageReport, ComputeReport } from './protocol';
 import './hosted.css';
 
 function reason(error: unknown) {
@@ -200,7 +200,7 @@ function CloudMenu(props: {
   const [lookup, setLookup] = createSignal('');
   const [scope, setScope] = createSignal('');
   const [teamKey, setTeamKey] = createSignal(false);
-  const [usage, setUsage] = createSignal<Usage | null>(null);
+  const [usage, setUsage] = createSignal<ComputeReport | null>(null);
   const [confirm, setConfirm] = createSignal('');
   let button: HTMLButtonElement | undefined;
   let filePicker: HTMLInputElement | undefined;
@@ -217,6 +217,14 @@ function CloudMenu(props: {
     void action()
       .catch((e: unknown) => setError(reason(e)))
       .finally(() => setBusy(false));
+  };
+  const checkCompute = () => {
+    const id = projectId();
+    if (!id) return;
+    run(async () => {
+      const data = await api<ComputeReport>('projects/' + id + '/compute');
+      if (untrack(projectId) === id) setUsage(data);
+    });
   };
   const open = (next: Panel | null) => {
     setUsage(null);
@@ -640,17 +648,32 @@ function CloudMenu(props: {
                   {(project) => (
                     <details
                       onToggle={(e) => {
-                        if (!e.currentTarget.open) return;
-                        const id = project().id;
-                        run(async () => {
-                          const data = await api<Usage>(
-                            'projects/' + id + '/compute',
-                          );
-                          if (projectId() === id) setUsage(data);
-                        });
+                        if (e.currentTarget.open) checkCompute();
                       }}
                     >
                       <summary>Project compute today</summary>
+                      <div class="cloud-row">
+                        <small>
+                          <Show
+                            when={usage()?.available}
+                            fallback="Check available device slots"
+                          >
+                            {(slots) => (
+                              <>
+                                Free slots · {slots().web} browser ·{' '}
+                                {slots().helper} personal · {slots().team} team
+                              </>
+                            )}
+                          </Show>
+                        </small>
+                        <button
+                          type="button"
+                          disabled={busy()}
+                          onClick={checkCompute}
+                        >
+                          Refresh devices
+                        </button>
+                      </div>
                       <Show when={usage()}>
                         {(counts) => (
                           <>

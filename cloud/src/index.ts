@@ -243,7 +243,7 @@ async function api(request: Request, env: Env, url: URL) {
     );
   }
   if (action === 'compute' && method === 'GET')
-    return json(await object.usage());
+    return json(await object.computeReport(actor));
   if (action === 'activity' && method === 'GET') {
     return json(
       unwrap(

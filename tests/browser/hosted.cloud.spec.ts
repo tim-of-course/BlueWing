@@ -359,6 +359,11 @@ test('signed-in editor, browser device, MCP, live sync and reopen share the same
   const review = modal.getByRole('button', { name: 'Review', exact: true });
   await review.click();
   await expect(modal.getByLabel('Proposed changes')).toContainText('Partition');
+  const compute = modal.getByText('Project compute today', { exact: true });
+  await compute.click();
+  await expect(modal.getByText(/Free slots · 1 browser/)).toBeVisible();
+  await modal.getByRole('button', { name: 'Refresh devices' }).click();
+  await compute.click();
   const picture = modal.getByRole('img', { name: 'Draft comparison' });
   await modal.getByRole('button', { name: 'Show proposed' }).click();
   await expect(picture).toBeVisible();

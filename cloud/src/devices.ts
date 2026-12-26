@@ -5,7 +5,7 @@ import type {
   ModelUpdate,
   UpdateRequest,
 } from '../../src/cloud/jobs';
-import type { LiveNotice } from '../../src/cloud/protocol';
+import type { LiveNotice, ComputeReport } from '../../src/cloud/protocol';
 import { uid, type Actor, type Env } from './common';
 
 export type Device = 'watch' | 'web' | 'helper' | 'team';
@@ -79,22 +79,65 @@ export class Devices {
     if (!valid) this.close(socket);
     return !!valid;
   }
+  // One current access check for a group of sockets, with no grace period
+  // after revocation. A live edit can have many open browser subscribers.
+  private async authorized(sockets: WebSocket[]) {
+    const open = sockets.filter(online);
+    const one = open[0];
+    if (!one) return [];
+    if (open.length === 1)
+      return (await this.valid(one)) && online(one) ? [one] : [];
+    const keys = Array.from(new Set(open.map((s) => attachment(s).key)));
+    const valid = new Map<string, string>();
+    for (let i = 0; i < keys.length; i += 500) {
+      const found = await this.env.DIRECTORY.prepare(
+        `SELECT c.id,c.member_id AS member FROM credentials c JOIN members m ON m.id=c.member_id
+         WHERE c.id IN (SELECT value FROM json_each(?)) AND c.expires>unixepoch() AND m.disabled=0`,
+      )
+        .bind(JSON.stringify(keys.slice(i, i + 500)))
+        .all<{ id: string; member: string }>();
+      for (const row of found.results) valid.set(row.id, row.member);
+    }
+    return open.filter((socket) => {
+      if (!online(socket)) return false;
+      const { key, member } = attachment(socket);
+      if (valid.get(key) === member) return true;
+      this.close(socket);
+      return false;
+    });
+  }
   async broadcast(message: LiveNotice, member?: string) {
     const text = JSON.stringify(message);
     const sockets = member
       ? this.ctx.getWebSockets('member:' + member)
       : this.ctx.getWebSockets();
-    await Promise.all(
-      sockets
-        .filter((s) => ['web', 'watch'].includes(attachment(s).device))
-        .map(async (socket) => {
-          try {
-            if (await this.valid(socket)) socket.send(text);
-          } catch {
-            this.close(socket);
-          }
-        }),
+    const viewers = sockets.filter((s) =>
+      ['web', 'watch'].includes(attachment(s).device),
     );
+    const targets = await this.authorized(viewers).catch(() => {
+      for (const socket of viewers) this.close(socket);
+      return [];
+    });
+    for (const socket of targets) {
+      try {
+        socket.send(text);
+      } catch {
+        this.close(socket);
+      }
+    }
+  }
+  async available(actor: Actor) {
+    const devices = [
+      ...this.ctx.getWebSockets('member:' + actor.id),
+      ...this.ctx.getWebSockets('team'),
+    ].filter((s) => attachment(s).ready);
+    const slots: ComputeReport['available'] = { web: 0, helper: 0, team: 0 };
+    for (const socket of await this.authorized(devices)) {
+      const { device, ready, capacity } = attachment(socket);
+      if (ready && device !== 'watch')
+        slots[device] += Math.max(0, capacity - this.busy(socket));
+    }
+    return slots;
   }
   status(actor: Actor) {
     return [
