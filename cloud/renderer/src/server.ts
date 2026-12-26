@@ -44,7 +44,12 @@ sockets.on('connection', (socket) => {
       return;
     }
     started = true;
-    let message: { key: string; size: number; task: ComputeTask };
+    let message: {
+      key: string;
+      size: number;
+      task: ComputeTask;
+      indexed?: boolean;
+    };
     try {
       message = JSON.parse(raw.toString('utf8')) as typeof message;
     } catch {
@@ -52,20 +57,24 @@ sockets.on('connection', (socket) => {
       return;
     }
     const { key, size, task } = message;
+    const read = (
+      range: { begin: number; end: number } | { directory: true },
+    ) =>
+      new Promise<Uint8Array>((resolve, reject) => {
+        if (socket.readyState !== 1) {
+          reject(new Error('Disconnected'));
+          return;
+        }
+        pending = resolve;
+        socket.send(JSON.stringify(range));
+      });
     void pool
       .run(
         key,
         size,
         task,
-        (begin, end) =>
-          new Promise<Uint8Array>((resolve, reject) => {
-            if (socket.readyState !== 1) {
-              reject(new Error('Disconnected'));
-              return;
-            }
-            pending = resolve;
-            socket.send(JSON.stringify({ begin, end }));
-          }),
+        (begin, end) => read({ begin, end }),
+        message.indexed ? () => read({ directory: true }) : undefined,
       )
       .then(
         (bytes) => {

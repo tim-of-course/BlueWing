@@ -1,5 +1,11 @@
 import { partSize } from '../../src/cloud/protocol';
 import {
+  directoryKey,
+  finishIndex,
+  indexedPart,
+  selectBlocks,
+} from './pdf-index';
+import {
   body,
   bytes,
   fields,
@@ -161,15 +167,23 @@ export async function assetApi(
     return start(env, actor, project, asset, key, request);
   const row = await findAsset(env, project, asset);
   requireThat(row, 404, 'PDF not found');
+  const original = row.sourceProject
+    ? objectKey(actor.orgId, row.sourceProject, asset)
+    : key;
+  if (path === 'directory' && request.method === 'GET') {
+    requireThat(row.ready, 404, 'PDF not found');
+    const directory = await env.FILES.get(directoryKey(original));
+    return new Response(directory?.body ?? null, {
+      status: directory ? 200 : 204,
+      headers: {
+        'content-type': 'application/octet-stream',
+        'cache-control': 'no-store, private',
+        'x-content-type-options': 'nosniff',
+      },
+    });
+  }
   if (!path && ['GET', 'HEAD'].includes(request.method))
-    return download(
-      env,
-      row,
-      row.sourceProject
-        ? objectKey(actor.orgId, row.sourceProject, asset)
-        : key,
-      request,
-    );
+    return download(env, row, original, request);
   requireThat(
     row.creator === actor.id,
     403,
@@ -189,14 +203,20 @@ export async function assetApi(
       400,
       'Incorrect part length',
     );
-    if (part === 1) {
+    const blocks = selectBlocks(
+      request.headers.get('x-bluewing-blocks'),
+      (part - 1) * partSize,
+      length,
+    );
+    if (part === 1 || blocks.length) {
       const buffer = await request.arrayBuffer();
-      requireThat(
-        new TextDecoder().decode(buffer.slice(0, 1024)).includes('%PDF-'),
-        400,
-        'Only PDF files can be imported',
-      );
-      return json(await upload.uploadPart(part, buffer));
+      if (part === 1)
+        requireThat(
+          new TextDecoder().decode(buffer.slice(0, 1024)).includes('%PDF-'),
+          400,
+          'Only PDF files can be imported',
+        );
+      return json(await indexedPart(env, upload, part, buffer, blocks));
     }
     return json(await upload.uploadPart(part, request.body));
   }
@@ -207,6 +227,7 @@ export async function assetApi(
       400,
       'Missing upload parts',
     );
+    const hints: R2UploadedPart[] = [];
     const list = parts.map((part: unknown, i) => {
       const entry = fields(part);
       requireThat(
@@ -214,11 +235,21 @@ export async function assetApi(
         400,
         'Upload parts are out of order',
       );
-      return { partNumber: i + 1, etag: str(entry.etag, 'part ETag', 1024) };
+      const item = {
+        partNumber: i + 1,
+        etag: str(entry.etag, 'part ETag', 1024),
+      };
+      if (entry.indexed === true) hints.push(item);
+      return item;
     });
     // A completed R2 upload may precede a retry after the D1 response was lost.
-    const object = (await env.FILES.head(key)) ?? (await upload.complete(list));
+    const prior = await env.FILES.head(key);
+    const object = prior ?? (await upload.complete(list));
     requireThat(object.size === row.bytes, 409, 'Incomplete PDF upload');
+    // Only use the part IDs of a successful completion. A replay can have
+    // different arguments and is never allowed to replace the directory.
+    if (!prior && hints.length)
+      await finishIndex(env, key, row.uploadId, hints).catch(() => {});
     const completed = await env.DIRECTORY.prepare(
       'UPDATE assets SET ready=1, upload_id=NULL WHERE project_id=? AND id=? AND upload_id=? AND EXISTS (SELECT 1 FROM projects p WHERE p.id=assets.project_id AND p.ready IN (0,1))',
     )
@@ -230,7 +261,7 @@ export async function assetApi(
       )
         .bind(project, actor.orgId)
         .first();
-      if (cancelled) await env.FILES.delete(key);
+      if (cancelled) await env.FILES.delete([key, directoryKey(key)]);
       requireThat(
         !cancelled && (await findAsset(env, project, asset))?.ready,
         409,

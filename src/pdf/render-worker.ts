@@ -1,6 +1,9 @@
 import { imageDimension, PAGE_PREVIEW_DIMENSION } from './image-resolution';
 import wasmUrl from '@embedpdf/engine-runtime-wasm32/embedpdf.wasm?url';
 import { PdfiumDocument, PDFIUM_VERSION } from './pdfium-document';
+import { customFile } from './file-access';
+import { openFile } from './random-file';
+import { observeDirectory, smallFile } from './seek-index';
 import type { PdfiumSource } from './pdfium-source';
 import type {
   PdfWorkerError,
@@ -32,6 +35,7 @@ const jobs = new Map<number, RenderJob>();
 const operations = new Map<number, Operation>();
 let pdf: PdfiumDocument | undefined;
 let rangeTransport: PdfiumSource | undefined;
+let capture: ReturnType<typeof observeDirectory> | undefined;
 let active: RenderJob | undefined;
 let opened = false;
 let pumping = false;
@@ -102,8 +106,38 @@ async function open(
 ): Promise<void> {
   if (opened) throw new Error('Each PDF requires a fresh render worker');
   opened = true;
+  const data = 'bytes' in message.source ? message.source.bytes : undefined;
+  if (
+    import.meta.env.VITE_BLUEWING_CLOUD === '1' &&
+    data &&
+    data.length > smallFile
+  ) {
+    capture = observeDirectory((offset, length) =>
+      data.subarray(offset, offset + length),
+    );
+  }
+  const tracked = capture;
+  const source = message.source;
   pdf = await PdfiumDocument.open(
-    message.source,
+    tracked && data
+      ? {
+          openFile: (runtime) => customFile(runtime, data.length, tracked.read),
+        }
+      : 'directory' in source &&
+          globalThis.crossOriginIsolated &&
+          typeof SharedArrayBuffer === 'function'
+        ? {
+            openFile: (runtime) =>
+              openFile(
+                runtime,
+                (range) => {
+                  post({ type: 'block', range });
+                },
+                source.length,
+                source.directory,
+              ),
+          }
+        : source,
     (rangeId, begin, end) => {
       post({ type: 'range', rangeId, begin, end });
     },
@@ -131,7 +165,12 @@ async function importSheets(
     check,
   );
   check();
-  post({ type: 'result', id: message.id, value: sheets });
+  const blocks = capture?.finish();
+  post({
+    type: 'result',
+    id: message.id,
+    value: blocks ? { sheets, blocks } : sheets,
+  });
 }
 
 function cancel(id: number): void {

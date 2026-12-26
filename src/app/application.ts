@@ -1507,7 +1507,9 @@ export class Application {
           },
         };
       }
-      const sheets = await this.pdf.import(id, file.name, source);
+      const sheets = await this.pdf.import(id, file.name, source, (blocks) =>
+        this.cloud?.indexAsset(id, blocks),
+      );
       const firstOrder =
         Math.max(
           -1,

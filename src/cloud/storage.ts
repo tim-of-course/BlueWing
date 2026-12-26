@@ -10,6 +10,7 @@ import type {
 import type { PdfDocuments } from '../pdf/documents';
 import { api, CloudError, request, retry } from './api';
 import { uploadSource } from './upload';
+import { smallFile } from '../pdf/seek-index';
 import { assist } from './browser-compute';
 import { Conversation } from './conversation';
 import { reuseModel, type DeviceRequest, type ReuseRequest } from './jobs';
@@ -147,7 +148,7 @@ export class CloudStorage implements ProjectStorage {
   readonly chat = new Conversation();
   private projectId: string | null = null;
   private initial: ProjectSync | undefined;
-  private staged = new Map<string, Asset>();
+  private staged = new Map<string, Asset & { blocks?: number[] }>();
   private current: HostedSession | undefined;
   private socket: WebSocket | undefined;
   private retryTimer: number | undefined;
@@ -385,6 +386,10 @@ export class CloudStorage implements ProjectStorage {
   stageAsset(asset: Asset) {
     this.staged.set(asset.id, asset);
   }
+  indexAsset(id: string, blocks: number[]) {
+    const file = this.staged.get(id);
+    if (file) file.blocks = blocks;
+  }
   discardStagedAssets() {
     this.staged.clear();
   }
@@ -397,6 +402,7 @@ export class CloudStorage implements ProjectStorage {
           id,
           name,
           length: data.length,
+          ...(asset.blocks ? { blocks: asset.blocks } : {}),
           read: (offset, length) => data.subarray(offset, offset + length),
         },
         (status) => {
@@ -414,9 +420,11 @@ export class CloudStorage implements ProjectStorage {
     if (!Number.isSafeInteger(size) || size <= 0)
       throw new Error('PDF length missing');
     const blocks = new Map<number, Promise<Uint8Array>>();
-    const blockSize = 4 * 1024 * 1024;
-    const fetchBlock = async (begin: number) => {
-      const end = Math.min(size, begin + blockSize);
+    const blockSize = smallFile;
+    const fetchBlock = async (
+      begin: number,
+      end = Math.min(size, begin + blockSize),
+    ) => {
       const response = await request(path, 'GET', undefined, {
         Range: `bytes=${String(begin)}-${String(end - 1)}`,
       });
@@ -425,6 +433,23 @@ export class CloudStorage implements ProjectStorage {
         throw new Error('Incomplete PDF range');
       return bytes;
     };
+    if (
+      size > smallFile &&
+      globalThis.crossOriginIsolated &&
+      typeof SharedArrayBuffer === 'function'
+    ) {
+      const source = await request(path + '/directory').catch(() => undefined);
+      if (source?.status === 200) {
+        const directory = new Uint8Array(await source.arrayBuffer());
+        if (directory.length)
+          return {
+            length: size,
+            directory,
+            read: (offset, length) =>
+              retry(() => fetchBlock(offset, offset + length)),
+          };
+      }
+    }
     return {
       length: size,
       read: async (offset, length) => {

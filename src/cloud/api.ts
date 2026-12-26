@@ -62,8 +62,9 @@ export async function api<T>(
   path: string,
   method = 'GET',
   input?: unknown,
+  headers?: HeadersInit,
 ): Promise<T> {
-  return (await (await request(path, method, input)).json()) as T;
+  return (await (await request(path, method, input, headers)).json()) as T;
 }
 /** Only call this with a request that carries an operation or upload identity. */
 export async function retry<T>(action: () => Promise<T>) {

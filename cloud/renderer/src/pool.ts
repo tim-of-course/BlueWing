@@ -1,4 +1,6 @@
+import { provide, type Range } from '../../../src/pdf/random-file';
 import { Worker } from 'node:worker_threads';
+import { smallFile } from '../../../src/pdf/seek-index';
 import type { ComputeTask } from '../../../src/cloud/jobs';
 
 export type Read = (begin: number, end: number) => Promise<Uint8Array>;
@@ -7,6 +9,7 @@ interface Item {
   size: number;
   task: ComputeTask;
   read: Read;
+  directory: (() => Promise<Uint8Array>) | undefined;
   resolve: (bytes: Uint8Array) => void;
   reject: (e: Error) => void;
   queuedAt: number;
@@ -19,15 +22,19 @@ interface Slot {
   last: number;
 }
 export type Reply =
-  | { range: { begin: number; end: number } }
-  | { bytes: Uint8Array }
-  | { error: string };
+  { range: Range } | { bytes: Uint8Array } | { error: string };
 
 export class Pool {
   private slots: Slot[] = [];
   private queue: Item[] = [];
   constructor(private readonly capacity: number) {}
-  run(key: string, size: number, task: ComputeTask, read: Read) {
+  run(
+    key: string,
+    size: number,
+    task: ComputeTask,
+    read: Read,
+    directory?: () => Promise<Uint8Array>,
+  ) {
     if (this.queue.length >= 48)
       return Promise.reject<Uint8Array>(
         new Error('Renderer is busy. Retry shortly.'),
@@ -38,6 +45,7 @@ export class Pool {
         size,
         task,
         read,
+        directory,
         resolve,
         reject,
         queuedAt: Date.now(),
@@ -111,18 +119,13 @@ export class Pool {
     };
     const receive = (message: Reply) => {
       if ('range' in message) {
-        const { begin, end } = message.range;
-        void item.read(begin, end).then(
+        const { range } = message;
+        void item.read(range.begin, range.end).then(
           (bytes) => {
-            if (finished) return;
-            if (bytes.length !== end - begin) {
-              finish(new Error('Incomplete PDF range'));
-              return;
-            }
-            worker.postMessage({ bytes });
+            provide(range, bytes);
           },
           () => {
-            finish(new Error('PDF source could not be read'));
+            provide(range);
           },
         );
       } else if ('error' in message) finish(new Error(message.error));
@@ -142,6 +145,14 @@ export class Pool {
       this.pump();
     };
     worker.on('message', receive).once('error', onError).once('exit', onExit);
-    worker.postMessage({ task: item.task, size: item.size });
+    const start = (directory?: Uint8Array) => {
+      if (!finished)
+        worker.postMessage({ task: item.task, size: item.size, directory });
+    };
+    if (!slot.last && item.size > smallFile && item.directory)
+      void item.directory().then(start, () => {
+        start();
+      });
+    else start();
   }
 }

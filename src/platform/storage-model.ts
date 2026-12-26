@@ -8,6 +8,7 @@ import type { BranchWrite, PersistencePort, Project } from '../core/types';
 /** Random access to a source asset without transferring its complete contents. */
 export interface AssetRange {
   length: number;
+  directory?: Uint8Array;
   read(offset: number, length: number): Promise<Uint8Array>;
   close?(): Promise<void>;
 }

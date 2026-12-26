@@ -5,6 +5,10 @@ import init, {
 } from '@sqlite.org/sqlite-wasm';
 import { api, bindMember, request, retry } from '../../src/cloud/api';
 import { uploadSource } from '../../src/cloud/upload';
+import { createPdfRuntime } from '@embedpdf/engine-runtime';
+import wasmUrl from '@embedpdf/engine-runtime-wasm32/embedpdf.wasm?url';
+import { customFile } from '../../src/pdf/file-access';
+import { observeDirectory, smallFile } from '../../src/pdf/seek-index';
 import type { ProjectSync } from '../../src/cloud/protocol';
 import { validateProject } from '../../src/core/commands';
 import {
@@ -17,6 +21,39 @@ const filename = '/transfer.bluewing';
 const progress = (status: string) => {
   postMessage({ status });
 };
+
+// The SQLite row stays pinned through the upload. Discover useful ranges
+// without allocating another copy of a large plan in the transfer worker.
+let reader: ReturnType<typeof createPdfRuntime> | undefined;
+async function directory(
+  length: number,
+  read: (offset: number, n: number) => Uint8Array,
+  pages: number[],
+) {
+  if (length <= smallFile) return [];
+  try {
+    reader ??= createPdfRuntime({ prefer: 'wasm', wasmUrl }).then((runtime) => {
+      runtime.fn.EPDF_InitThread();
+      return runtime;
+    });
+    const runtime = await reader;
+    const map = observeDirectory(read);
+    const doc = customFile(runtime, length, map.read);
+    if (!doc) return [];
+    const box = runtime.mem.alloc(48);
+    try {
+      if (box)
+        for (const index of pages)
+          runtime.fn.EPDF_GetPageBoxByIndex(doc, index, 0, box);
+      return map.finish();
+    } finally {
+      if (box) runtime.mem.free(box);
+      runtime.fn.FPDF_CloseDocument(doc);
+    }
+  } catch {
+    return [];
+  }
+}
 
 function readProject(db: Database) {
   db.exec('PRAGMA trusted_schema=OFF; PRAGMA query_only=ON');
@@ -125,12 +162,21 @@ async function importFile(
             sqlite.capi.sqlite3_column_bytes(query.pointer, 0) !== length
           )
             throw new Error('Cannot read ' + name);
+          const read = (offset: number, count: number) =>
+            sqlite.wasm
+              .heap8u()
+              .subarray(pointer + offset, pointer + offset + count);
+          const pages = Object.values(project.sheets)
+            .filter((s) => s.assetId === key)
+            .map((s) => s.pageIndex);
+          const blocks = await directory(length, read, pages);
           await uploadSource(
             'projects/' + project.id,
             {
               id: key,
               name,
               length,
+              blocks,
               read(offset, count) {
                 return sqlite.wasm
                   .heap8u()

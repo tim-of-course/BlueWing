@@ -1,4 +1,5 @@
 import type { Sheet } from '../core/types';
+import type { Range } from './random-file';
 import type { LineMatches, Probe } from './vector-lines';
 import type { PageText, PageMatches } from './page-text';
 
@@ -49,7 +50,8 @@ export type PdfWorkerRequest =
   | {
       type: 'open';
       id: number;
-      source: { bytes: Uint8Array } | { length: number };
+      source:
+        { bytes: Uint8Array } | { length: number; directory?: Uint8Array };
     }
   | { type: 'import'; id: number; assetId: string; name: string }
   | { type: 'text'; id: number; sheet: Sheet; region?: PdfRenderBounds }
@@ -80,9 +82,15 @@ export type PdfWorkerResponse =
   | {
       type: 'result';
       id: number;
-      value: Sheet[] | PageText | PageMatches | LineMatches;
+      value:
+        | Sheet[]
+        | { sheets: Sheet[]; blocks: number[] }
+        | PageText
+        | PageMatches
+        | LineMatches;
     }
   | { type: 'range'; rangeId: number; begin: number; end: number }
+  | { type: 'block'; range: Range }
   | { type: 'fatal'; error: PdfWorkerError }
   | { type: 'error'; id: number; error: PdfWorkerError }
   | { type: 'render-settled'; id: number }

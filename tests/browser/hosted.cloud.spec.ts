@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { DatabaseSync } from 'node:sqlite';
-import { expect, test } from '@playwright/test';
+import { expect, test, type Page } from '@playwright/test';
 import { createProject } from '../../src/core/geometry';
 import {
   projectSchemaSql,
@@ -9,6 +9,34 @@ import {
 } from '../../src/platform/storage-model';
 import { studioPdf, width, height } from '../../cloud/tests/studio-plan.mjs';
 import { openPanel } from './panels';
+import { indexBlock, unpackIndex } from '../../src/pdf/seek-index';
+
+async function verifyDirectory(page: Page, pdf: Uint8Array) {
+  const projectId = new URL(page.url()).searchParams.get('project');
+  expect(projectId).toBeTruthy();
+  const base = '/api/projects/' + String(projectId);
+  const bytes = await page.evaluate(async (path) => {
+    const state = (await (await fetch(path)).json()) as {
+      snapshot: { sheets: Record<string, { assetId: string }> };
+    };
+    const id = Object.values(state.snapshot.sheets)[0]?.assetId;
+    const response = await fetch(path + '/assets/' + String(id) + '/directory');
+    if (response.status !== 200)
+      throw new Error(
+        'Directory unavailable (' + String(response.status) + ')',
+      );
+    return Array.from(new Uint8Array(await response.arrayBuffer()));
+  }, base);
+  const blocks = unpackIndex(Uint8Array.from(bytes));
+  expect(blocks.size).toBeGreaterThan(1);
+  expect(blocks.has(0)).toBe(true);
+  for (const [block, bytes] of blocks) {
+    const original = pdf.subarray(block * indexBlock, (block + 1) * indexBlock);
+    expect(
+      Buffer.from(bytes.subarray(0, original.length)).equals(original),
+    ).toBe(true);
+  }
+}
 
 test('signed-in editor, browser device, MCP, live sync and reopen share the same project', async ({
   page,
@@ -424,6 +452,11 @@ test('a multi-part desktop file retains both sheets and every PDF byte', async (
   await expect(
     modal.getByRole('button', { name: 'Import .bluewing' }),
   ).toBeEnabled();
+  const partials: number[] = [];
+  page.on('response', (response) => {
+    if (response.status() === 206 && response.url().includes('/assets/'))
+      partials.push(Number(response.headers()['content-length']));
+  });
   await modal.getByLabel('Desktop project file').setInputFiles(original);
   await expect(modal.getByRole('status')).toContainText('is ready to open', {
     timeout: 65_000,
@@ -441,6 +474,9 @@ test('a multi-part desktop file retains both sheets and every PDF byte', async (
   if (process.env.BLUEWING_SCREENSHOTS)
     await page.screenshot({ path: 'tmp/hosted-projects.png' });
   const previous = page.url();
+  await verifyDirectory(page, pdf);
+  expect(await page.evaluate(() => globalThis.crossOriginIsolated)).toBe(true);
+  expect(partials.reduce((a, b) => a + b, 0)).toBeLessThan(pdf.byteLength / 2);
   await modal.getByRole('button', { name: 'Make a copy' }).click();
   await expect(modal).toBeHidden();
   await expect(page).not.toHaveURL(previous);
@@ -470,6 +506,7 @@ test('a multi-part desktop file retains both sheets and every PDF byte', async (
   } finally {
     saved.close();
   }
+  await verifyDirectory(page, pdf);
   const copied = page.url();
   await modal.getByText('Recover an earlier revision', { exact: true }).click();
   await modal.getByLabel('Revision', { exact: true }).fill('0');
@@ -485,4 +522,49 @@ test('a multi-part desktop file retains both sheets and every PDF byte', async (
     await page.screenshot({ path: 'tmp/hosted-agents.png' });
   await modal.getByRole('button', { name: 'Sign out' }).click();
   await expect(page.getByLabel('Personal access key')).toBeVisible();
+});
+
+test('the web uploader indexes only bytes from the source PDF', async ({
+  page,
+  baseURL,
+}) => {
+  const path = String(baseURL).startsWith('https:')
+    ? 'output/test-owner.txt'
+    : 'output/local-owner.txt';
+  await page.goto('/');
+  await page
+    .getByLabel('Personal access key')
+    .fill((await readFile(path, 'utf8')).trim());
+  await page.getByRole('button', { name: 'Sign in' }).click();
+  await page
+    .getByRole('button', { name: 'Create project', exact: true })
+    .click();
+  await page
+    .getByLabel('Project name', { exact: true })
+    .fill('Plan directory ' + crypto.randomUUID().slice(0, 6));
+  await page.getByRole('button', { name: 'Save', exact: true }).click();
+  await expect(
+    page.getByRole('button', { name: 'Cloud · Live' }),
+  ).toBeVisible();
+  await openPanel(page, 'Sheets');
+  const pdf = studioPdf(5 * 1024 * 1024);
+  const choose = page.waitForEvent('filechooser');
+  await page.getByRole('button', { name: 'Import PDF', exact: true }).click();
+  await (
+    await choose
+  ).setFiles({
+    name: 'Indexed floor plan.pdf',
+    mimeType: 'application/pdf',
+    buffer: pdf,
+  });
+  const canvas = page.getByLabel('Drawing canvas', { exact: true });
+  await expect(canvas).toHaveAttribute('data-sheet-id', /\S+/, {
+    timeout: 40000,
+  });
+  await expect(canvas).toHaveAttribute('aria-busy', 'false', {
+    timeout: 40000,
+  });
+  await verifyDirectory(page, pdf);
+  await page.getByRole('button', { name: 'Cloud · Live' }).click();
+  await page.getByRole('button', { name: 'Sign out' }).click();
 });

@@ -82,6 +82,8 @@ For the three-route comparison set `BLUEWING_SHIFT_ROUTE` to `loopback`, `device
 
 For the large modeled run set `BLUEWING_LENGTH=484`, `BLUEWING_AGENTS=12` and `BLUEWING_ROUNDS=3` before `sustained`. Timings include network and startup. Inspect returned counts and diagnostics, not only elapsed time.
 
+For a large sparse-read check, use `bun scripts/heavy.ts -- node cloud/renderer/scale.mjs --index` after building the renderer. Omit `--index` to compare the same reader without hints. Add `--pilot` to upload a **348,822,562-byte** synthetic PDF to the selected QA organization, compare the retrieved directory, run the actual helper and verify cloud pixels. With `--pilot --resume` the last uploaded project for that target is reused. Test only in QA. The pilot smoke test retains its project.
+
 ## Measure usage
 
 With Wrangler authenticated, set `CLOUDFLARE_ACCOUNT_ID` to the account holding this deployment. From the root, run the following, replacing the two UTC timestamps with a test interval up to 24 hours long. The end is exclusive.
@@ -96,7 +98,7 @@ For a controlled test, set `BLUEWING_URL` and `BLUEWING_SHIFT_ROUTE` before runn
 
 ## Deploy or update
 
-The checked-in bindings target the existing pilot. Use a Workers paid account with Containers enabled, authenticated Wrangler, and a working Docker builder. For an independent installation create a new D1 database, KV namespace and **private** R2 bucket. Replace resource names and IDs in `wrangler.jsonc` and the bootstrap script as needed. Keep OAuth metadata and token material on that environment only. Configure R2 lifecycle rules to expire only `derived/` objects after three days and abort incomplete multipart uploads after seven days. Never apply the derived-object expiration to the bucket root.
+The checked-in bindings target the existing pilot. Use a Workers paid account with Containers enabled, authenticated Wrangler, and a working Docker builder. For an independent installation create a new D1 database, KV namespace and **private** R2 bucket. Replace resource names and IDs in `wrangler.jsonc` and the bootstrap script as needed. Keep OAuth metadata and token material on that environment only. Configure R2 lifecycle rules to expire only `derived/` objects after three days and abort incomplete multipart uploads after seven days. Never apply the derived-object expiration to the bucket root. This rule also cleans up temporary PDF directory fragments. The optional final `.pdf.directory` object sits beside its original under the same access rules. Keep the static asset isolation headers for the browser's sparse reader.
 
 1. Back up important projects and review migrations. Never reset a live namespace. Preserve the Durable Object class names, binding names and migration tags. Add forward-compatible migrations before a data layout change. Treat active older tabs and durable journals as existing clients.
 2. From `cloud`, run `bun x --no-install wrangler d1 migrations apply bluewing-pilot-directory --remote` when there are new migrations. Inspect the target account and database first.

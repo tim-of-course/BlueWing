@@ -49,7 +49,10 @@ export class PdfiumDocument {
   private constructor(readonly runtime: PdfRuntimeModule) {}
 
   static async open(
-    input: { bytes: Uint8Array } | { length: number },
+    input:
+      | { bytes: Uint8Array }
+      | { length: number }
+      | { openFile: (runtime: PdfRuntimeModule) => Ptr },
     request: (rangeId: number, begin: number, end: number) => void,
     attach: (source: PdfiumSource) => void,
     check: Check,
@@ -63,7 +66,9 @@ export class PdfiumDocument {
     module.EPDF_InitThread();
     check();
     const result = new PdfiumDocument(runtime);
-    if ('bytes' in input) {
+    if ('openFile' in input) {
+      result.document = input.openFile(runtime);
+    } else if ('bytes' in input) {
       const pointer = result.allocate(input.bytes.length);
       runtime.mem.writeBytes(pointer, input.bytes);
       // LoadMemDocument retains this buffer until its owning worker is destroyed.

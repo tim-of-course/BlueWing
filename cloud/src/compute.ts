@@ -17,7 +17,8 @@ import {
 } from './common';
 import { attempt, unwrap } from './ledger';
 
-const engineVersion = 'pdfium-2';
+import { directoryKey } from './pdf-index';
+const engineVersion = 'pdfium-3';
 type Provenance = 'helper' | 'web' | 'cloud' | 'cache' | 'team';
 export interface Computed {
   source: Provenance;
@@ -319,9 +320,19 @@ export class RenderHost extends DurableObject<Env> {
           const message = JSON.parse(String(event.data)) as {
             begin: number;
             end: number;
+            directory?: boolean;
             error?: string;
           };
           if (message.error) throw new Problem(422, message.error);
+          if (message.directory && source) {
+            const file = await this.env.FILES.get(directoryKey(source)).catch(
+              () => null,
+            );
+            const data = file ? await file.arrayBuffer() : new ArrayBuffer(0);
+            pending = false;
+            if (!ended) socket.send(data);
+            return;
+          }
           const { begin, end } = message;
           requireThat(
             source &&
@@ -354,7 +365,7 @@ export class RenderHost extends DurableObject<Env> {
       });
       socket.binaryType = 'arraybuffer';
       socket.accept();
-      socket.send(JSON.stringify({ key: assetKey, size, task }));
+      socket.send(JSON.stringify({ key: assetKey, size, task, indexed: true }));
     });
     requireThat(valid(bytes, task), 502, 'Renderer returned invalid output');
     if (cacheable(task))

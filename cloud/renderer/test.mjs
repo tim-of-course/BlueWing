@@ -6,6 +6,12 @@ import { test } from 'node:test';
 import { Buffer } from 'node:buffer';
 import { URL } from 'node:url';
 
+export function provide(range, bytes) {
+  const ready = new Int32Array(range.buffer, 0, 1);
+  new Uint8Array(range.buffer, 4).set(bytes);
+  Atomics.store(ready, 0, 1);
+  Atomics.notify(ready, 0);
+}
 const pdf = readFileSync(
   new URL('../../tests/fixtures/sheet-name-plan.pdf', import.meta.url),
 );
@@ -20,7 +26,7 @@ const sheet = {
 const bounds = { x: 350, y: 255, width: 200, height: 120 };
 for (const large of [false, true]) {
   test(
-    large ? 'Range-backed PDFium' : 'In-memory PDFium',
+    large ? 'Range-backed PDFium' : 'Small PDFium file',
     { timeout: 20000 },
     async (t) => {
       const worker = new Worker(new URL('./build/engine.mjs', import.meta.url));
@@ -47,7 +53,7 @@ for (const large of [false, true]) {
               ++requests;
               const { begin, end } = reply.range;
               assert.ok(end > begin && end - begin <= 4194304);
-              worker.postMessage({ bytes: bytes.subarray(begin, end) });
+              provide(reply.range, bytes.subarray(begin, end));
               return;
             }
             worker.off('message', receive);
@@ -151,7 +157,7 @@ test('vector probe composes a nested form, object and display matrix, ignoring f
     new Promise((resolve, reject) => {
       const receive = (message) => {
         if (message.range) {
-          worker.postMessage({ bytes: pdf });
+          provide(message.range, pdf);
           return;
         }
         worker.off('message', receive);

@@ -1,9 +1,11 @@
 import { api, retry } from './api';
+import { indexBlock, indexPerPart } from '../pdf/seek-index';
 
 export interface Source {
   id: string;
   name: string;
   length: number;
+  blocks?: number[];
   read: (offset: number, length: number) => Uint8Array;
 }
 
@@ -35,8 +37,21 @@ export async function uploadSource(
           start,
           Math.min(info.partSize, file.length - start),
         );
+        const blocks = file.blocks
+          ?.filter(
+            (b) =>
+              b * indexBlock >= start && b * indexBlock < start + data.length,
+          )
+          .slice(0, indexPerPart);
         parts[index] = await retry(() =>
-          api(base + '/' + String(index + 1), 'PUT', data),
+          api(
+            base + '/' + String(index + 1),
+            'PUT',
+            data,
+            blocks?.length
+              ? { 'x-bluewing-blocks': blocks.join(',') }
+              : undefined,
+          ),
         );
         done++;
         progress(

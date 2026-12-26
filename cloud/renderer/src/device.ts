@@ -105,18 +105,32 @@ async function processJob({ job }: DeviceRequest) {
       sizes.set(asset, size);
     }
   }
-  return pool.run(asset ?? 'model', size, task, async (begin, end) => {
-    const response = await fetch(path, {
-      headers: {
-        ...headers,
-        range: `bytes=${String(begin)}-${String(end - 1)}`,
-      },
-      redirect: 'error',
-      signal: AbortSignal.timeout(20000),
-    });
-    if (response.status !== 206) throw new Error('Unable to read PDF');
-    return new Uint8Array(await response.arrayBuffer());
-  });
+  return pool.run(
+    asset ?? 'model',
+    size,
+    task,
+    async (begin, end) => {
+      const response = await fetch(path, {
+        headers: {
+          ...headers,
+          range: `bytes=${String(begin)}-${String(end - 1)}`,
+        },
+        redirect: 'error',
+        signal: AbortSignal.timeout(20000),
+      });
+      if (response.status !== 206) throw new Error('Unable to read PDF');
+      return new Uint8Array(await response.arrayBuffer());
+    },
+    async () => {
+      const response = await fetch(path + '/directory', {
+        headers,
+        redirect: 'error',
+        signal: AbortSignal.timeout(6000),
+      });
+      if (!response.ok) throw new Error('No PDF directory');
+      return new Uint8Array(await response.arrayBuffer());
+    },
+  );
 }
 
 let currentSocket: WebSocket | undefined;

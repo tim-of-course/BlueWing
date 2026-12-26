@@ -115,8 +115,13 @@ export class PdfDocuments {
     id: string,
     name: string,
     source: Uint8Array | AssetRange,
+    index?: (blocks: number[]) => void,
   ): Promise<Sheet[]> {
-    return this.useDocument(id, (worker) => worker.import(id, name), source);
+    return this.useDocument(
+      id,
+      (worker) => worker.import(id, name, index),
+      source,
+    );
   }
 
   lines(sheet: Sheet, probe: Probe, signal?: AbortSignal) {
