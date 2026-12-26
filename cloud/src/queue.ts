@@ -1,7 +1,7 @@
 import { now, requireThat, type Actor } from './common';
 import type { CommandCall } from '../../src/core/types';
 import type { Ledger, Operation } from './ledger';
-import { active, type Work } from './work';
+import { active, commitWork, workCursor, type Work } from './work';
 
 export interface Ticket {
   queue: string;
@@ -59,13 +59,41 @@ function summary(items: Queued[]) {
   };
 }
 
-export function workCursor(ledger: Ledger) {
-  return ledger.kv.get<number>('work-cursor') ?? 0;
+export function queueProgress(ledger: Ledger, actor: Actor, queue: string) {
+  return summary(roster(active(ledger), actor, queue));
 }
-// The roster cursor and the receipt are in the same transaction. Live project
-// revisions only change when the actual drawing changes.
-export function advanceWork(ledger: Ledger) {
-  ledger.kv.put('work-cursor', workCursor(ledger) + 1);
+export type QueueView = 'counts' | 'tickets';
+export function queuePage(
+  ledger: Ledger,
+  actor: Actor,
+  queue: string,
+  view: QueueView,
+  offset = 0,
+) {
+  const own = roster(active(ledger), actor, queue);
+  const progress = { ...summary(own), workCursor: workCursor(ledger) };
+  if (view === 'counts') return progress;
+  const decided = own.filter(
+    (item) => item.ticket.state === 'ready' || item.ticket.state === 'blocked',
+  );
+  // Only frozen drafts have a known handoff revision. A claim still in
+  // progress may have private saves the project has not seen yet.
+  const tickets = decided
+    .slice(offset, offset + 32)
+    .map(({ id, proposal, ticket: t }) => ({
+      workId: id,
+      attempt: t.attempt,
+      expectedRevision: t.handoffRevision,
+      status: t.state,
+      ...(proposal ? { proposal: true } : {}),
+      ...(t.note ? { note: t.note } : {}),
+    }));
+  return {
+    ...progress,
+    tickets,
+    nextWorkOffset:
+      offset + tickets.length < decided.length ? offset + tickets.length : null,
+  };
 }
 export function workPage(
   ledger: Ledger,
@@ -246,9 +274,7 @@ export function pull(
     workCursor: workCursor(ledger) + (changed.length ? 1 : 0),
   };
   // Record empty pulls too. A delayed retry must never consume a newly queued task.
-  ledger.commit(actor, op, value, () => {
-    if (changed.length) advanceWork(ledger);
-    for (const work of changed) ledger.kv.put('work:' + work.id, work);
-  });
+  if (changed.length) commitWork(ledger, actor, op, value, changed);
+  else ledger.commit(actor, op, value);
   return { value, changed: !!changed.length };
 }

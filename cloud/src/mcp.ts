@@ -47,7 +47,7 @@ import {
 } from './compute';
 import { readImage } from './chat';
 import { unwrap } from './ledger';
-import type { Next } from './queue';
+import type { Next, QueueView } from './queue';
 import { collections, modelCommands, readCommands } from './queries';
 
 const key = z.string().min(1).max(128);
@@ -823,7 +823,7 @@ function createServer(
   );
   tool(
     'activity',
-    'List claims, compute devices, job counts today UTC, pause/unread status and recent edits. Filter to your queue for progress and notes. Use nextWorkOffset as workOffset. Let one coordinator pass revision as after, workCursor as afterWork and waitSeconds up to 25 to wake on a commit, assignment change or private message. Local counts bridge handoffs.',
+    'Read claims, devices, job counts, pause status and edits. For one queue use queueView counts for progress, tickets for ready and blocked revisions. Page using nextWorkOffset as workOffset. One coordinator can pass revision as after, workCursor as afterWork and waitSeconds up to 25. Set waitForBatch to skip routine queue updates until settled, blocked or a lease is due. A live edit or message can wake it sooner.',
     {
       ...project,
       after: z.int().nonnegative().optional(),
@@ -831,6 +831,8 @@ function createServer(
       afterWork: z.int().nonnegative().optional(),
       workOffset: z.int().nonnegative().optional(),
       waitSeconds: z.int().min(0).max(25).optional(),
+      waitForBatch: z.boolean().optional(),
+      queueView: z.enum(['counts', 'tickets']).optional(),
     },
     async (args) =>
       result(
@@ -846,6 +848,8 @@ function createServer(
                   : str(args.queue, 'queue', 80),
               afterWork: args.afterWork as number | undefined,
               workOffset: args.workOffset as number | undefined,
+              waitForBatch: args.waitForBatch === true,
+              queueView: args.queueView as QueueView | undefined,
             },
           ),
         ),
@@ -954,11 +958,12 @@ function createServer(
   );
   tool(
     'work_start',
-    'Create 1–32 workspaces on one fixed base. Pass agents with named scopes (* for a whole sheet), or grid to divide one sheet or region. Grid margin adds page units to viewBounds for inspection only. A trace belongs to the bounds containing its bounding box center. Right and lower regions own exact seams. Use queue for work_next. Optional expectedRevision pins the live start.',
+    'Create 1–32 workspaces on one fixed base. Pass agents with named scopes (* for a whole sheet), or grid to divide one sheet or region. Grid margin adds page units to viewBounds for inspection only. A trace belongs to the bounds containing its bounding box center. Right and lower regions own exact seams. Use queue for work_next and countsOnly to skip listing the assignments. Optional expectedRevision pins the live start.',
     {
       ...project,
       operationId: key,
       queue: z.string().min(1).max(80).optional(),
+      countsOnly: z.boolean().optional(),
       expectedRevision: z.int().nonnegative().optional(),
       grid: z
         .strictObject({
@@ -991,6 +996,11 @@ function createServer(
         400,
         'Provide either agents or grid.',
       );
+      requireThat(
+        !args.countsOnly || args.queue,
+        400,
+        'Use countsOnly with a named queue.',
+      );
       const work = unwrap(
         await objects(args).live.start(
           actor,
@@ -1000,6 +1010,12 @@ function createServer(
           args.expectedRevision as number | undefined,
         ),
       );
+      if (args.countsOnly)
+        return result({
+          queue: args.queue,
+          created: work.length,
+          baseRevision: work[0]?.baseRevision,
+        });
       return result({
         work: work.map((w) => ({ ...w, workId: w.id, revision: 0 })),
       });

@@ -78,6 +78,16 @@ try {
     (await run('activity', { queue })).nextExpiry,
     waiting.nextExpiry,
   );
+  const wake = await run('activity', {
+    queue,
+    queueView: 'counts',
+    waitForBatch: true,
+    waitSeconds: 22,
+    after: 1,
+  });
+  assert.equal(wake.reason, 'lease');
+  assert.equal(wake.nextExpiry, stopped.ticket.leaseUntil);
+  assert.equal(wake.counts.claimed, 3);
   await delay(Math.max(0, waiting.nextExpiry * 1000 - Date.now() + 900));
 
   // The last save can land immediately before or after the handoff.

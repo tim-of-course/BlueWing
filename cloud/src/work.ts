@@ -14,7 +14,7 @@ import {
   type Actor,
   type Fields,
 } from './common';
-import type { Ledger } from './ledger';
+import type { Ledger, Operation } from './ledger';
 import type { Ticket } from './queue';
 import { referencedTargets, dependencySignature } from './dependencies';
 
@@ -73,11 +73,53 @@ export interface Submitted {
   changedRecords: number;
   warnings: string[];
 }
+export function workCursor(ledger: Ledger) {
+  return ledger.kv.get<number>('work-cursor') ?? 0;
+}
+
+// A batch of N workers otherwise reads all N records for every pull and
+// every wake of a coordinator. Rebuild on a cold start or cursor mismatch.
+// Only successful transactions advance this in-memory copy.
+const rosters = new WeakMap<
+  Ledger,
+  { cursor: number; items: Map<string, Work> }
+>();
 export function active(ledger: Ledger) {
-  return Array.from(
-    ledger.kv.list<Work>({ prefix: 'work:' }),
-    ([, value]) => value,
-  );
+  const cursor = workCursor(ledger);
+  let roster = rosters.get(ledger);
+  if (!roster || roster.cursor !== cursor) {
+    const items = new Map<string, Work>();
+    for (const [, work] of ledger.kv.list<Work>({ prefix: 'work:' }))
+      items.set(work.id, work);
+    roster = { cursor, items };
+    rosters.set(ledger, roster);
+  }
+  // Preserve SQLite key order across eviction. A failed or competing pull
+  // must not leave a partially updated ticket visible in this cache.
+  return Array.from(roster.items.values(), (w) =>
+    w.ticket ? { ...w, ticket: { ...w.ticket } } : w,
+  ).sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+}
+export function commitWork<T>(
+  ledger: Ledger,
+  actor: Actor,
+  op: Operation,
+  receipt: T,
+  change: Work[] | string,
+) {
+  const cursor = workCursor(ledger);
+  const value = ledger.commit(actor, op, receipt, () => {
+    ledger.kv.put('work-cursor', cursor + 1);
+    if (typeof change === 'string') ledger.kv.delete('work:' + change);
+    else for (const work of change) ledger.kv.put('work:' + work.id, work);
+  });
+  const roster = rosters.get(ledger);
+  if (roster?.cursor === cursor) {
+    if (typeof change === 'string') roster.items.delete(change);
+    else for (const work of change) roster.items.set(work.id, work);
+    roster.cursor++;
+  }
+  return value;
 }
 export function requireWork(
   ledger: Ledger,

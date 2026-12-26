@@ -40,9 +40,10 @@ import {
 } from './ledger';
 import { planView, prepare, query } from './queries';
 import {
-  advanceWork,
   pull,
-  workCursor,
+  queuePage,
+  queueProgress,
+  type QueueView,
   workPage,
   type Next,
   type Finished,
@@ -51,6 +52,8 @@ import {
 import {
   active,
   allocate,
+  commitWork,
+  workCursor,
   checkWorkArea,
   requireWork,
   reviewPatch,
@@ -263,24 +266,60 @@ export class ProjectRoom extends DurableObject<Env> {
       queue?: string | undefined;
       afterWork?: number | undefined;
       workOffset?: number | undefined;
+      queueView?: QueueView | undefined;
+      waitForBatch?: boolean | undefined;
     } = {},
   ) {
     return attempt(async () => {
       let reason = 'current';
+      const { queue, queueView, waitForBatch } = filter;
+      requireThat(
+        (!queueView && !waitForBatch) || queue,
+        400,
+        'Select a queue for a compact view or batch wait.',
+      );
+      requireThat(
+        !waitForBatch || waitSeconds > 0,
+        400,
+        'Pass waitSeconds for a batch wait.',
+      );
+      const deadline = Date.now() + waitSeconds * 1000;
+      let waited = false;
       // Do not hold the edit queue or run an interval while a caller waits.
-      if (
+      while (
         waitSeconds &&
         this.ledger.revision === after &&
-        (filter.afterWork === undefined ||
+        (waitForBatch ||
+          filter.afterWork === undefined ||
           workCursor(this.ledger) === filter.afterWork) &&
         !paused(this.ledger, actor) &&
         !unread(this.ledger, actor)
       ) {
+        let until = deadline;
+        if (waitForBatch && queue) {
+          const { counts, nextExpiry } = queueProgress(
+            this.ledger,
+            actor,
+            queue,
+          );
+          if (counts.blocked || (!counts.pending && !counts.claimed)) {
+            reason = counts.blocked ? 'blocked' : 'settled';
+            break;
+          }
+          if (nextExpiry) until = Math.min(deadline, nextExpiry * 1000);
+        }
+        const release = until < deadline ? 'lease' : 'timeout';
+        const remaining = until - Date.now();
+        if (remaining <= 0) {
+          reason = release;
+          break;
+        }
         requireThat(
           this.watchers.size < 128,
           429,
           'Too many watchers. Read activity without waiting.',
         );
+        waited = true;
         reason = await new Promise<string>((resolve) => {
           const watch = {
             member: actor.id,
@@ -291,10 +330,13 @@ export class ProjectRoom extends DurableObject<Env> {
             },
           };
           const timeout = setTimeout(() => {
-            watch.finish('timeout');
-          }, waitSeconds * 1000);
+            watch.finish(release);
+          }, remaining);
           this.watchers.add(watch);
         });
+        if (!waitForBatch || reason !== 'work') break;
+      }
+      if (waited) {
         await checkReader(
           this.env,
           actor,
@@ -304,10 +346,14 @@ export class ProjectRoom extends DurableObject<Env> {
       return unwrap(
         await this.ledger.run(() => ({
           revision: this.ledger.session.observation.expectedRevision,
-          edits: this.ledger.recent(after),
-          ...workPage(this.ledger, actor, filter.queue, filter.workOffset),
-          devices: this.devices.status(actor),
-          compute: this.usage(),
+          ...(queueView && queue
+            ? queuePage(this.ledger, actor, queue, queueView, filter.workOffset)
+            : {
+                edits: this.ledger.recent(after),
+                ...workPage(this.ledger, actor, queue, filter.workOffset),
+                devices: this.devices.status(actor),
+                compute: this.usage(),
+              }),
           reason,
           paused: paused(this.ledger, actor),
           unreadUserMessage: unread(this.ledger, actor),
@@ -462,11 +508,7 @@ export class ProjectRoom extends DurableObject<Env> {
         open.push(info);
         return info;
       });
-      this.ledger.commit(actor, op, assigned, () => {
-        advanceWork(this.ledger);
-        for (const info of assigned)
-          this.ledger.kv.put('work:' + info.id, info);
-      });
+      commitWork(this.ledger, actor, op, assigned, assigned);
       this.notify(actor, 'work', 'work.start');
       return assigned;
     });
@@ -637,10 +679,7 @@ export class ProjectRoom extends DurableObject<Env> {
         changedRecords: proposal.patch.records.length,
         warnings,
       };
-      this.ledger.commit(actor, op, value, () => {
-        advanceWork(this.ledger);
-        this.ledger.kv.delete('work:' + workId);
-      });
+      commitWork(this.ledger, actor, op, value, workId);
       this.notify(actor, merged ? 'revision' : 'work', 'branch.merge');
       return value;
     });
@@ -678,10 +717,13 @@ export class ProjectRoom extends DurableObject<Env> {
         409,
         'Read the draft again before discarding.',
       );
-      const value = this.ledger.commit(actor, op, { discarded: workId }, () => {
-        advanceWork(this.ledger);
-        this.ledger.kv.delete('work:' + workId);
-      });
+      const value = commitWork(
+        this.ledger,
+        actor,
+        op,
+        { discarded: workId },
+        workId,
+      );
       this.notify(actor, 'work', 'work.discard');
       return value;
     });
