@@ -1,0 +1,428 @@
+import { createHash } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
+import { DatabaseSync } from 'node:sqlite';
+import { expect, test } from '@playwright/test';
+import { createProject } from '../../src/core/geometry';
+import {
+  projectSchemaSql,
+  recordChanges,
+} from '../../src/platform/storage-model';
+import { studioPdf, width, height } from '../../cloud/tests/studio-plan.mjs';
+import { openPanel } from './panels';
+
+test('signed-in editor, browser device, MCP, live sync and reopen share the same project', async ({
+  page,
+  baseURL,
+  request,
+}) => {
+  const origin = String(baseURL);
+  const path = origin.startsWith('https:')
+    ? 'output/test-owner.txt'
+    : 'output/local-owner.txt';
+  const name = 'Web check ' + crypto.randomUUID().slice(0, 6);
+  const errors: string[] = [];
+  page.on('pageerror', (error) => errors.push(error.message));
+  await page.goto('/');
+  await page
+    .getByLabel('Personal access key')
+    .fill((await readFile(path, 'utf8')).trim());
+  await page.getByRole('button', { name: 'Sign in' }).click();
+  await page
+    .getByRole('button', { name: 'Create project', exact: true })
+    .click();
+  await page.getByLabel('Project name', { exact: true }).fill(name);
+  await page.getByRole('button', { name: 'Save', exact: true }).click();
+  await expect(
+    page.getByRole('button', { name: 'Cloud · Live' }),
+  ).toBeVisible();
+  await openPanel(page, 'Sheets');
+  const chooser = page.waitForEvent('filechooser');
+  await page.getByRole('button', { name: 'Import PDF', exact: true }).click();
+  await (await chooser).setFiles('tests/fixtures/sheet-name-plan.pdf');
+  const canvas = page.getByLabel('Drawing canvas', { exact: true });
+  await expect(canvas).toHaveAttribute('data-sheet-id', /.+/);
+  await expect(canvas).toHaveAttribute('aria-busy', 'false');
+  const sheetId = await canvas.getAttribute('data-sheet-id');
+  await page
+    .getByRole('button', { name: 'AI Page Naming', exact: true })
+    .click();
+  const naming = page.getByRole('dialog', { name: 'AI Page Naming' });
+  await expect(naming.getByLabel('AI page naming task')).toHaveValue(
+    /sheet_titles/,
+  );
+  await naming.getByRole('button', { name: 'Close', exact: true }).click();
+  await page.getByRole('button', { name: 'Cloud · Live' }).click();
+  const modal = page.getByRole('dialog', { name: 'Cloud workspace' });
+  await modal.getByRole('button', { name: 'Agents', exact: true }).click();
+  await expect(modal.getByLabel('MCP endpoint')).toHaveValue(origin + '/mcp');
+  await modal.getByLabel('Use this tab for my agents').check();
+  const projectId = await modal.getByLabel('Project access').inputValue();
+  expect(projectId).toMatch(/^[a-f0-9-]{36}$/);
+  await modal.getByLabel('Key name').fill(name);
+  await modal.getByLabel('Allow edits').check();
+  await modal.getByRole('button', { name: 'Create key' }).click();
+  const token = await modal.getByLabel(/Copy this private key/).inputValue();
+  await modal.getByRole('button', { name: 'Close', exact: true }).click();
+  const mcp = async (tool: string, args: Record<string, unknown>) => {
+    const response = await request.post('/mcp', {
+      headers: {
+        accept: 'application/json, text/event-stream',
+        authorization: 'Bearer ' + token,
+        'mcp-protocol-version': '2025-11-25',
+      },
+      data: {
+        jsonrpc: '2.0',
+        id: 1,
+        method: 'tools/call',
+        params: {
+          name: tool,
+          arguments: tool === 'library_read' ? args : { projectId, ...args },
+        },
+      },
+    });
+    const text = await response.text();
+    const message = JSON.parse(
+      text.startsWith('{')
+        ? text
+        : (text
+            .split('\n')
+            .find((l) => l.startsWith('data:'))
+            ?.slice(5) ?? '{}'),
+    ) as {
+      result?: {
+        content: { text?: string; type: string }[];
+        isError?: boolean;
+      };
+    };
+    const result = message.result?.content[0]?.text ?? '';
+    if (!result || message.result?.isError)
+      throw new Error('Tool ' + tool + ' failed ' + result.slice(0, 160));
+    return JSON.parse(result) as Record<string, unknown>;
+  };
+  await expect(
+    page.getByRole('button', { name: 'Cloud · Live' }),
+  ).toBeVisible();
+  await openPanel(page, 'Wingman');
+  const region = {
+    sheetId,
+    maxDimension: 712,
+    bounds: { x: 100, y: 90, width: 192, height: 144 },
+  };
+  const render = await mcp('sheet_render', {
+    regions: [region],
+    compute: 'device',
+    showInWingman: true,
+    caption: 'Review the floor plan',
+  });
+  expect(render.source).toBe('web');
+  await expect(page.getByText(/Review the floor plan/).first()).toBeVisible();
+  await page.getByRole('button', { name: 'Swap to agent view' }).click();
+  await page.getByRole('button', { name: 'Return to your view' }).click();
+  await mcp('wingman_send', {
+    operationId: crypto.randomUUID(),
+    text: 'Please check this location.',
+    view: {
+      ...region,
+      revision: render.revision,
+      takeoffId: 'main',
+      caption: 'Electrical detail',
+    },
+  });
+  await page
+    .getByRole('button', { name: 'Open view: Electrical detail' })
+    .click();
+  await page.getByRole('button', { name: 'Return to your view' }).click();
+  const content = await mcp('sheet_text', { sheetId, compute: 'device' });
+  expect(content.source).toBe('web');
+  const titles = await mcp('sheet_titles', {
+    sheetIds: [sheetId],
+    compute: 'device',
+  });
+  expect(titles.sheets).toMatchObject([
+    { source: 'web', sheetId, text: expect.stringMatching(/PLAN/) },
+  ]);
+  const locations = await mcp('sheet_find', {
+    sheetIds: [sheetId],
+    needle: 'PLAN',
+    compute: 'device',
+  });
+  expect(locations.sheets).toMatchObject([{ source: 'web', hasText: true }]);
+  const lines = await mcp('sheet_lines', { sheetId, compute: 'device' });
+  expect(lines.source).toBe('web');
+  const { work } = await mcp('work_start', {
+    operationId: crypto.randomUUID(),
+    agents: [
+      { agent: 'Model check', takeoffId: 'main', scope: 'Partition', sheetId },
+    ],
+  });
+  const { workId } = (work as [{ workId: string }])[0];
+  const assembly = await mcp('library_read', { assemblyId: 'steel-wall' });
+  await mcp('work_edit', {
+    workId,
+    operationId: crypto.randomUUID(),
+    expectedRevision: 0,
+    commands: [
+      {
+        name: 'sheet.scale',
+        payload: {
+          id: sheetId,
+          paper: { value: 0.25, unit: 'in' },
+          real: { value: 1, unit: 'ft' },
+        },
+      },
+      {
+        name: 'geometry.put',
+        payload: {
+          id: 'wall',
+          name: 'Partition',
+          kind: 'path',
+          sheetId,
+          points: [
+            { x: 20, y: 50 },
+            { x: 260, y: 50 },
+          ],
+        },
+      },
+      {
+        name: 'group.put',
+        payload: { id: 'walls', name: 'Walls', geometryIds: ['wall'] },
+      },
+      {
+        name: 'assembly.put',
+        payload: {
+          ...assembly,
+          id: 'recipe',
+          wallTemplate: { ...(assembly.wallTemplate as object), height: 10 },
+        },
+      },
+      {
+        name: 'assignment.put',
+        payload: {
+          id: 'assignment',
+          groupId: 'walls',
+          recipeId: 'recipe',
+          inputs: {},
+          allowances: {},
+        },
+      },
+    ],
+  });
+  const model = await mcp('construction_render', {
+    workId,
+    preset: 'front',
+    displayMode: 'framing',
+    compute: 'device',
+    width: 720,
+    height: 500,
+  });
+  expect(model).toMatchObject({
+    source: 'web',
+    revision: 1,
+    workId,
+    visibleTraces: 1,
+    complete: true,
+  });
+  await mcp('work_discard', { workId, operationId: crypto.randomUUID() });
+  const result = await mcp('project_edit', {
+    takeoffId: 'main',
+    operationId: crypto.randomUUID(),
+    expectedRevision: render.revision,
+    commands: [
+      { name: 'project.rename', payload: { name: name + ' updated' } },
+    ],
+  });
+  expect(result.changed).toBe(true);
+  await expect(
+    page.getByRole('button', { name: name + ' updated', exact: true }),
+  ).toBeVisible();
+  await page.getByRole('button', { name: 'Undo', exact: true }).click();
+  await expect(page.getByRole('button', { name, exact: true })).toBeVisible();
+  await page.reload();
+  await expect(canvas).toHaveAttribute('data-sheet-id', String(sheetId));
+  await expect(canvas).toHaveAttribute('aria-busy', 'false');
+  await page.goto('/');
+  await page.getByRole('button', { name: 'Open project', exact: true }).click();
+  await modal.getByLabel('Find a project').fill(name);
+  await modal.getByRole('button', { name: 'Open', exact: true }).click();
+  await expect(canvas).toHaveAttribute('data-sheet-id', String(sheetId));
+  await expect(canvas).toHaveAttribute('aria-busy', 'false');
+  await page.getByRole('button', { name: 'Cloud · Live' }).click();
+  const downloading = page.waitForEvent('download');
+  await modal.getByRole('button', { name: 'Download open project' }).click();
+  const download = await downloading;
+  expect(download.suggestedFilename()).toBe(name + '.bluewing');
+  const saved = await download.path();
+  const database = new DatabaseSync(saved, { readOnly: true });
+  try {
+    expect(database.prepare('PRAGMA user_version').get()?.user_version).toBe(1);
+    expect(
+      database.prepare('SELECT id,name FROM project WHERE slot=1').get(),
+    ).toMatchObject({ id: projectId, name });
+    expect(
+      database
+        .prepare("SELECT count(*) AS n FROM records WHERE collection='sheets'")
+        .get()?.n,
+    ).toBe(2);
+    const pdf = database.prepare('SELECT data FROM assets').get()?.data;
+    expect(pdf).toEqual(
+      new Uint8Array(await readFile('tests/fixtures/sheet-name-plan.pdf')),
+    );
+  } finally {
+    database.close();
+  }
+  await modal.getByText('Recover an earlier revision', { exact: true }).click();
+  await modal
+    .getByLabel('Revision', { exact: true })
+    .fill(String(result.revision));
+  const historicDownload = page.waitForEvent('download');
+  await modal.getByRole('button', { name: 'Download revision' }).click();
+  const historic = new DatabaseSync(await (await historicDownload).path(), {
+    readOnly: true,
+  });
+  try {
+    expect(
+      historic
+        .prepare('SELECT id,name,revision FROM project WHERE slot=1')
+        .get(),
+    ).toMatchObject({
+      id: projectId,
+      name: name + ' updated',
+      revision: result.revision,
+    });
+    expect(historic.prepare('SELECT data FROM assets').get()?.data).toEqual(
+      new Uint8Array(await readFile('tests/fixtures/sheet-name-plan.pdf')),
+    );
+  } finally {
+    historic.close();
+  }
+  await expect(page.locator('.project-title')).toHaveText(name);
+  await modal.getByLabel('Desktop project file').setInputFiles({
+    name: download.suggestedFilename(),
+    mimeType: 'application/octet-stream',
+    buffer: await readFile(saved),
+  });
+  await expect(modal.getByRole('status')).toContainText('is ready to open');
+  await modal.getByLabel('Find a project').fill(name);
+  await modal
+    .getByRole('button', { name: 'Open', exact: true })
+    .first()
+    .click();
+  await expect(page).not.toHaveURL(origin + '/?project=' + projectId);
+  await expect(canvas).toHaveAttribute('data-sheet-id', String(sheetId));
+  await expect(canvas).toHaveAttribute('aria-busy', 'false');
+  await page.getByRole('button', { name: 'Cloud · Live' }).click();
+  await modal.getByRole('button', { name: 'Agents', exact: true }).click();
+  await expect(modal.getByLabel('Project access')).not.toHaveValue(projectId);
+  const row = modal
+    .locator('.cloud-row')
+    .filter({ hasText: name })
+    .filter({ has: page.getByRole('button', { name: 'Revoke' }) });
+  await row.getByRole('button', { name: 'Revoke' }).click();
+  await modal.getByRole('button', { name: 'Confirm revoke' }).click();
+  await modal.getByRole('button', { name: 'Sign out' }).click();
+  await expect(page.getByLabel('Personal access key')).toBeVisible();
+  expect(errors).toEqual([]);
+});
+
+test('a multi-part desktop file retains both sheets and every PDF byte', async ({
+  page,
+  baseURL,
+}, info) => {
+  const name = 'Desktop transfer ' + crypto.randomUUID().slice(0, 6);
+  const project = createProject(name);
+  const pdf = studioPdf(10 * 1024 * 1024);
+  const original = info.outputPath('studio.bluewing');
+  const db = new DatabaseSync(original);
+  try {
+    for (const statement of projectSchemaSql) db.exec(statement);
+    for (const [id, index] of [
+      ['z-first', 0],
+      ['a-second', 1],
+    ] as const)
+      project.sheets[id] = {
+        id,
+        assetId: 'asset',
+        name: index ? 'Reflected ceiling' : 'Partitions',
+        pageIndex: index,
+        width,
+        height,
+        calibration: { feetPerUnit: 1 / 18 },
+      };
+    db.prepare(
+      'INSERT INTO project(slot,id,name,revision,format_version) VALUES(1,?,?,?,?)',
+    ).run(project.id, name, 5, project.formatVersion);
+    const row = db.prepare(
+      'INSERT INTO records(collection,id,data) VALUES(?,?,?)',
+    );
+    for (const item of recordChanges(undefined, project))
+      if (item.value !== undefined)
+        row.run(item.collection, item.id, JSON.stringify(item.value));
+    db.prepare('INSERT INTO assets(id,name,data) VALUES(?,?,?)').run(
+      'asset',
+      'Studio drawing.pdf',
+      pdf,
+    );
+  } finally {
+    db.close();
+  }
+  await page.goto('/');
+  if (process.env.BLUEWING_SCREENSHOTS)
+    await page.screenshot({ path: 'tmp/hosted-login.png' });
+  await page
+    .getByLabel('Personal access key')
+    .fill(
+      (
+        await readFile(
+          String(baseURL).startsWith('https:')
+            ? 'output/test-owner.txt'
+            : 'output/local-owner.txt',
+          'utf8',
+        )
+      ).trim(),
+    );
+  await page.getByRole('button', { name: 'Sign in' }).click();
+  await page.getByRole('button', { name: 'Open project', exact: true }).click();
+  const modal = page.getByRole('dialog', { name: 'Cloud workspace' });
+  await expect(
+    modal.getByRole('button', { name: 'Import .bluewing' }),
+  ).toBeEnabled();
+  await modal.getByLabel('Desktop project file').setInputFiles(original);
+  await expect(modal.getByRole('status')).toContainText('is ready to open', {
+    timeout: 65_000,
+  });
+  await modal.getByLabel('Find a project').fill(name);
+  await modal.getByRole('button', { name: 'Open', exact: true }).click();
+  const canvas = page.getByLabel('Drawing canvas', { exact: true });
+  await expect(canvas).toHaveAttribute('data-sheet-id', 'z-first');
+  await expect(canvas).toHaveAttribute('aria-busy', 'false', {
+    timeout: 40_000,
+  });
+  if (process.env.BLUEWING_SCREENSHOTS)
+    await page.screenshot({ path: 'tmp/hosted-estimate.png' });
+  await page.getByRole('button', { name: 'Cloud · Live' }).click();
+  const download = page.waitForEvent('download', { timeout: 55_000 });
+  await modal.getByRole('button', { name: 'Download open project' }).click();
+  const saved = new DatabaseSync(await (await download).path(), {
+    readOnly: true,
+  });
+  try {
+    expect(saved.prepare('PRAGMA integrity_check').get()?.integrity_check).toBe(
+      'ok',
+    );
+    expect(saved.prepare('SELECT count(*) AS n FROM assets').get()?.n).toBe(1);
+    const asset = saved.prepare('SELECT data,name FROM assets').get();
+    expect(asset?.name).toBe('Studio drawing.pdf');
+    expect(
+      createHash('sha256')
+        .update(asset?.data as Uint8Array)
+        .digest('hex'),
+    ).toBe(createHash('sha256').update(pdf).digest('hex'));
+  } finally {
+    saved.close();
+  }
+  await modal.getByRole('button', { name: 'Agents', exact: true }).click();
+  if (process.env.BLUEWING_SCREENSHOTS)
+    await page.screenshot({ path: 'tmp/hosted-agents.png' });
+  await modal.getByRole('button', { name: 'Sign out' }).click();
+  await expect(page.getByLabel('Personal access key')).toBeVisible();
+});

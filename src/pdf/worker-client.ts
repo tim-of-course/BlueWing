@@ -1,9 +1,11 @@
 import type { AssetRange } from '../platform/storage-model';
 import type { Sheet } from '../core/types';
-import type { PageText } from './page-text';
+import type { LineMatches, Probe } from './vector-lines';
+import type { PageText, PageMatches } from './page-text';
 import type { PerformanceRecorder } from '../performance/recorder';
 import type {
   EncodedRaster,
+  PdfRenderBounds,
   PdfWorkerRequest,
   PdfWorkerResponse,
   RasterImage,
@@ -12,7 +14,7 @@ import type {
 
 type Operation = Extract<
   PdfWorkerRequest,
-  { type: 'open' | 'import' | 'text' | 'render' }
+  { type: 'open' | 'import' | 'text' | 'render' | 'find' | 'lines' }
 >;
 type Body<T = Operation> = T extends { id: number } ? Omit<T, 'id'> : never;
 interface Pending {
@@ -81,8 +83,17 @@ export class PdfWorkerClient {
   import(assetId: string, name: string) {
     return this.request<Sheet[]>({ type: 'import', assetId, name });
   }
-  text(sheet: Sheet, signal?: AbortSignal) {
-    return this.request<PageText>({ type: 'text', sheet }, signal);
+  lines(sheet: Sheet, probe: Probe, signal?: AbortSignal) {
+    return this.request<LineMatches>({ type: 'lines', sheet, probe }, signal);
+  }
+  find(sheet: Sheet, needle: string, signal?: AbortSignal) {
+    return this.request<PageMatches>({ type: 'find', sheet, needle }, signal);
+  }
+  text(sheet: Sheet, signal?: AbortSignal, region?: PdfRenderBounds) {
+    return this.request<PageText>(
+      { type: 'text', sheet, ...(region ? { region } : {}) },
+      signal,
+    );
   }
   render(
     sheet: Sheet,

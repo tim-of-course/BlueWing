@@ -11,6 +11,7 @@ import {
   checkSave,
   collections,
   recordChanges,
+  projectSchemaSql,
 } from './storage-model';
 import type {
   Asset,
@@ -48,21 +49,9 @@ export class NativeStorage extends StagedStorage implements ProjectStorage {
     await this.call('database_open', { path, create });
     if (create) {
       try {
-        await this.transaction([
-          {
-            sql: 'CREATE TABLE project (slot INTEGER PRIMARY KEY CHECK(slot=1), id TEXT NOT NULL, name TEXT NOT NULL, revision INTEGER NOT NULL CHECK(revision>=0), format_version INTEGER NOT NULL)',
-            params: [],
-          },
-          {
-            sql: 'CREATE TABLE records (collection TEXT NOT NULL, id TEXT NOT NULL, data TEXT NOT NULL, PRIMARY KEY(collection,id))',
-            params: [],
-          },
-          {
-            sql: 'CREATE TABLE assets (id TEXT PRIMARY KEY, name TEXT NOT NULL, data BLOB NOT NULL)',
-            params: [],
-          },
-          { sql: 'PRAGMA user_version=1', params: [] },
-        ]);
+        await this.transaction(
+          projectSchemaSql.map((sql) => ({ sql, params: [] })),
+        );
       } catch (error) {
         await this.close();
         throw error;

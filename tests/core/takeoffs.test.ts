@@ -368,7 +368,8 @@ void test('projection and merge retain record order and assign unlisted records 
     'last',
     'new',
   ]);
-  assert.deepEqual(required(project.takeoffs.main).owned.groups, [
+  assert.deepEqual(required(project.takeoffs.main).owned, {});
+  assert.deepEqual(Object.keys(takeoffProject(project, 'main').groups), [
     'unlisted',
     'last',
     'new',

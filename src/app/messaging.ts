@@ -284,6 +284,28 @@ export class Messaging {
     if (!paused) this.resumes++;
     this.publish();
   }
+  /** Merge a remote delivery behind any in-progress send without resetting drafts. */
+  receive(
+    projectId: string,
+    messages: Message[],
+    paused: boolean,
+  ): Promise<void> {
+    return this.schedule(() => {
+      if (projectId !== this.projectId) return Promise.resolve();
+      this.setPaused(paused);
+      const incoming = messages.filter(
+        (message) => message.id > this.lastMessageId,
+      );
+      if (incoming.length) {
+        this.messages.push(...incoming);
+        for (const message of incoming)
+          if (message.sender === 'agent')
+            this.history.replyIds.push(message.id);
+        this.publish('message');
+      }
+      return Promise.resolve();
+    });
+  }
   stopWaiting(): void {
     this.conversationToken = crypto.randomUUID();
     this.waiters.clear();

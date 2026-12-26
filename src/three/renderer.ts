@@ -1,3 +1,5 @@
+import { triangulateFace } from './faces';
+export { triangulateFace } from './faces';
 import {
   AmbientLight,
   BoxGeometry,
@@ -23,7 +25,6 @@ import {
   Raycaster,
   Scene,
   ShaderMaterial,
-  ShapeUtils,
   SRGBColorSpace,
   Texture,
   Vector2,
@@ -34,6 +35,7 @@ import type { BufferAttribute } from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { registerCanvasCapture } from '../platform/canvas-capture';
 import {
+  cameraAxes,
   defaultCamera,
   memberFrame,
   resolveCamera,
@@ -44,7 +46,6 @@ import type {
   DisplayMode,
   Point3,
   SceneCamera,
-  SceneFace,
   SceneSource,
 } from './scene';
 
@@ -106,38 +107,6 @@ function markDeductions(material: MeshLambertMaterial): MeshLambertMaterial {
   };
   material.customProgramCacheKey = () => 'bluewing-deduction-hatching';
   return material;
-}
-
-/** Triangulate in the face's own plane, preserving concave boundaries and original IDs. */
-export function triangulateFace(face: SceneFace): number[][] {
-  const points = face.points;
-  const origin = points[0];
-  if (!origin || points.length < 3) return [];
-  const normal = new Vector3();
-  for (let i = 1; i + 1 < points.length; i++) {
-    const a = points[i],
-      b = points[i + 1];
-    if (!a || !b) continue;
-    normal.add(
-      new Vector3().crossVectors(
-        vector(a).sub(vector(origin)),
-        vector(b).sub(vector(origin)),
-      ),
-    );
-  }
-  if (normal.lengthSq() < 1.16e-18) return [];
-  normal.normalize();
-  const reference =
-    Math.abs(normal.z) < 0.9 ? new Vector3(0, 0, 1) : new Vector3(0, 1, 0);
-  const u = reference.cross(normal).normalize();
-  const v = new Vector3().crossVectors(normal, u);
-  return ShapeUtils.triangulateShape(
-    points.map((p) => {
-      const delta = vector(p).sub(vector(origin));
-      return new Vector2(delta.dot(u), delta.dot(v));
-    }),
-    [],
-  );
 }
 
 /** One instance buffer for all members; shared with their depth-tested edge lines. */
@@ -574,15 +543,11 @@ export class ConstructionRenderer {
       : 0;
     const depthRadius = Math.max(diagonal + target.length(), planRadius);
     const distance = Math.max(3.28, depthRadius + state.span);
-    const direction = new Vector3(
-      Math.cos(state.pitch) * Math.cos(state.yaw),
-      Math.cos(state.pitch) * Math.sin(state.yaw),
-      Math.sin(state.pitch),
-    );
+    const axes = cameraAxes(state);
+    const direction = vector(axes.direction);
     this.camera.position.copy(target).addScaledVector(direction, distance);
-    // At the poles retain the requested yaw rather than relying on lookAt's arbitrary up-vector perturbation.
-    const right = new Vector3(-Math.sin(state.yaw), Math.cos(state.yaw), 0);
-    const up = new Vector3().crossVectors(direction, right);
+    const right = vector(axes.right);
+    const up = vector(axes.up);
     this.camera.quaternion.setFromRotationMatrix(
       new Matrix4().makeBasis(right, up, direction),
     );

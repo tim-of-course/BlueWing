@@ -1,6 +1,33 @@
 import type { Sheet } from '../core/types';
 
 export const TITLE_TEXT_LIMIT = 1500;
+export interface PageMatches {
+  hasText: boolean;
+  more: boolean;
+  matches: { x: number; y: number; width: number; height: number }[];
+}
+
+/** Map the bounds PDFium reports in unrotated PDF space back to the drawing. */
+export function toSheetBounds(
+  sheet: Sheet,
+  left: number,
+  top: number,
+  right: number,
+  bottom: number,
+) {
+  const [a, b, c, d, e, f] = sheet.pdfToPage ?? [1, 0, 0, -1, 0, sheet.height];
+  const xs = [left, right].flatMap((x) =>
+    [top, bottom].map((y) => a * x + c * y + e),
+  );
+  const ys = [left, right].flatMap((x) =>
+    [top, bottom].map((y) => b * x + d * y + f),
+  );
+  const x = Math.max(0, Math.min(...xs));
+  const y = Math.max(0, Math.min(...ys));
+  const width = Math.min(sheet.width, Math.max(...xs)) - x;
+  const height = Math.min(sheet.height, Math.max(...ys)) - y;
+  return width > 0 && height > 0 ? { x, y, width, height } : undefined;
+}
 export interface PageText {
   status: 'text' | 'no-title-block-text';
   text: string;
@@ -19,18 +46,22 @@ export function titleBlockRegion(sheet: Pick<Sheet, 'width' | 'height'>) {
   };
 }
 
-/** Convert the displayed title-block region to the PDF's unrotated coordinates. */
-export function pdfTitleBlockBounds(sheet: Sheet) {
+/** Convert a displayed page region to the PDF's unrotated coordinates. */
+export function pdfTitleBlockBounds(
+  sheet: Sheet,
+  region = titleBlockRegion(sheet),
+) {
   const [a, b, c, d, e, f] = sheet.pdfToPage ?? [1, 0, 0, -1, 0, sheet.height];
   const determinant = a * d - b * c;
   if (!Number.isFinite(determinant) || Math.abs(determinant) < 1e-12)
     throw new Error('Invalid PDF page transform');
-  const region = titleBlockRegion(sheet);
+  const right = region.x + region.width;
+  const bottom = region.y + region.height;
   const points = [
     [region.x, region.y],
-    [sheet.width, region.y],
-    [region.x, sheet.height],
-    [sheet.width, sheet.height],
+    [right, region.y],
+    [region.x, bottom],
+    [right, bottom],
   ].map(([x = 0, y = 0]) => ({
     x: (d * (x - e) - c * (y - f)) / determinant,
     y: (-b * (x - e) + a * (y - f)) / determinant,

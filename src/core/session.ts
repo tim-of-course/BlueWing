@@ -67,7 +67,7 @@ interface NestedExtensions {
   review?: NestedChange;
 }
 /** Record-level before/after values that can be applied in either direction. */
-interface Changes extends NestedExtensions {
+export interface Changes extends NestedExtensions {
   beforeName: string;
   afterName: string;
   records: RecordChange[];
@@ -82,10 +82,11 @@ interface HistoryEntry extends Changes {
   calculationChanged: boolean;
 }
 /** The state at `revision` came from applying `changes` toward `direction`. */
-interface RevisionChange {
+export interface RevisionChange {
   revision: number;
-  changes: Changes;
+  changes: HistoryEntry;
   direction: 'before' | 'after';
+  action: 'edit' | 'undo' | 'redo';
 }
 export interface HistoryItem {
   label: string;
@@ -175,7 +176,7 @@ export function checkObservation(
   throw new ProjectConflictError(projectId, expectedRevision, message);
 }
 
-function changesBetween(before: Project, after: Project): Changes {
+export function changesBetween(before: Project, after: Project): Changes {
   const records: RecordChange[] = [];
   for (const collection of collections) {
     const previous = before[collection];
@@ -296,7 +297,7 @@ function extensionChange<T>(
   return { before: structuredClone(before), after: structuredClone(after) };
 }
 
-function applyChanges(
+export function applyChanges(
   next: Project,
   changes: Changes,
   direction: 'before' | 'after',
@@ -705,7 +706,7 @@ export class ProjectSession {
 
   constructor(
     project: Project,
-    persistence: PersistencePort,
+    persistence: PersistencePort = memory,
     historyLimit = 50,
     validate = true,
   ) {
@@ -719,6 +720,131 @@ export class ProjectSession {
 
   get project(): Project {
     return structuredClone(this.#project);
+  }
+  /** Serialize the accepted state without allocating a second project graph. */
+  serializeProject(): string {
+    return JSON.stringify(this.#project);
+  }
+  /** The host journals this together with the command receipt before replying. */
+  get lastChange(): RevisionChange | undefined {
+    return structuredClone(this.#changes.at(-1));
+  }
+
+  /** Restore a contiguous suffix of the journal after eviction. */
+  restoreHistory(changes: RevisionChange[]): void {
+    for (const [index, change] of changes.entries()) {
+      if (
+        change.revision !==
+        this.#project.revision - changes.length + index + 1
+      )
+        throw new Error('Revision history does not end at this project');
+    }
+    this.#changes = this.#historyLimit
+      ? structuredClone(changes.slice(-this.#historyLimit))
+      : [];
+    this.retainHistory(this.#changes.length);
+  }
+  /** A hosted session may have a byte budget in addition to its entry count.
+   * Derive visible undo and redo from the same suffix used on the next wake. */
+  retainHistory(count: number): void {
+    if (!Number.isSafeInteger(count) || count < 0)
+      throw new Error('Invalid history size');
+    this.#changes = count ? this.#changes.slice(-count) : [];
+    this.#undo = [];
+    this.#redo = [];
+    for (const { action, changes: entry } of this.#changes) {
+      if (action === 'edit') {
+        this.#undo.push(entry);
+        this.#redo = [];
+      } else {
+        const undo = action === 'undo';
+        (undo ? this.#undo : this.#redo).pop();
+        (undo ? this.#redo : this.#undo).push(entry);
+      }
+    }
+  }
+
+  /** Apply authoritative commits in order. An older tab can catch up with a snapshot. */
+  protected synchronize(update: Project | RevisionChange[]): void {
+    const next = Array.isArray(update) ? this.project : structuredClone(update);
+    if (next.id !== this.#project.id) throw new Error('Wrong project');
+    if (Array.isArray(update)) {
+      for (const change of update) {
+        if (change.revision <= next.revision) continue;
+        if (change.revision !== next.revision + 1)
+          throw new Error('Missing project revision');
+        applyChanges(next, change.changes, change.direction);
+        next.revision = change.revision;
+      }
+    }
+    if (next.revision <= this.#project.revision) return;
+    this.#project = next;
+    this.#calculation = undefined;
+    this.#takeoffCalculations.clear();
+    this.#publish();
+  }
+
+  /** A record-only proposal whose touched rows still match its base needs
+   * neither a reconstructed pair of projects nor a three-way traversal.
+   * The candidate is private because unchanged records share live references. */
+  #candidate(patch: Changes): Project | null {
+    const live = this.#project;
+    if (
+      patch.beforeName === patch.afterName &&
+      !patch.allowSpecialOrderStuds &&
+      !patch.standardSizes &&
+      !patch.categoryColors &&
+      !patch.notes &&
+      !patch.construction &&
+      !patch.review &&
+      patch.records.every(
+        (r) =>
+          !r.nested &&
+          sameValue(
+            r.before,
+            Object.hasOwn(live[r.collection], r.id)
+              ? live[r.collection][r.id]
+              : undefined,
+          ),
+      )
+    ) {
+      if (!patch.records.some((r) => !sameValue(r.before, r.after)))
+        return null;
+      const next = { ...live };
+      for (const key of new Set(patch.records.map((r) => r.collection)))
+        Object.assign(next, { [key]: { ...live[key] } });
+      applyChanges(next, patch, 'after');
+      validateProject(next);
+      return next;
+    }
+    const base = restore(live, patch, 'before');
+    const head = restore(live, patch, 'after');
+    const { project, conflicts } = mergeProjects(base, head, live);
+    if (conflicts.length)
+      throw new ProjectConflictError(
+        live.id,
+        live.revision,
+        `Work conflicts with later edits to ${describeConflicts(conflicts)}`,
+        conflicts,
+      );
+    validateProject(project);
+    return sameValue(project, live) ? null : project;
+  }
+  /** Validate a server-produced diff without changing the accepted project. */
+  previewChanges(patch: Changes): boolean {
+    return !!this.#candidate(patch);
+  }
+  /** Save an isolated workspace as one undoable edit. */
+  mergeChanges(patch: Changes, actor: string): Promise<boolean> {
+    return this.#enqueue(async () => {
+      const live = this.#project;
+      const project = this.#candidate(patch);
+      if (!project) return false;
+      const entry = difference(live, project, 'branch.merge', actor, true);
+      await this.#save(project, entry, true);
+      this.#accepted(entry);
+      return true;
+    });
   }
   /** One immutable result for the current calculation inputs, shared by all readers. */
   get calculation(): CalculationSnapshot {
@@ -735,6 +861,12 @@ export class ProjectSession {
   }
   takeoffName(id: string): string | undefined {
     return this.#project.takeoffs[id]?.name;
+  }
+  /** A plan-only crop does not need a copy of every drawing and assembly. */
+  sheetInfo(id: string) {
+    return Object.hasOwn(this.#project.sheets, id)
+      ? structuredClone(this.#project.sheets[id])
+      : undefined;
   }
   get mainTakeoffId(): string {
     return mainId(this.#project);
@@ -935,8 +1067,9 @@ export class ProjectSession {
       ));
     const execute = (call: CommandCall, validateResult: boolean) => {
       if (
+        (!calculationChanged || calculation) &&
         validateCommand(call).mutates &&
-        changesCalculation(takeoffProject(next, call.takeoffId), call)
+        changesCalculation(next, call)
       ) {
         calculationChanged = true;
         calculation = undefined;
@@ -1088,7 +1221,7 @@ export class ProjectSession {
             this.#project,
             next,
             request.name,
-            request.origin,
+            request.historyActor ?? request.origin,
             calculationChanged,
           )
         : undefined;
@@ -1116,17 +1249,18 @@ export class ProjectSession {
   #accepted(entry: HistoryEntry | undefined): void {
     if (entry) {
       this.#undo.push(entry);
-      this.#log(entry, 'after');
+      this.#log(entry, 'edit');
     }
     if (this.#undo.length > this.#historyLimit) this.#undo.shift();
     this.#redo = [];
     this.#publish();
   }
-  #log(changes: Changes, direction: 'before' | 'after'): void {
+  #log(changes: HistoryEntry, action: RevisionChange['action']): void {
     this.#changes.push({
       revision: this.#project.revision,
       changes,
-      direction,
+      action,
+      direction: action === 'undo' ? 'before' : 'after',
     });
     if (this.#changes.length > this.#historyLimit) this.#changes.shift();
   }
@@ -1141,7 +1275,7 @@ export class ProjectSession {
     await this.#save(next, entry, entry.calculationChanged);
     source.pop();
     destination.push(entry);
-    this.#log(entry, undo ? 'before' : 'after');
+    this.#log(entry, undo ? 'undo' : 'redo');
     this.#publish();
     return [
       this.#project,
@@ -1356,7 +1490,7 @@ export class ProjectSession {
     this.#closeBranch(branch);
   }
   #closeBranch(branch: Branch): void {
-    clearTimeout(branch.timer);
+    if (branch.timer !== undefined) clearTimeout(branch.timer);
     this.#closedBranches.set(branch.name, this.#info(branch).revision);
     this.#branches.delete(branch.name);
   }

@@ -101,6 +101,18 @@ export const viewPresets = {
 export type ViewPreset = keyof typeof viewPresets;
 export const defaultCamera: SceneCamera = { ...viewPresets.isometric, zoom: 1 };
 
+/** Orthographic axes shared by interactive and offscreen rendering. Retain
+ * yaw at the poles instead of perturbing the camera's up vector. */
+export function cameraAxes({ yaw, pitch }: Pick<SceneCamera, 'yaw' | 'pitch'>) {
+  const direction = {
+    x: Math.cos(pitch) * Math.cos(yaw),
+    y: Math.cos(pitch) * Math.sin(yaw),
+    z: Math.sin(pitch),
+  };
+  const right = { x: -Math.sin(yaw), y: Math.cos(yaw), z: 0 };
+  return { direction, right, up: cross(direction, right) };
+}
+
 const add = (a: Point3, b: Point3): Point3 => ({
   x: a.x + b.x,
   y: a.y + b.y,

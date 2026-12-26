@@ -27,8 +27,10 @@ import type {
 import ScreenshotCapture from './ScreenshotCapture';
 import { RegionImages } from '../pdf/region-images';
 import './wingman.css';
+import type { CloudStorage } from '../cloud/storage';
 
 interface Props {
+  cloud?: CloudStorage | undefined;
   preferences: PanelPreferences;
   temporarilyCollapsed: boolean;
   onPinnedChange(value: boolean): void;
@@ -492,7 +494,17 @@ export default function Wingman(props: Props) {
                     : 'Pause AI — blocks new AI commands; chat still works'
                 }
                 onClick={() => {
-                  messaging.setPaused(!conversation().paused);
+                  if (props.cloud) {
+                    void props.cloud.chat
+                      .pause(!conversation().paused)
+                      .catch((error: unknown) =>
+                        setError(
+                          error instanceof Error
+                            ? error.message
+                            : String(error),
+                        ),
+                      );
+                  } else messaging.setPaused(!conversation().paused);
                 }}
               >
                 <svg
@@ -513,7 +525,10 @@ export default function Wingman(props: Props) {
               </button>
               <WingmanMenu
                 waiting={conversation().waiting}
-                onCopyPrompt={() => setPromptOpen((v) => !v)}
+                onCopyPrompt={() => {
+                  if (props.cloud) props.cloud.show('agents');
+                  else setPromptOpen((v) => !v);
+                }}
                 onEnd={() => {
                   messaging.stopWaiting();
                 }}
@@ -624,18 +639,29 @@ export default function Wingman(props: Props) {
                 <Show when={!messages().length && !entries().length}>
                   <div class="wingman-empty">
                     <p>
-                      {firstConnection()
-                        ? 'Wingman connects to an AI agent you run on this computer. Copy a prompt below and paste it into your AI to get started.'
-                        : 'Messages are saved here. Your AI sees them on its next Bluewing command.'}
+                      {props.cloud
+                        ? 'Connect your AI app to Bluewing to work on this estimate. Your agent can read messages and shared views here.'
+                        : firstConnection()
+                          ? 'Wingman connects to an AI agent you run on this computer. Copy a prompt below and paste it into your AI to get started.'
+                          : 'Messages are saved here. Your AI sees them on its next Bluewing command.'}
                     </p>
                     <Show when={firstConnection()}>
                       <button
                         type="button"
                         class="primary"
-                        aria-expanded={promptOpen() ? 'true' : 'false'}
-                        onClick={() => setPromptOpen((open) => !open)}
+                        aria-expanded={
+                          props.cloud
+                            ? undefined
+                            : promptOpen()
+                              ? 'true'
+                              : 'false'
+                        }
+                        onClick={() => {
+                          if (props.cloud) props.cloud.show('agents');
+                          else setPromptOpen((open) => !open);
+                        }}
                       >
-                        Copy AI prompt
+                        {props.cloud ? 'Connect AI app' : 'Copy AI prompt'}
                       </button>
                     </Show>
                   </div>

@@ -33,6 +33,13 @@ export interface ProjectStorage extends PersistencePort {
 }
 /** Branch checkpoints share the records table but are not project records. */
 export const branchCollection = 'branches';
+/** Shared by the native adapter and the hosted editor's portable download. */
+export const projectSchemaSql = [
+  'CREATE TABLE project (slot INTEGER PRIMARY KEY CHECK(slot=1), id TEXT NOT NULL, name TEXT NOT NULL, revision INTEGER NOT NULL CHECK(revision>=0), format_version INTEGER NOT NULL)',
+  'CREATE TABLE records (collection TEXT NOT NULL, id TEXT NOT NULL, data TEXT NOT NULL, PRIMARY KEY(collection,id))',
+  'CREATE TABLE assets (id TEXT PRIMARY KEY, name TEXT NOT NULL, data BLOB NOT NULL)',
+  'PRAGMA user_version=1',
+] as const;
 export const collections = [
   'takeoffs',
   'sheets',

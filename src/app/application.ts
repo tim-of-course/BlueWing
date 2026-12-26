@@ -26,7 +26,8 @@ import type {
 } from '../core/types';
 import { createStorage } from '../platform/storage';
 import { NativeStorage } from '../platform/storage';
-import type { AssetRange } from '../platform/storage-model';
+import type { AssetRange, ProjectStorage } from '../platform/storage-model';
+import type { CloudStorage } from '../cloud/storage';
 import { resolveConstruction } from '../core/applied-assemblies';
 import type { CategoryFilter } from '../core/categories';
 import {
@@ -141,7 +142,7 @@ export class Application {
     return this.runningCliCommands > 0;
   }
   presentation?: WingmanPresentation | undefined;
-  readonly storage;
+  readonly storage: ProjectStorage;
   readonly pdf;
   readonly textPrefetch;
   readonly pageImages;
@@ -180,15 +181,53 @@ export class Application {
   private projectPath: string | null = null;
   private recentBrowserPath: string | null = null;
 
-  constructor(readonly native: boolean) {
-    this.messaging = new Messaging(messagingStorage(native));
-    this.storage = createStorage(native);
-    this.libraryStore = new AssemblyLibraryStore(libraryStorage(native));
+  constructor(
+    readonly native: boolean,
+    readonly cloud?: CloudStorage,
+  ) {
+    if (cloud) cloud.drafting = () => this.draftPending;
+    this.messaging = new Messaging(cloud?.chat ?? messagingStorage(native));
+    if (cloud) {
+      cloud.chat.bind(this.messaging);
+      cloud.subscribe((event) => {
+        if (event.type !== 'notice' || event.notice.kind !== 'agent') return;
+        this.recordCliContact();
+        const { visual } = event.notice;
+        if (
+          !visual ||
+          !this.session ||
+          visual.projectId !== this.session.observation.projectId ||
+          visual.revision !== this.session.observation.expectedRevision
+        )
+          return;
+        const takeoffName = this.session.takeoffName(visual.takeoffId);
+        if (!takeoffName) return;
+        this.presentation?.publish(visual);
+        this.messaging.startActivity({
+          id: crypto.randomUUID(),
+          startedAt: Date.now(),
+          afterMessageId: this.messaging.lastMessageId,
+          command: event.notice.command,
+          category: 'Rendered',
+          outcome: 'succeeded',
+          description: visual.caption ?? 'Shared a plan view',
+          takeoffId: visual.takeoffId,
+          takeoffName,
+          visual,
+        });
+      });
+    }
+    this.storage = cloud ?? createStorage(native);
+    this.libraryStore = new AssemblyLibraryStore(
+      cloud?.library ?? libraryStorage(native),
+    );
     this.pdf = new PdfDocuments(
       (id) =>
-        this.storage instanceof NativeStorage
-          ? this.storage.openAsset(id)
-          : this.storage.readAsset(id),
+        cloud
+          ? cloud.openAsset(id)
+          : this.storage instanceof NativeStorage
+            ? this.storage.openAsset(id)
+            : this.storage.readAsset(id),
       this.performance,
     );
     this.textPrefetch = new TextPrefetch((sheet, signal) =>
@@ -197,7 +236,7 @@ export class Application {
     this.pageImages = new PageImages(
       (sheet, dimension, signal, paused, priority) =>
         this.pdf.raster(sheet, dimension, signal, paused, priority),
-      pageImageStore(native),
+      pageImageStore(native, cloud?.namespace),
       undefined,
       undefined,
       this.performance,
@@ -303,10 +342,13 @@ export class Application {
     this.annotationsVisible = true;
     this.activeTakeoffId = mainId(project);
     this.cliTakeoffId = mainId(project);
-    const session = new ProjectSession(project, this.storage);
+    const session =
+      this.cloud?.attach(project, this.pdf) ??
+      new ProjectSession(project, this.storage);
     this.session = session;
     session.restoreBranches(branches);
     session.onChange(() => {
+      if (this.session !== session) return;
       if (!this.activeTakeoffId || !session.hasTakeoff(this.activeTakeoffId)) {
         this.activeTakeoffId = session.mainTakeoffId;
         this.disposeConstructionRenderer();
@@ -1087,7 +1129,7 @@ export class Application {
                 request.name === 'project.create'
                   ? createProject(
                       payload.name as string,
-                      undefined,
+                      this.cloud ? path : undefined,
                       (await this.libraryStore.read()).standardSizes,
                     )
                   : await this.storage.load();
@@ -1106,7 +1148,7 @@ export class Application {
               await this.messaging.bind(project.id);
               this.attach(project, branches);
               this.projectPath = path;
-              if (!this.native) {
+              if (!this.native && !this.cloud) {
                 this.recentBrowserPath = path;
                 try {
                   localStorage.setItem('bluewing.lastProject', path);

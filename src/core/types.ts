@@ -364,6 +364,8 @@ export interface CommandRequest extends CommandCall {
   projectId: string;
   expectedRevision: number;
   origin?: string;
+  /** Set by the host when several authenticated editors share a history. */
+  historyActor?: string;
   /** Run on this agent branch instead of the live project. */
   branch?: string;
 }

@@ -1,0 +1,183 @@
+import process from 'node:process';
+import { readFileSync } from 'node:fs';
+import { WebSocket } from 'ws';
+import type { DeviceRequest } from '../../../src/cloud/jobs';
+import { Pool } from './pool';
+import { listen } from './bridge';
+
+const args = process.argv.slice(2);
+const [url, projectId, file] = args.filter((arg) => !arg.startsWith('--'));
+const listenArg = args.find((arg) => arg.startsWith('--listen='));
+if (!url || !projectId || !/^[\w.-]+$/.test(projectId))
+  throw new Error(
+    'Usage: node build/device.mjs <Bluewing URL> <project ID> [token file]',
+  );
+const origin = new URL(url);
+if (
+  origin.protocol !== 'https:' &&
+  !(
+    origin.protocol === 'http:' &&
+    ['localhost', '127.0.0.1'].includes(origin.hostname)
+  )
+)
+  throw new Error('Use the HTTPS Bluewing URL.');
+const base = origin.origin + '/api/projects/' + encodeURIComponent(projectId);
+const token = file
+  ? readFileSync(file, 'utf8').trim()
+  : process.env.BLUEWING_MCP_TOKEN;
+if (!token || !/^bw[mc]_/.test(token))
+  throw new Error(
+    'Provide a Bluewing MCP or team helper key using BLUEWING_MCP_TOKEN or a private file.',
+  );
+if (listenArg && token.startsWith('bwc_'))
+  throw new Error('Team helpers are outbound only. Remove --listen.');
+const headers = { authorization: 'Bearer ' + token };
+const concurrency = Math.min(
+  4,
+  Math.max(1, Math.floor(Number(process.env.BLUEWING_SLOTS) || 2)),
+);
+const pool = new Pool(concurrency);
+const sizes = new Map<string, number>();
+// Cache only inside this user's project helper. Edits change the fingerprint
+// of dependent work without invalidating a crop of an immutable PDF.
+const cached = new Map<string, Uint8Array>();
+let used = 0;
+async function local(request: DeviceRequest) {
+  const key = request.fingerprint;
+  if (!key) return processJob(request);
+  const hit = cached.get(key);
+  if (hit) {
+    cached.delete(key);
+    cached.set(key, hit);
+    return hit;
+  }
+  const output = await processJob(request);
+  if (output.length <= 8_000_000 && !cached.has(key)) {
+    while (cached.size >= 96 || used + output.length > 32 * 1024 * 1024) {
+      const entry = cached.entries().next().value;
+      if (!entry) break;
+      used -= entry[1].length;
+      cached.delete(entry[0]);
+    }
+    cached.set(key, output);
+    used += output.length;
+  }
+  return output;
+}
+const capacityLimit = 4;
+let running = 0;
+let attempts = 0;
+
+async function processJob({ job }: DeviceRequest) {
+  if (job.projectId !== projectId) throw new Error('Project mismatch');
+  const { task } = job;
+  const asset =
+    task.kind === 'calculate' || task.mode === 'takeoff'
+      ? undefined
+      : task.sheet.assetId;
+  if (asset && !/^[\w.-]+$/.test(asset)) throw new Error('Invalid PDF ID');
+  const path = base + '/assets/' + encodeURIComponent(asset ?? '');
+  let size = 0;
+  if (asset) {
+    size = sizes.get(asset) ?? 0;
+    if (!size) {
+      const reply = await fetch(path, {
+        method: 'HEAD',
+        headers,
+        redirect: 'error',
+        signal: AbortSignal.timeout(12000),
+      });
+      if (!reply.ok) throw new Error('Unable to open PDF');
+      size = Number(reply.headers.get('content-length'));
+      sizes.set(asset, size);
+    }
+  }
+  return pool.run(asset ?? 'model', size, task, async (begin, end) => {
+    const response = await fetch(path, {
+      headers: {
+        ...headers,
+        range: `bytes=${String(begin)}-${String(end - 1)}`,
+      },
+      redirect: 'error',
+      signal: AbortSignal.timeout(20000),
+    });
+    if (response.status !== 206) throw new Error('Unable to read PDF');
+    return new Uint8Array(await response.arrayBuffer());
+  });
+}
+
+function connect() {
+  const socket = new WebSocket(base.replace(/^http/, 'ws') + '/device', {
+    headers,
+    maxPayload: 16 * 1024 * 1024,
+    perMessageDeflate: false,
+  });
+  const heartbeat = setInterval(() => {
+    if (socket.readyState === 1) socket.send('ping');
+  }, 25000);
+  socket.on('open', () => {
+    attempts = 0;
+    socket.send('ready:' + String(concurrency));
+    console.log(
+      'Bluewing is ready for this project with',
+      concurrency,
+      'local compute slots. Press Ctrl+C to stop.',
+    );
+  });
+  socket.on('message', (raw) => {
+    if (!Buffer.isBuffer(raw) || raw.toString('utf8', 0, 4) === 'pong') return;
+    const message = JSON.parse(raw.toString('utf8')) as
+      DeviceRequest | { kind: 'notice' };
+    if (message.kind !== 'compute' || message.jobId.length !== 36) return;
+    if (running >= capacityLimit) {
+      socket.send(message.jobId);
+      return;
+    }
+    running++;
+    const start = Date.now();
+    void local(message)
+      .then(
+        (bytes) => {
+          if (socket.readyState !== 1) return;
+          if (bytes.length > 8_000_000) socket.send(message.jobId);
+          else socket.send(Buffer.concat([Buffer.from(message.jobId), bytes]));
+          console.log(
+            message.job.task.kind,
+            bytes.length,
+            'bytes in',
+            Date.now() - start,
+            'ms',
+          );
+        },
+        (error: unknown) => {
+          if (socket.readyState === 1) socket.send(message.jobId);
+          console.warn(
+            error instanceof Error ? error.message : 'Declined compute request',
+          );
+        },
+      )
+      .finally(() => {
+        running--;
+      });
+  });
+  socket.on('error', (error) => {
+    if (/response: (401|403|404)/.test(error.message)) {
+      console.error('Connection denied. Check the URL, project and MCP key.');
+      process.exit(1);
+    }
+    console.warn('Disconnected. Retrying…');
+  });
+  socket.on('close', () => {
+    clearInterval(heartbeat);
+    setTimeout(connect, Math.min(30000, 500 * 2 ** attempts++));
+  });
+}
+if (listenArg)
+  listen(
+    Number(listenArg.slice('--listen='.length)),
+    origin.origin,
+    projectId,
+    token,
+    local,
+  );
+connect();

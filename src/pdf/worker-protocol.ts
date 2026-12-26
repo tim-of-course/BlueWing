@@ -1,5 +1,6 @@
 import type { Sheet } from '../core/types';
-import type { PageText } from './page-text';
+import type { LineMatches, Probe } from './vector-lines';
+import type { PageText, PageMatches } from './page-text';
 
 export interface PdfRenderBounds {
   x: number;
@@ -51,7 +52,9 @@ export type PdfWorkerRequest =
       source: { bytes: Uint8Array } | { length: number };
     }
   | { type: 'import'; id: number; assetId: string; name: string }
-  | { type: 'text'; id: number; sheet: Sheet }
+  | { type: 'text'; id: number; sheet: Sheet; region?: PdfRenderBounds }
+  | { type: 'find'; id: number; sheet: Sheet; needle: string }
+  | { type: 'lines'; id: number; sheet: Sheet; probe: Probe }
   | {
       type: 'render';
       id: number;
@@ -77,7 +80,7 @@ export type PdfWorkerResponse =
   | {
       type: 'result';
       id: number;
-      value: Sheet[] | PageText;
+      value: Sheet[] | PageText | PageMatches | LineMatches;
     }
   | { type: 'range'; rangeId: number; begin: number; end: number }
   | { type: 'fatal'; error: PdfWorkerError }

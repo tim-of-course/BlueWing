@@ -1,7 +1,12 @@
 import type { Sheet } from '../core/types';
 import type { AssetRange } from '../platform/storage-model';
 import type { PerformanceRecorder } from '../performance/recorder';
-import type { RasterImage, RasterPixels } from './worker-protocol';
+import type {
+  PdfRenderBounds,
+  RasterImage,
+  RasterPixels,
+} from './worker-protocol';
+import type { Probe } from './vector-lines';
 import { PdfWorkerClient } from './worker-client';
 
 interface LoadedDocument {
@@ -114,10 +119,26 @@ export class PdfDocuments {
     return this.useDocument(id, (worker) => worker.import(id, name), source);
   }
 
-  text(sheet: Sheet, signal?: AbortSignal) {
+  lines(sheet: Sheet, probe: Probe, signal?: AbortSignal) {
     return this.useDocument(
       sheet.assetId,
-      (worker) => worker.text(sheet, signal),
+      (worker) => worker.lines(sheet, probe, signal),
+      undefined,
+      signal,
+    );
+  }
+  find(sheet: Sheet, needle: string, signal?: AbortSignal) {
+    return this.useDocument(
+      sheet.assetId,
+      (worker) => worker.find(sheet, needle, signal),
+      undefined,
+      signal,
+    );
+  }
+  text(sheet: Sheet, signal?: AbortSignal, region?: PdfRenderBounds) {
+    return this.useDocument(
+      sheet.assetId,
+      (worker) => worker.text(sheet, signal, region),
       undefined,
       signal,
     );

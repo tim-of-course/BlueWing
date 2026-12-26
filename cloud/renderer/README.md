@@ -1,0 +1,25 @@
+# Bluewing device helper
+
+A personal, outbound-only compute process for one hosted project. It can run with the editor closed. It uses PDFium in a worker thread, reads private PDF ranges over HTTPS and returns pixels, text or calculation results to your own agents. It does not run AI models. Closing the process releases its in-memory document cache.
+
+1. Install Node 22.13 or later. Unzip the helper into a private folder.
+2. In Bluewing, open Cloud → Agents. Select the project and create a read-only MCP key. Save it in a private text file outside source control. A key for a different member cannot accept your jobs.
+3. In the unzipped folder run `npm ci --omit=dev`. In Windows PowerShell, `npm.cmd ci --omit=dev` also works.
+4. Run `node build/device.mjs https://YOUR-BLUEWING-URL PROJECT-ID PATH-TO-KEY-FILE`. Cloud → Agents has the command with your actual URL and selected project. The last argument is optional if `BLUEWING_MCP_TOKEN` is set in the process environment.
+5. Keep this window open. Press Ctrl+C to stop. Revoke the key in Cloud → Agents when finished.
+
+Two jobs can run at once by default. Set `BLUEWING_SLOTS` to 1 through 4 before launch to change that. Use one slot on a low-memory laptop. Stop the helper before sharing a machine with someone else.
+
+Only connect to your trusted Bluewing deployment. It can send the helper PDF data and takeoff calculations for the selected project.
+
+## Local desktop MCP clients
+
+The default helper makes outbound connections only. To let desktop agents share its compute pool and receive images directly, add `--listen=45885` at the end of the command. Set the clients' MCP URL to `http://127.0.0.1:45885/mcp`. Use the same private project key as the bearer credential. The key must be restricted to this one project. Use an edit key only if you want these clients to write.
+
+Only loopback connections with the expected Host, a matching bearer token and no browser Origin are accepted. The cloud checks each request, resolves a fixed project revision, authorizes PDF reads, and commits all edits. Local jobs return images or calculations directly. An automatic request can retry via the hosted endpoint. Specify `compute="device"` to prohibit cloud rendering, or `compute="cloud"` for an independent check. Both routes require an internet connection.
+
+## Team compute
+
+An organization owner can issue a **Team helper** key for one project. Run the helper on a trusted computer with this key and no listening port. Other members can explicitly select `compute="team"` for that project's live PDF and estimate requests. A team computer can read the PDF and see live project information included in those jobs. Automatic mode never lends a teammate's computer. Private workspace jobs and preview commands are excluded.
+
+To stop sharing, revoke the team key in Cloud → Agents or close the helper.

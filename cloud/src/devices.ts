@@ -1,0 +1,266 @@
+import type { DeviceRequest, Job } from '../../src/cloud/jobs';
+import type { LiveNotice } from '../../src/cloud/protocol';
+import { uid, type Actor, type Env } from './common';
+
+export type Device = 'watch' | 'web' | 'helper' | 'team';
+interface Attachment {
+  device: Device;
+  member: string;
+  key: string;
+  ready: boolean;
+  capacity: number;
+}
+interface Lease {
+  socket: WebSocket;
+  resolve: (bytes: ArrayBuffer | null) => void;
+}
+export interface DeviceReply {
+  source: 'web' | 'helper' | 'team';
+  bytes: ArrayBuffer;
+}
+const attachment = (socket: WebSocket) =>
+  socket.deserializeAttachment() as Attachment;
+const online = (socket: WebSocket) => socket.readyState === WebSocket.OPEN;
+
+export class Devices {
+  private readonly pending = new Map<string, Lease>();
+  private readonly work = new Map<string, Promise<DeviceReply | null>>();
+  private readonly queues = new Map<string, Set<() => void>>();
+  constructor(
+    private readonly ctx: DurableObjectState,
+    private readonly env: Env,
+  ) {
+    ctx.setWebSocketAutoResponse(
+      new WebSocketRequestResponsePair('ping', 'pong'),
+    );
+  }
+  // All fields are supplied by the authenticated Worker, never by a socket message.
+  connect(actor: Pick<Actor, 'id' | 'key'>, device: Device) {
+    const tag = device === 'team' ? 'team' : 'member:' + actor.id;
+    if (this.ctx.getWebSockets(tag).length >= 20)
+      return new Response('Too many connections', { status: 429 });
+    const pair = new WebSocketPair();
+    this.ctx.acceptWebSocket(pair[1], tag === device ? [tag] : [tag, device]);
+    pair[1].serializeAttachment({
+      device,
+      member: actor.id,
+      key: actor.key,
+      ready: device === 'helper' || device === 'team',
+      capacity: 1,
+    } satisfies Attachment);
+    return new Response(null, { status: 101, webSocket: pair[0] });
+  }
+  private async valid(socket: WebSocket) {
+    const { key, member } = attachment(socket);
+    const valid = await this.env.DIRECTORY.prepare(
+      `SELECT 1 FROM credentials c JOIN members m ON m.id=c.member_id
+      WHERE c.id=? AND c.member_id=? AND c.expires>unixepoch() AND m.disabled=0`,
+    )
+      .bind(key, member)
+      .first();
+    if (!valid) this.close(socket);
+    return !!valid;
+  }
+  async broadcast(message: LiveNotice, member?: string) {
+    const text = JSON.stringify(message);
+    const sockets = member
+      ? this.ctx.getWebSockets('member:' + member)
+      : this.ctx.getWebSockets();
+    await Promise.all(
+      sockets
+        .filter((s) => ['web', 'watch'].includes(attachment(s).device))
+        .map(async (socket) => {
+          try {
+            if (await this.valid(socket)) socket.send(text);
+          } catch {
+            this.close(socket);
+          }
+        }),
+    );
+  }
+  status(actor: Actor) {
+    return [
+      ...this.ctx.getWebSockets('member:' + actor.id),
+      ...this.ctx.getWebSockets('team'),
+    ].map((socket) => {
+      const { device, ready, capacity } = attachment(socket);
+      return { device, ready, capacity, inFlight: this.busy(socket) };
+    });
+  }
+  private busy(socket: WebSocket) {
+    return Array.from(this.pending.values()).filter((p) => p.socket === socket)
+      .length;
+  }
+  run(
+    actor: Actor,
+    job: Job,
+    fingerprint: string,
+    deviceOnly: boolean,
+    team: boolean,
+  ): Promise<DeviceReply | null> {
+    const key =
+      actor.id +
+      ':' +
+      fingerprint +
+      ':' +
+      String(deviceOnly) +
+      ':' +
+      String(team);
+    const pending = this.work.get(key);
+    if (pending) return pending;
+    if (this.work.size >= 64) return Promise.resolve(null);
+    const result = this.dispatch(
+      actor,
+      job,
+      fingerprint,
+      Date.now() + (deviceOnly ? 3500 : 250),
+      team,
+    ).finally(() => {
+      this.work.delete(key);
+    });
+    this.work.set(key, result);
+    return result;
+  }
+  private wake(member: string) {
+    const next = this.queues.get(member)?.values().next().value;
+    next?.();
+  }
+  private async dispatch(
+    actor: Actor,
+    job: Job,
+    fingerprint: string,
+    until: number,
+    team: boolean,
+  ): Promise<DeviceReply | null> {
+    // Never lend a coworker's machine or trust their pixels. A helper can stay
+    // awake independently of the browser and gets first refusal.
+    const queue = team ? 'team' : actor.id;
+    const sockets = this.ctx.getWebSockets(
+      team ? 'team' : 'member:' + actor.id,
+    );
+    let saturated = false;
+    for (const source of team
+      ? (['team'] as const)
+      : (['helper', 'web'] as const)) {
+      for (const socket of sockets) {
+        const { device, ready, capacity } = attachment(socket);
+        if (device !== source || !ready || !online(socket)) continue;
+        if (
+          source === 'web' &&
+          job.task.kind === 'image' &&
+          job.task.dimension > 3072
+        )
+          continue;
+        if (this.busy(socket) >= capacity) {
+          saturated = true;
+          continue;
+        }
+        if (!(await this.valid(socket))) continue;
+        const current = attachment(socket);
+        if (!current.ready || !online(socket)) continue;
+        if (this.busy(socket) >= current.capacity) {
+          saturated = true;
+          continue;
+        }
+        const jobId = uid();
+        const message = JSON.stringify({
+          kind: 'compute',
+          jobId,
+          job,
+          fingerprint,
+        } satisfies DeviceRequest);
+        if (message.length > 4_000_000) return null;
+        const bytes = await new Promise<ArrayBuffer | null>((resolve) => {
+          const timer = setTimeout(
+            () => {
+              finish(null);
+            },
+            source === 'web' ? 2400 : 6500,
+          );
+          const finish = (data: ArrayBuffer | null) => {
+            clearTimeout(timer);
+            this.pending.delete(jobId);
+            resolve(data);
+            this.wake(queue);
+          };
+          this.pending.set(jobId, { socket, resolve: finish });
+          try {
+            socket.send(message);
+          } catch {
+            finish(null);
+          }
+        });
+        if (bytes) return { source, bytes };
+        return null;
+      }
+    }
+    // Let short bursts drain on the user's machine. No polling and no delay
+    // on a cold project with no device. Bound queue memory for large models.
+    const wait = until - Date.now();
+    if (saturated && wait > 0 && job.task.kind !== 'calculate') {
+      const line = this.queues.get(queue) ?? new Set<() => void>();
+      if (line.size >= 16) return null;
+      this.queues.set(queue, line);
+      const ready = await new Promise<boolean>((resolve) => {
+        const remove = () => {
+          line.delete(resume);
+          if (!line.size) this.queues.delete(queue);
+        };
+        const resume = () => {
+          clearTimeout(timer);
+          remove();
+          resolve(true);
+        };
+        const timer = setTimeout(() => {
+          remove();
+          resolve(false);
+        }, wait);
+        line.add(resume);
+      });
+      if (ready) return this.dispatch(actor, job, fingerprint, until, team);
+    }
+    return null;
+  }
+  message(socket: WebSocket, data: string | ArrayBuffer) {
+    const current = attachment(socket);
+    if (current.device === 'watch') return;
+    if (typeof data === 'string' && data.startsWith('ready:')) {
+      const capacity = Number(data.slice(6));
+      if (
+        Number.isInteger(capacity) &&
+        capacity >= 0 &&
+        capacity <= (current.device === 'web' ? 1 : 4)
+      )
+        socket.serializeAttachment({
+          ...current,
+          ready: capacity > 0,
+          capacity,
+        });
+      return;
+    }
+    if (typeof data !== 'string' && data.byteLength > 8_000_036) {
+      this.close(socket);
+      return;
+    }
+    const key =
+      typeof data === 'string'
+        ? data
+        : new TextDecoder().decode(data.slice(0, 36));
+    const lease = this.pending.get(key);
+    if (lease?.socket === socket)
+      lease.resolve(
+        typeof data === 'string' || data.byteLength <= 36
+          ? null
+          : data.slice(36),
+      );
+  }
+  close(socket: WebSocket) {
+    for (const lease of this.pending.values())
+      if (lease.socket === socket) lease.resolve(null);
+    try {
+      socket.close(1000, 'Disconnected');
+    } catch {
+      /* The peer may have already gone away. */
+    }
+  }
+}

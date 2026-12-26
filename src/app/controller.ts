@@ -35,6 +35,14 @@ import {
   type DrawingVisibility,
 } from './visibility';
 
+function firstSheet(project: Project | null | undefined) {
+  return (
+    Object.values(project?.sheets ?? {}).sort(
+      (a, b) => (a.order ?? a.pageIndex) - (b.order ?? b.pageIndex),
+    )[0]?.id ?? null
+  );
+}
+
 export function createWorkspace(
   app = new Application(isTauri()),
 ): WorkspaceController {
@@ -44,6 +52,7 @@ export function createWorkspace(
     app.disposeConstructionRenderer();
     app.pageImages.clear();
     void app.pdf.clear();
+    void app.cloud?.close();
   });
   const [cliConnection, setCliConnection] = createSignal(app.cliConnection);
   const [lastCliContact, setLastCliContact] = createSignal(app.lastCliContact, {
@@ -76,6 +85,7 @@ export function createWorkspace(
   let openedPath: string | null = null;
   let openedSession: Application['session'] = null;
   function readRecentProjects(): { path: string; name: string }[] {
+    if (app.cloud) return app.cloud.projects.slice(0, 10);
     try {
       const paths: unknown = JSON.parse(
         localStorage.getItem('bluewing.recentProjects') ?? '[]',
@@ -101,6 +111,7 @@ export function createWorkspace(
       ...recentProjects().filter((item) => item.path !== path),
     ].slice(0, 10);
     setRecentProjects(paths);
+    if (app.cloud) return;
     try {
       localStorage.setItem('bluewing.recentProjects', JSON.stringify(paths));
     } catch {
@@ -406,14 +417,12 @@ export function createWorkspace(
         setSelection([]);
         setActiveGroupId(null);
         setDrawingGroupId(null);
-        setActiveSheetId(Object.keys(current?.sheets ?? {})[0] ?? null);
+        setActiveSheetId(firstSheet(current));
         publishedId = current?.id ?? null;
       } else {
         setSelection((ids) => ids.filter((id) => current?.geometries[id]));
         setActiveSheetId((id) =>
-          id && current?.sheets[id]
-            ? id
-            : (Object.keys(current?.sheets ?? {})[0] ?? null),
+          id && current?.sheets[id] ? id : firstSheet(current),
         );
         setActiveGroupId((id) => (id && current?.groups[id] ? id : null));
         setDrawingGroupId((id) => (id && current?.groups[id] ? id : null));
@@ -590,7 +599,7 @@ export function createWorkspace(
       setActiveSheetId(
         context.sheetId && current?.sheets[context.sheetId]
           ? context.sheetId
-          : (Object.keys(current?.sheets ?? {})[0] ?? null),
+          : firstSheet(current),
       );
       setSelection(context.selection.filter((id) => current?.geometries[id]));
       setActiveGroupId(
@@ -813,12 +822,16 @@ export function createWorkspace(
     canRedo,
     observe: () => app.observe(),
     setDraftPending(pending) {
+      const finished = app.draftPending && !pending;
       app.draftPending = pending;
+      if (finished) app.cloud?.catchUp();
     },
     async createProject(name) {
       const path = app.native
         ? await chooseProject(true, name)
-        : `browser:${crypto.randomUUID()}`;
+        : app.cloud
+          ? crypto.randomUUID()
+          : `browser:${crypto.randomUUID()}`;
       if (path) {
         await command('project.create', { name, path });
         openedPath = path;
@@ -827,6 +840,10 @@ export function createWorkspace(
       }
     },
     async openProject() {
+      if (app.cloud) {
+        app.cloud.show();
+        return;
+      }
       const path = app.native
         ? await chooseProject(false)
         : (app.recentBrowserProject ?? recentProjects()[0]?.path);

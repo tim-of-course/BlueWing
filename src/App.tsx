@@ -14,7 +14,8 @@ import {
   annotationName,
   type AnnotationKind,
 } from './core/annotations';
-import type { DrawingTool } from './app/contracts';
+import type { DrawingTool, WorkspaceController } from './app/contracts';
+import type { JSX } from '@solidjs/web';
 import TakeoffControls from './components/TakeoffControls';
 import DrawingCanvas from './components/canvas/DrawingCanvas';
 import GroupInspector from './components/GroupInspector';
@@ -82,7 +83,10 @@ const groupColors = [
   '#f43f5e',
   '#84cc16',
 ];
-export default function App(props: { application?: Application }) {
+export default function App(props: {
+  application?: Application;
+  cloudMenu?: (controller: WorkspaceController) => JSX.Element;
+}) {
   const controller = createWorkspace(untrack(() => props.application));
   const panels = {
     sheets: createPanelPreferences('sheets'),
@@ -628,6 +632,7 @@ export default function App(props: { application?: Application }) {
         <button
           type="button"
           disabled={handoffLoading()}
+          aria-label={props.cloudMenu ? 'Open handoff document' : undefined}
           title="View a read-only takeoff report someone sent you"
           onClick={() => {
             setHandoffLoading(true);
@@ -643,7 +648,9 @@ export default function App(props: { application?: Application }) {
         >
           {handoffLoading()
             ? 'Opening handoff document…'
-            : 'Open handoff document'}
+            : props.cloudMenu
+              ? 'Handoff'
+              : 'Open handoff document'}
         </button>
         <Show when={controller.recentProjects().length > 0}>
           <select
@@ -748,16 +755,23 @@ export default function App(props: { application?: Application }) {
         >
           Assemblies
         </button>
-        <button
-          type="button"
-          title="Install a Bluewing web release from a manifest URL"
-          onClick={(event) => {
-            updateOpener = event.currentTarget;
-            setUpdateOpen(true);
-          }}
+        <Show
+          when={props.cloudMenu}
+          fallback={
+            <button
+              type="button"
+              title="Install a Bluewing web release from a manifest URL"
+              onClick={(event) => {
+                updateOpener = event.currentTarget;
+                setUpdateOpen(true);
+              }}
+            >
+              Updates
+            </button>
+          }
         >
-          Updates
-        </button>
+          {(menu) => menu()(controller)}
+        </Show>
       </header>
       <Show when={error() || controller.error()}>
         <div class="error-banner" role="alert">
@@ -1448,6 +1462,7 @@ export default function App(props: { application?: Application }) {
           </div>
         </Show>
         <Wingman
+          cloud={props.application?.cloud}
           preferences={panels.wingman}
           temporarilyCollapsed={
             panels.wingman.pinned() && !displayed().has('wingman')
@@ -1601,6 +1616,7 @@ export default function App(props: { application?: Application }) {
         {(target) => (
           <SheetNamesDialog
             sheets={target.sheets}
+            hosted={!!props.cloudMenu}
             expected={target.expected}
             controller={controller}
             onClose={() => setSheetNamesDialog(null)}

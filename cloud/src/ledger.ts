@@ -1,0 +1,529 @@
+import { commandRegistry } from '../../src/core/commands';
+import {
+  applyChanges,
+  ProjectConflictError,
+  ProjectSession,
+  type RevisionChange,
+} from '../../src/core/session';
+import type { Project, CommandCall } from '../../src/core/types';
+import type { Edit, EditResult, ProjectSync } from '../../src/cloud/protocol';
+import {
+  fields,
+  hash,
+  id,
+  integer,
+  now,
+  Problem,
+  requireThat,
+  requireWrite,
+  str,
+  type Actor,
+} from './common';
+
+export type Outcome<T> =
+  | { ok: true; value: T }
+  | { ok: false; status: number; message: string; details?: unknown };
+export function unwrap<T>(reply: Outcome<T>): T {
+  if (!reply.ok) throw new Problem(reply.status, reply.message, reply.details);
+  return reply.value;
+}
+export async function attempt<T>(
+  action: () => T | Promise<T>,
+): Promise<Outcome<T>> {
+  try {
+    return { ok: true, value: await action() };
+  } catch (error) {
+    if (error instanceof Problem)
+      return {
+        ok: false,
+        status: error.status,
+        message: error.message,
+        details: error.details,
+      };
+    if (error instanceof ProjectConflictError)
+      return {
+        ok: false,
+        status: 409,
+        message: error.message,
+        details: {
+          code: error.code,
+          projectId: error.projectId,
+          revision: error.revision,
+          conflicts: error.conflicts?.slice(0, 8),
+        },
+      };
+    console.error(
+      'Room operation failed',
+      error instanceof Error ? error.stack : 'Unknown failure',
+    );
+    return {
+      ok: false,
+      status: 500,
+      message:
+        'Could not commit the request. Retry with the same operation ID.',
+    };
+  }
+}
+export async function command<T>(action: () => T | Promise<T>): Promise<T> {
+  try {
+    return await action();
+  } catch (error) {
+    if (error instanceof ProjectConflictError || error instanceof Problem)
+      throw error;
+    throw new Problem(
+      400,
+      error instanceof Error ? error.message : 'Invalid command',
+    );
+  }
+}
+
+// SQLite KV values have a per-row limit. Split large snapshots and patches,
+// leaving small, common edits as a single synchronous write.
+const chunk = 400_000;
+const checkpointInterval = 64;
+const historyLength = 50;
+const historyBudget = 4_000_000;
+const projectLimit = 8_000_000;
+function write(
+  kv: SyncKvStorage,
+  key: string,
+  text: string,
+  limit = projectLimit,
+) {
+  requireThat(
+    text.length <= limit,
+    413,
+    'Project or operation exceeds the pilot size limit',
+  );
+  if (text.length <= chunk) {
+    kv.put(key, text);
+    return;
+  }
+  const count = Math.ceil(text.length / chunk);
+  kv.put(key, count);
+  for (let i = 0; i < count; i++)
+    kv.put(key + ':' + String(i), text.slice(i * chunk, (i + 1) * chunk));
+}
+function save(
+  kv: SyncKvStorage,
+  key: string,
+  value: unknown,
+  limit = projectLimit,
+) {
+  write(kv, key, JSON.stringify(value), limit);
+}
+function raw(kv: SyncKvStorage, key: string) {
+  const value = kv.get<number | string>(key);
+  requireThat(value !== undefined, 500, 'Project journal is incomplete');
+  let text = '';
+  if (typeof value === 'string') text = value;
+  else
+    for (let i = 0; i < value; i++) {
+      const part = kv.get<string>(key + ':' + String(i));
+      requireThat(part !== undefined, 500, 'Project snapshot is incomplete');
+      text += part;
+    }
+  return text;
+}
+function read(kv: SyncKvStorage, key: string): unknown {
+  return JSON.parse(raw(kv, key)) as unknown;
+}
+
+interface Receipt {
+  digest: string;
+  value: unknown;
+}
+interface Audit {
+  revision: number;
+  by: string;
+  actorId: string;
+  command: string;
+  at: number;
+  source: Actor['kind'];
+}
+export type Operation = { key: string; digest: string };
+export async function operation(
+  actor: Actor,
+  operationId: string,
+  payload: unknown,
+): Promise<Operation> {
+  const token = id(operationId, 'operationId');
+  return {
+    key: 'op:' + actor.id + ':' + token,
+    digest: await hash(JSON.stringify(payload)),
+  };
+}
+
+export function verifyEdit(edit: Edit, agent: boolean) {
+  integer(edit.expectedRevision, 'expectedRevision');
+  id(edit.operationId, 'operationId');
+  if (edit.takeoffId !== undefined) str(edit.takeoffId, 'takeoffId');
+  const check = (call: CommandCall, child: boolean) => {
+    const name = str(call.name, 'command name');
+    const definition = commandRegistry.find((c) => c.name === name);
+    requireThat(
+      definition?.mutates &&
+        !name.startsWith('branch.') &&
+        !(child && name === 'batch'),
+      400,
+      'Send only project edits here',
+    );
+    if (agent)
+      requireThat(
+        !name.startsWith('history.') && name !== 'sheet.put',
+        403,
+        'Use the editor for PDF source changes and undo',
+      );
+  };
+  check(edit, false);
+  if (edit.name === 'batch') {
+    const { commands } = fields(edit.payload);
+    const maximum =
+      !agent &&
+      Array.isArray(commands) &&
+      commands.every((call: unknown) => fields(call).name === 'sheet.put')
+        ? 2000
+        : 300;
+    requireThat(
+      Array.isArray(commands) &&
+        commands.length >= 1 &&
+        commands.length <= maximum,
+      400,
+      `Pass 1 to ${String(maximum)} edits in a batch`,
+    );
+    for (const call of commands)
+      check(fields(call) as unknown as CommandCall, true);
+  }
+}
+
+export class Ledger {
+  readonly kv: SyncKvStorage;
+  private active: ProjectSession | undefined;
+  private sizes: number[] = [];
+  private sizeBound = 0;
+  private tail = Promise.resolve();
+  constructor(readonly storage: DurableObjectStorage) {
+    this.kv = storage.kv;
+  }
+  // Serialize only this head's decisions. No render or client lease may run here.
+  run<T>(action: () => Promise<T> | T): Promise<Outcome<T>> {
+    const pending = this.tail.then(() => attempt(action));
+    this.tail = pending.then((outcome) => {
+      if (
+        !outcome.ok &&
+        this.active?.observation.expectedRevision !== this.revision
+      )
+        this.active = undefined;
+    });
+    return pending;
+  }
+  get revision() {
+    return this.kv.get<number>('revision');
+  }
+  initialize(project: Project) {
+    if (this.revision !== undefined) return;
+    requireThat(
+      project.revision === 0,
+      409,
+      'Project must start at revision zero',
+    );
+    const session = new ProjectSession(project);
+    const initial = session.serializeProject();
+    this.storage.transactionSync(() => {
+      write(this.kv, 'snapshot:0', initial);
+      this.kv.put('revision', 0);
+    });
+    this.sizeBound = initial.length;
+    this.sizes = [];
+    this.active = session;
+  }
+  changes(after: number, end: number) {
+    const updates: RevisionChange[] = [];
+    for (let i = after + 1; i <= end; i++)
+      updates.push(read(this.kv, 'edit:' + String(i)) as RevisionChange);
+    return updates;
+  }
+  snapshot(revision: number) {
+    if (revision === this.active?.observation.expectedRevision)
+      return this.active.project;
+    const start = revision - (revision % checkpointInterval);
+    const project = read(this.kv, 'snapshot:' + String(start)) as Project;
+    for (let i = start + 1; i <= revision; i++) {
+      const edit = read(this.kv, 'edit:' + String(i)) as RevisionChange;
+      applyChanges(project, edit.changes, edit.direction);
+      project.revision = i;
+    }
+    return project;
+  }
+  get session() {
+    if (!this.active) {
+      const revision = this.revision;
+      requireThat(revision !== undefined, 404, 'Project not initialized');
+      const session = new ProjectSession(this.snapshot(revision));
+      this.sizeBound = session.serializeProject().length;
+      this.sizes = [];
+      const recent: RevisionChange[] = [];
+      let budget = historyBudget;
+      for (let i = revision; i > 0 && recent.length < historyLength; i--) {
+        const text = raw(this.kv, 'edit:' + String(i));
+        if (text.length > budget) break;
+        recent.unshift(JSON.parse(text) as RevisionChange);
+        this.sizes.unshift(text.length);
+        budget -= text.length;
+      }
+      session.restoreHistory(recent);
+      this.active = session;
+    }
+    return this.active;
+  }
+  sync(actor: Actor, after: number): ProjectSync {
+    const session = this.session;
+    const revision = session.observation.expectedRevision;
+    const { undo, redo } = session.history;
+    const history = {
+      undo: undo.at(-1)?.origin === actor.id ? undo : [],
+      redo: redo.at(-1)?.origin === actor.id ? redo : [],
+    };
+    return after < 0 || after > revision || revision - after > this.sizes.length
+      ? { revision, snapshot: session.project, history }
+      : { revision, changes: this.changes(after, revision), history };
+  }
+  recent(after: number) {
+    const end = this.session.observation.expectedRevision;
+    const result: Audit[] = [];
+    for (let i = Math.max(1, after + 1, end - 99); i <= end; i++) {
+      const event = this.kv.get<Audit>('audit:' + String(i));
+      if (event) result.push(event);
+    }
+    return result;
+  }
+  changedRecords(after: number, offset: number, limit: number) {
+    const revision = this.session.observation.expectedRevision;
+    requireThat(after <= revision, 409, 'Start at an existing revision', {
+      revision,
+    });
+    const changes = [];
+    let next: { after: number; offset: number } | null = null;
+    let remaining = limit,
+      readBudget = 1_000_000;
+    for (let i = after + 1; i <= revision; i++) {
+      const text = raw(this.kv, 'edit:' + String(i));
+      readBudget -= text.length;
+      const {
+        changes: edit,
+        direction,
+        action,
+      } = JSON.parse(text) as RevisionChange;
+      const rows: {
+        collection: string;
+        id: string;
+        action: 'add' | 'delete' | 'change';
+      }[] = [];
+      const previous = direction === 'after' ? 'before' : 'after';
+      for (const item of edit.records) {
+        rows.push({
+          collection: item.collection,
+          id: item.id,
+          action:
+            item[previous] === undefined
+              ? 'add'
+              : item[direction] === undefined
+                ? 'delete'
+                : 'change',
+        });
+        if (item.nested)
+          for (const key of ['construction', 'review'] as const) {
+            for (const row of item.nested[key]?.records ?? [])
+              rows.push({
+                collection: row.collection,
+                id: row.id,
+                action:
+                  row[previous] === undefined
+                    ? 'add'
+                    : row[direction] === undefined
+                      ? 'delete'
+                      : 'change',
+              });
+          }
+      }
+      for (const key of ['construction', 'review'] as const) {
+        for (const row of edit[key]?.records ?? [])
+          rows.push({
+            collection: row.collection,
+            id: row.id,
+            action:
+              row[previous] === undefined
+                ? 'add'
+                : row[direction] === undefined
+                  ? 'delete'
+                  : 'change',
+          });
+      }
+      for (const key of [
+        'standardSizes',
+        'allowSpecialOrderStuds',
+        'notes',
+        'categoryColors',
+        'name',
+      ] as const) {
+        if (key === 'name' ? edit.beforeName !== edit.afterName : edit[key])
+          rows.push({ collection: 'project', id: key, action: 'change' });
+      }
+      const start = i === after + 1 ? offset : 0;
+      requireThat(start <= rows.length, 400, 'Invalid offset');
+      const records = rows.slice(start, start + remaining);
+      remaining -= records.length;
+      changes.push({ revision: i, command: edit.label, action, records });
+      if (start + records.length < rows.length) {
+        next = { after: i - 1, offset: start + records.length };
+        break;
+      }
+      if (!remaining || readBudget <= 0 || changes.length >= 12) {
+        if (i < revision) next = { after: i, offset: 0 };
+        break;
+      }
+    }
+    return { revision, changes, next };
+  }
+  replay(op: Operation): unknown {
+    if (!this.kv.get(op.key)) return;
+    const receipt = read(this.kv, op.key) as Receipt;
+    requireThat(
+      receipt.digest === op.digest,
+      409,
+      'Operation ID was already used with different arguments',
+    );
+    return receipt.value;
+  }
+  commit<T>(actor: Actor, op: Operation, value: T, extra?: () => void): T {
+    const session = this.session;
+    const revision = session.observation.expectedRevision;
+    const saved = this.revision;
+    this.storage.transactionSync(() => {
+      if (saved !== revision) {
+        const entry = session.lastChange;
+        requireThat(
+          saved !== undefined &&
+            revision === saved + 1 &&
+            entry?.revision === revision,
+          500,
+          'Unexpected revision',
+        );
+        const change = JSON.stringify(entry);
+        write(this.kv, 'edit:' + String(revision), change, historyBudget);
+        this.sizes.push(change.length);
+        let length = this.sizes.reduce((a, b) => a + b, 0);
+        while (this.sizes.length > historyLength || length > historyBudget)
+          length -= this.sizes.shift() ?? 0;
+        session.retainHistory(this.sizes.length);
+        this.kv.put('audit:' + String(revision), {
+          revision,
+          actorId: actor.id,
+          by: actor.name,
+          at: now(),
+          source: actor.kind,
+          command:
+            entry.action === 'edit'
+              ? entry.changes.label
+              : 'history.' + entry.action,
+        } satisfies Audit);
+        // A patch includes all new values. Reuse a conservative size estimate
+        // on small edits and check the exact snapshot before crossing the cap.
+        this.sizeBound += change.length * 2 + 128;
+        if (
+          revision % checkpointInterval === 0 ||
+          this.sizeBound > projectLimit
+        ) {
+          const text = session.serializeProject();
+          requireThat(
+            text.length <= projectLimit,
+            413,
+            'Project exceeds the pilot size limit. Split this project before adding more content.',
+          );
+          this.sizeBound = text.length;
+          if (revision % checkpointInterval === 0)
+            write(this.kv, 'snapshot:' + String(revision), text);
+        }
+        this.kv.put('revision', revision);
+      }
+      save(this.kv, op.key, { digest: op.digest, value }, 1_500_000);
+      extra?.();
+    });
+    return value;
+  }
+  async edit(
+    actor: Actor,
+    edit: Edit,
+    beforeCommit?: (change: RevisionChange) => Promise<void>,
+  ): Promise<EditResult> {
+    requireWrite(actor);
+    verifyEdit(edit, actor.kind !== 'session');
+    const op = await operation(actor, edit.operationId, edit);
+    const prior = this.replay(op) as EditResult | undefined;
+    if (prior) return { ...prior, replayed: true };
+    const session = this.session;
+    if (actor.kind !== 'session')
+      requireThat(
+        edit.expectedRevision === session.observation.expectedRevision,
+        409,
+        'Stale revision. Read the latest state and check scale and dependencies before retrying.',
+        { revision: session.observation.expectedRevision },
+      );
+    const revision = session.observation.expectedRevision;
+    if (
+      edit.expectedRevision < revision &&
+      revision - edit.expectedRevision <= this.sizes.length
+    ) {
+      const intervening = this.changes(edit.expectedRevision, revision);
+      requireThat(
+        !intervening.some(
+          ({ changes }) =>
+            changes.standardSizes ||
+            changes.records.some(
+              (record) =>
+                record.collection === 'sheets' ||
+                record.collection === 'recipes',
+            ),
+        ),
+        409,
+        'Sheets, scale or assembly definitions changed while you were editing. Review the latest version and try again.',
+        { revision },
+      );
+    }
+    if (edit.name.startsWith('history.')) {
+      const stack =
+        edit.name === 'history.undo'
+          ? session.history.undo
+          : session.history.redo;
+      requireThat(
+        stack.at(-1)?.origin === actor.id,
+        409,
+        'Another editor made the latest change.',
+      );
+    }
+    const result = await command(() =>
+      session.dispatchWithoutProject({
+        projectId: session.observation.projectId,
+        expectedRevision: edit.expectedRevision,
+        name: edit.name,
+        payload: edit.payload,
+        ...(edit.takeoffId ? { takeoffId: edit.takeoffId } : {}),
+        historyActor: actor.id,
+        origin: actor.kind === 'session' ? 'ui' : 'cli',
+      }),
+    );
+    if (result.changed && beforeCommit) {
+      const entry = session.lastChange;
+      if (entry) await beforeCommit(entry);
+    }
+    if (
+      actor.kind !== 'session' &&
+      JSON.stringify(result.data ?? null).length > 80_000
+    )
+      result.data = 'Saved. Read the updated records with project_read.';
+    return this.commit(actor, op, {
+      revision: session.observation.expectedRevision,
+      result,
+    });
+  }
+}

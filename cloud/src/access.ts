@@ -1,0 +1,329 @@
+import { createLibrary, validateLibrary } from '../../src/core/assemblies';
+import type {
+  Account,
+  Connection,
+  Directory,
+  Member,
+  ProjectInfo,
+} from '../../src/cloud/protocol';
+import {
+  body,
+  hash,
+  id,
+  json,
+  now,
+  Problem,
+  requireThat,
+  requireWrite,
+  secret,
+  str,
+  uid,
+  type Actor,
+  type Env,
+} from './common';
+
+const cookieName = '__Host-bluewing';
+const month = 30 * 86400;
+
+export function sameSite(request: Request) {
+  if (!['GET', 'HEAD'].includes(request.method)) {
+    requireThat(
+      request.headers.get('origin') === new URL(request.url).origin,
+      403,
+      'Open Bluewing to perform this action',
+    );
+  }
+}
+export async function limit(binding: RateLimit, key: string) {
+  requireThat(
+    (await binding.limit({ key })).success,
+    429,
+    'Too many requests. Try again in a minute.',
+  );
+}
+export async function authenticate(
+  env: Env,
+  kind: Actor['kind'] | 'login',
+  handle: string,
+): Promise<Actor> {
+  const digest = kind === 'grant' ? handle : await hash(handle);
+  const result = await env.DIRECTORY.prepare(
+    `SELECT m.id, m.name, m.role, o.id AS orgId, o.name AS orgName,
+    c.id AS key, c.kind, c.project_id AS projectId, c.writable,c.compute_only AS computeOnly
+    FROM credentials c JOIN members m ON c.member_id=m.id JOIN organizations o ON m.org_id=o.id
+    WHERE c.${kind === 'grant' ? 'id' : 'digest'}=? AND c.kind=? AND c.expires>unixepoch() AND m.disabled=0`,
+  )
+    .bind(digest, kind)
+    .first<Omit<Actor, 'writable'> & { writable: number }>();
+  requireThat(result, 401, 'Sign in again or request a fresh access key.');
+  return { ...result, writable: result.writable === 1 };
+}
+export async function session(env: Env, request: Request) {
+  const cookie = request.headers
+    .get('cookie')
+    ?.split(';')
+    .map((c) => c.trim())
+    .find((c) => c.startsWith(cookieName + '='));
+  requireThat(cookie, 401, 'Sign in to Bluewing');
+  return authenticate(env, 'session', cookie.slice(cookieName.length + 1));
+}
+export function account({ id, name, role, orgId, orgName }: Actor): Account {
+  return { id, name, role, orgId, orgName };
+}
+function cookie(token: string, seconds: number) {
+  return `${cookieName}=${token}; HttpOnly; Secure; Path=/; SameSite=Lax; Max-Age=${String(seconds)}`;
+}
+export async function login(env: Env, request: Request) {
+  const { key } = await body(request, 2048);
+  const result = await signIn(env, request, key);
+  return json(result.account, 200, { 'set-cookie': result.cookie });
+}
+export async function signIn(env: Env, request: Request, key: unknown) {
+  await limit(
+    env.LOGIN_LIMIT,
+    request.headers.get('cf-connecting-ip') ?? 'local',
+  );
+  const caller = await authenticate(env, 'login', str(key, 'access key'));
+  const sid = secret('bws_');
+  await env.DIRECTORY.batch([
+    env.DIRECTORY.prepare(
+      'DELETE FROM credentials WHERE member_id=? AND expires<=unixepoch()',
+    ).bind(caller.id),
+    env.DIRECTORY.prepare(
+      "INSERT INTO credentials (id,member_id,kind,digest,label,writable,expires) VALUES (?,?,'session',?,'Web',1,?)",
+    ).bind(uid(), caller.id, await hash(sid), now() + month),
+  ]);
+  return { account: account(caller), cookie: cookie(sid, month) };
+}
+export async function checkProject(
+  env: Env,
+  actor: Actor,
+  projectId: string,
+  upload = false,
+) {
+  requireThat(
+    !actor.projectId || actor.projectId === projectId,
+    403,
+    'Connection is scoped to a different project',
+  );
+  const result = await env.DIRECTORY.prepare(
+    'SELECT id,name,revision,updated FROM projects WHERE id=? AND org_id=? AND (ready=1 OR (ready=0 AND revision=-1 AND creator=?))',
+  )
+    .bind(
+      projectId,
+      actor.orgId,
+      upload && actor.kind === 'session' ? actor.id : null,
+    )
+    .first<ProjectInfo>();
+  requireThat(result, 404, 'Project not found');
+  return result;
+}
+/** Recheck inside the mutation queue. A request may have waited behind other writers. */
+export async function checkWriter(env: Env, actor: Actor, projectId: string) {
+  requireWrite(actor);
+  const valid = await env.DIRECTORY.prepare(
+    `SELECT 1 FROM credentials c JOIN members m ON m.id=c.member_id
+    JOIN projects p ON p.org_id=m.org_id
+    WHERE p.id=? AND p.ready=1 AND m.org_id=? AND m.id=? AND c.id=? AND m.disabled=0 AND m.role!='viewer'
+    AND c.writable=1 AND (c.project_id IS NULL OR c.project_id=p.id) AND c.expires>unixepoch()`,
+  )
+    .bind(projectId, actor.orgId, actor.id, actor.key)
+    .first();
+  requireThat(valid, 403, 'Write access is no longer available');
+}
+/** An activity request can have been asleep when membership was revoked. */
+export async function checkReader(env: Env, actor: Actor, projectId: string) {
+  const valid = await env.DIRECTORY.prepare(
+    `SELECT 1 FROM credentials c JOIN members m ON m.id=c.member_id
+    JOIN projects p ON p.org_id=m.org_id
+    WHERE p.id=? AND p.ready=1 AND m.org_id=? AND m.id=? AND c.id=? AND m.disabled=0 AND c.compute_only=0
+    AND (c.project_id IS NULL OR c.project_id=p.id) AND c.expires>unixepoch()`,
+  )
+    .bind(projectId, actor.orgId, actor.id, actor.key)
+    .first();
+  requireThat(valid, 403, 'This connection no longer has project access');
+}
+export function listProjects(env: Env, actor: Actor) {
+  return env.DIRECTORY.prepare(
+    'SELECT id,name,revision,updated FROM projects WHERE org_id=? AND ready=1 AND (? IS NULL OR id=?) ORDER BY updated DESC, name',
+  )
+    .bind(actor.orgId, actor.projectId, actor.projectId)
+    .all<ProjectInfo>()
+    .then((r) => r.results);
+}
+async function directory(env: Env, actor: Actor): Promise<Directory> {
+  const [projects, members, connections, storage] = await Promise.all([
+    listProjects(env, actor),
+    env.DIRECTORY.prepare(
+      'SELECT id,name,role FROM members WHERE org_id=? AND disabled=0 ORDER BY created',
+    )
+      .bind(actor.orgId)
+      .all<Member>(),
+    env.DIRECTORY.prepare(
+      "SELECT id,kind,label,project_id AS projectId,writable,compute_only AS computeOnly,expires FROM credentials WHERE member_id=? AND kind IN ('token','grant') AND expires>unixepoch() ORDER BY created DESC",
+    )
+      .bind(actor.id)
+      .all<Connection>(),
+    env.DIRECTORY.prepare(
+      `SELECT o.storage_limit AS "limit",(SELECT COALESCE(sum(bytes),0) FROM stored_bytes WHERE org_id=o.id) AS bytes FROM organizations o WHERE o.id=?`,
+    )
+      .bind(actor.orgId)
+      .first<Directory['storage']>(),
+  ]);
+  requireThat(storage, 404, 'Organization not found');
+  return {
+    user: account(actor),
+    projects,
+    members: members.results,
+    connections: connections.results,
+    storage,
+  };
+}
+export async function issueAccess(
+  env: Env,
+  actor: Actor,
+  kind: 'token' | 'grant',
+  label: string,
+  projectId: string | null,
+  writable: boolean,
+  computeOnly = false,
+) {
+  if (computeOnly)
+    requireThat(
+      actor.role === 'owner' && kind === 'token' && projectId && !writable,
+      403,
+      'Only owners can create a read-only team helper key for one project',
+    );
+  if (projectId) await checkProject(env, actor, projectId);
+  if (writable) requireWrite(actor);
+  const credential = uid();
+  const token = kind === 'token' ? secret(computeOnly ? 'bwc_' : 'bwm_') : null;
+  await env.DIRECTORY.prepare(
+    'INSERT INTO credentials(id,member_id,kind,digest,label,project_id,writable,expires,compute_only) VALUES(?,?,?,?,?,?,?,?,?)',
+  )
+    .bind(
+      credential,
+      actor.id,
+      kind,
+      token ? await hash(token) : null,
+      label,
+      projectId,
+      writable ? 1 : 0,
+      now() + 3 * month,
+      computeOnly ? 1 : 0,
+    )
+    .run();
+  return { credential, token };
+}
+export async function library(env: Env, actor: Actor) {
+  const row = await env.DIRECTORY.prepare(
+    'SELECT library FROM organizations WHERE id=?',
+  )
+    .bind(actor.orgId)
+    .first<{ library: string | null }>();
+  const value: unknown = row?.library
+    ? JSON.parse(row.library)
+    : createLibrary();
+  validateLibrary(value);
+  return value;
+}
+export async function accountApi(
+  env: Env,
+  actor: Actor,
+  request: Request,
+  path: string,
+): Promise<Response> {
+  const method = request.method;
+  if (method === 'GET' && path === '/api/account')
+    return json(await directory(env, actor));
+  if (method === 'POST' && path === '/api/logout') {
+    await env.DIRECTORY.prepare('DELETE FROM credentials WHERE id=?')
+      .bind(actor.key)
+      .run();
+    return json({ ok: true }, 200, { 'set-cookie': cookie('', 0) });
+  }
+  if (method === 'POST' && path === '/api/connections') {
+    const value = await body(request, 2048);
+    const result = await issueAccess(
+      env,
+      actor,
+      'token',
+      str(value.label, 'label', 80),
+      value.projectId ? id(value.projectId) : null,
+      value.writable === true,
+      value.computeOnly === true,
+    );
+    return json(result, 201);
+  }
+  if (method === 'DELETE' && path.startsWith('/api/connections/')) {
+    await env.DIRECTORY.prepare(
+      "DELETE FROM credentials WHERE id=? AND member_id=? AND kind IN ('token','grant')",
+    )
+      .bind(id(path.slice('/api/connections/'.length)), actor.id)
+      .run();
+    return json({ ok: true });
+  }
+  if (method === 'GET' && path === '/api/library')
+    return json(await library(env, actor));
+  if (method === 'PUT' && path === '/api/library') {
+    requireWrite(actor);
+    const value = await body(request, 1500000);
+    try {
+      validateLibrary(value);
+    } catch {
+      throw new Problem(400, 'Invalid assembly library');
+    }
+    const changed = await env.DIRECTORY.prepare(
+      'UPDATE organizations SET library=?,library_revision=? WHERE id=? AND library_revision=?',
+    )
+      .bind(
+        JSON.stringify(value),
+        value.revision,
+        actor.orgId,
+        value.revision - 1,
+      )
+      .run();
+    requireThat(
+      changed.meta.changes === 1,
+      409,
+      'Library changed. Refresh and retry.',
+    );
+    return json({ ok: true });
+  }
+  if (path.startsWith('/api/members')) {
+    requireThat(actor.role === 'owner', 403, 'Owner access required');
+    if (method === 'POST' && path === '/api/members') {
+      const value = await body(request, 2048);
+      const member = uid();
+      const key = secret('bwl_');
+      const role = value.role;
+      requireThat(
+        role === 'editor' || role === 'viewer',
+        400,
+        'Choose editor or viewer',
+      );
+      await env.DIRECTORY.batch([
+        env.DIRECTORY.prepare(
+          'INSERT INTO members(id,org_id,name,role) VALUES(?,?,?,?)',
+        ).bind(member, actor.orgId, str(value.name, 'name', 80), role),
+        env.DIRECTORY.prepare(
+          "INSERT INTO credentials(id,member_id,kind,digest,label,expires) VALUES(?,?,'login',?,'Sign in',?)",
+        ).bind(uid(), member, await hash(key), now() + 12 * month),
+      ]);
+      return json({ key }, 201);
+    }
+    if (method === 'DELETE' && path.startsWith('/api/members/')) {
+      const member = id(path.slice('/api/members/'.length));
+      await env.DIRECTORY.batch([
+        env.DIRECTORY.prepare(
+          "UPDATE members SET disabled=1 WHERE org_id=? AND id=? AND role!='owner'",
+        ).bind(actor.orgId, member),
+        env.DIRECTORY.prepare(
+          'DELETE FROM credentials WHERE member_id IN (SELECT id FROM members WHERE id=? AND org_id=? AND disabled=1)',
+        ).bind(member, actor.orgId),
+      ]);
+      return json({ ok: true });
+    }
+  }
+  throw new Problem(404, 'Route not found');
+}

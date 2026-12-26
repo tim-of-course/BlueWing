@@ -1,0 +1,188 @@
+.cloud-login {
+  display: grid;
+  place-items: center;
+  min-height: 100dvh;
+  background:
+    radial-gradient(ellipse at 50% 32%, #182337, transparent 62%), #0f1218;
+}
+.cloud-login form {
+  width: min(372px, 92vw);
+  border: 1px solid #33425b;
+  border-radius: 12px;
+  padding: 32px;
+  background: #161b24;
+  box-shadow: 0 22px 65px #02081760;
+}
+.cloud-brand {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 18px;
+  font-weight: 650;
+  letter-spacing: -0.4px;
+}
+.cloud-login h1 {
+  margin: 30px 0 19px;
+  font-size: 22px;
+  letter-spacing: -0.5px;
+}
+.cloud-login input,
+.cloud-login button {
+  width: 100%;
+  padding: 10px 12px;
+  margin-top: 7px;
+  font-size: 14px;
+}
+.cloud-login p,
+.cloud-menu p,
+.cloud-menu small {
+  color: #9babc1;
+  line-height: 1.5;
+}
+.cloud-error,
+.cloud-login .cloud-error {
+  color: #fda4af;
+}
+.cloud-action,
+.cloud-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  white-space: nowrap;
+}
+.cloud-state {
+  width: 7px;
+  height: 7px;
+  background: #94a3b8;
+  border-radius: 50%;
+}
+.cloud-state.is-live {
+  background: #4adea4;
+}
+.workspace-header:has(.cloud-action) > div:has(> select) {
+  display: flex;
+  gap: 5px;
+  align-items: center;
+}
+.workspace-header:has(.cloud-action) > div > select {
+  max-width: clamp(80px, 9vw, 165px);
+}
+.workspace-header:has(.cloud-action) .project-title {
+  min-width: 64px;
+}
+.workspace-header:has(.cloud-action) > button {
+  white-space: nowrap;
+}
+@media (max-width: 1360px) {
+  .workspace-header:has(.cloud-action) {
+    gap: 5px;
+  }
+  .workspace-header:has(.cloud-action) .brand {
+    margin-right: 3px;
+  }
+  .workspace-header:has(.cloud-action) .recent-projects {
+    flex-basis: 116px;
+    width: 116px;
+  }
+}
+@media (max-width: 1200px) {
+  .workspace-header:has(.cloud-action) .recent-projects {
+    display: none;
+  }
+}
+.dialog.compact.cloud-menu {
+  width: min(540px, 95vw);
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 21px;
+  overflow: hidden;
+}
+.dialog.cloud-menu:not([open]) {
+  display: none;
+}
+.cloud-menu h2,
+.cloud-menu h3 {
+  margin: 0;
+}
+.cloud-menu h3 {
+  font-size: 13px;
+  margin-top: 8px;
+}
+.cloud-menu nav {
+  display: flex;
+  gap: 6px;
+  padding-bottom: 12px;
+  border-bottom: 1px solid #30394b;
+}
+.cloud-menu nav button {
+  flex: 1;
+}
+.cloud-content,
+.cloud-menu form:not(.cloud-row),
+.cloud-reveal {
+  display: grid;
+  gap: 10px;
+}
+.cloud-content {
+  overflow: auto;
+  min-height: 0;
+  padding-right: 3px;
+  align-content: start;
+}
+.cloud-row {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  justify-content: space-between;
+}
+.cloud-row div,
+.cloud-row input:not([type='checkbox']),
+.cloud-row select {
+  flex: 1;
+  min-width: 0;
+}
+.cloud-row div {
+  overflow-wrap: anywhere;
+}
+.cloud-row button {
+  flex-shrink: 0;
+}
+.cloud-menu small {
+  display: block;
+  font-size: 12px;
+}
+.cloud-menu p {
+  margin: 0;
+}
+.cloud-list .cloud-row {
+  padding: 10px 0;
+  border-bottom: 1px solid #273143;
+}
+.cloud-list .cloud-row:last-child {
+  border-bottom: 0;
+}
+.cloud-reveal {
+  background: #142c42;
+  border-radius: 6px;
+  padding: 12px;
+}
+.cloud-menu a,
+.cloud-menu summary {
+  color: #93c5fd;
+  cursor: pointer;
+}
+.cloud-menu details > * {
+  margin-bottom: 8px;
+}
+.cloud-menu code {
+  display: block;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+  padding: 9px;
+  background: #0f1218;
+}
+.cloud-footer {
+  border-top: 1px solid #30394b;
+  padding-top: 14px;
+}

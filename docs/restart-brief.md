@@ -1,5 +1,7 @@
 # Bluewing restart brief
 
+The optional [hosted pilot](cloud-pilot.md) extends this desktop brief with organization storage and multi-writer projects. Its version recovery, agent workspaces and authentication rules apply only to the hosted product. Local files remain usable independently.
+
 Restart direction and MVP decisions, September 16, 2026, updated through October 20, 2026. Implementation recommendations are identified separately from confirmed product choices.
 
 Build a small, dependable takeoff application whose ordinary features can be developed and delivered as a web application. The first users are a small group working in the desktop app with AI assistance through its CLI. Progress means completing real estimating workflows and being able to change them without breaking unrelated behavior.

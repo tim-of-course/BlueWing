@@ -4,14 +4,16 @@ import {
   type PdfRuntimeModule,
   type Ptr,
 } from '@embedpdf/engine-runtime';
-import wasmUrl from '@embedpdf/engine-runtime-wasm32/embedpdf.wasm?url';
 import type { Sheet } from '../core/types';
 import { PdfAvailabilityError, PdfiumSource } from './pdfium-source';
 import type { PdfRenderBounds } from './worker-protocol';
+import { lines, type Probe } from './vector-lines';
 import {
   pdfTitleBlockBounds,
   titleBlockRegion,
   TITLE_TEXT_LIMIT,
+  toSheetBounds,
+  type PageMatches,
   type PageText,
 } from './page-text';
 
@@ -45,8 +47,12 @@ export class PdfiumDocument {
     request: (rangeId: number, begin: number, end: number) => void,
     attach: (source: PdfiumSource) => void,
     check: Check,
+    wasmUrl?: string,
   ): Promise<PdfiumDocument> {
-    const runtime = await createPdfRuntime({ prefer: 'wasm', wasmUrl });
+    const runtime = await createPdfRuntime({
+      prefer: 'wasm',
+      ...(wasmUrl ? { wasmUrl } : {}),
+    });
     const module = runtime.fn;
     module.EPDF_InitThread();
     check();
@@ -313,13 +319,115 @@ export class PdfiumDocument {
     }
   }
 
-  text(sheet: Sheet, check: Check) {
-    const run = () => this.titleBlockOnce(sheet, check);
+  lines(sheet: Sheet, probe: Probe, check: Check) {
+    const run = async () => {
+      const page = await this.page(
+        sheet.pageIndex,
+        check,
+        (pending) => pending,
+      );
+      try {
+        return lines(this.runtime, page, sheet, probe, check);
+      } finally {
+        this.runtime.fn.FPDF_ClosePage(page);
+      }
+    };
+    return this.source ? this.source.complete(run, () => {}, check) : run();
+  }
+  find(sheet: Sheet, needle: string, check: Check) {
+    if (
+      !needle.trim() ||
+      needle.length > 128 ||
+      needle.includes(String.fromCharCode(0))
+    )
+      throw new Error('Invalid search string');
+    const run = () => this.findOnce(sheet, needle, check);
+    return this.source ? this.source.complete(run, () => {}, check) : run();
+  }
+  private async findOnce(
+    sheet: Sheet,
+    needle: string,
+    check: Check,
+  ): Promise<PageMatches> {
+    const page = await this.page(sheet.pageIndex, check, (pending) => pending);
+    const fn = this.runtime.fn,
+      mem = this.runtime.mem;
+    let text = NULL_PTR,
+      buffer = NULL_PTR,
+      search = NULL_PTR;
+    try {
+      text = fn.FPDFText_LoadPage(page);
+      if (!text) throw new Error('Could not load PDF text');
+      const matches: PageMatches['matches'] = [];
+      if (fn.FPDFText_CountChars(text) === 0)
+        return { hasText: false, more: false, matches };
+      // Four doubles for the output rectangle, then a terminated UTF-16 query.
+      buffer = this.allocate(32 + (needle.length + 1) * 2);
+      const word = new Uint16Array(needle.length + 1);
+      for (let i = 0; i < needle.length; i++) word[i] = needle.charCodeAt(i);
+      mem.writeBytes(add(buffer, 32), new Uint8Array(word.buffer));
+      search = fn.FPDFText_FindStart(text, add(buffer, 32), 0, 0);
+      if (!search) throw new Error('Could not search this page');
+      const read = (n: number) => Number(mem.peek(buffer, 'f64', n));
+      let occurrences = 0;
+      while (fn.FPDFText_FindNext(search)) {
+        check();
+        if (matches.length >= 40 || ++occurrences > 120)
+          return { hasText: true, more: true, matches };
+        const index = fn.FPDFText_GetSchResultIndex(search),
+          length = fn.FPDFText_GetSchCount(search);
+        const count = fn.FPDFText_CountRects(text, index, length);
+        let left = Infinity,
+          right = -Infinity,
+          top = -Infinity,
+          bottom = Infinity;
+        for (let i = 0; i < Math.min(count, 128); i++) {
+          if (
+            !fn.FPDFText_GetRect(
+              text,
+              i,
+              buffer,
+              add(buffer, 8),
+              add(buffer, 16),
+              add(buffer, 24),
+            )
+          )
+            continue;
+          left = Math.min(left, read(0));
+          top = Math.max(top, read(8));
+          right = Math.max(right, read(16));
+          bottom = Math.min(bottom, read(24));
+        }
+        if (!Number.isFinite(left)) continue;
+        const box = toSheetBounds(sheet, left, top, right, bottom);
+        if (box) matches.push(box);
+      }
+      return { hasText: true, more: false, matches };
+    } finally {
+      if (search) fn.FPDFText_FindClose(search);
+      if (buffer) mem.free(buffer);
+      if (text) fn.FPDFText_ClosePage(text);
+      fn.FPDF_ClosePage(page);
+    }
+  }
+
+  text(
+    sheet: Sheet,
+    check: Check,
+    region = titleBlockRegion(sheet),
+    limit = TITLE_TEXT_LIMIT,
+  ) {
+    const run = () => this.textOnce(sheet, check, region, limit);
     return this.source ? this.source.complete(run, () => {}, check) : run();
   }
 
-  private async titleBlockOnce(sheet: Sheet, check: Check): Promise<PageText> {
-    const bounds = pdfTitleBlockBounds(sheet);
+  private async textOnce(
+    sheet: Sheet,
+    check: Check,
+    region: PdfRenderBounds,
+    limit: number,
+  ): Promise<PageText> {
+    const bounds = pdfTitleBlockBounds(sheet, region);
     const page = await this.page(sheet.pageIndex, check, (pending) => pending);
     const module = this.runtime.fn,
       memoryAccess = this.runtime.mem;
@@ -341,7 +449,7 @@ export class PdfiumDocument {
         0,
       );
       if (count < 0) throw new Error('Unable to read title-block text');
-      const capacity = Math.min(count, TITLE_TEXT_LIMIT) + 1;
+      const capacity = Math.min(count, limit) + 1;
       memory = this.allocate(capacity * 2);
       const copied = module.FPDFText_GetBoundedText(
         text,
@@ -358,7 +466,7 @@ export class PdfiumDocument {
         new TextDecoder('utf-16le')
           .decode(memoryAccess.readBytes(memory, copied * 2))
           .split(String.fromCharCode(0), 1)[0] ?? ''
-      ).slice(0, TITLE_TEXT_LIMIT);
+      ).slice(0, limit);
       const last = value.charCodeAt(value.length - 1);
       if (last >= 0xd800 && last <= 0xdbff) value = value.slice(0, -1);
       value = value.trim();
@@ -366,9 +474,9 @@ export class PdfiumDocument {
       return {
         status: value ? 'text' : 'no-title-block-text',
         text: value,
-        region: titleBlockRegion(sheet),
+        region,
         characterCount: count,
-        truncated: count > TITLE_TEXT_LIMIT,
+        truncated: count > limit,
       };
     } finally {
       if (memory) memoryAccess.free(memory);
@@ -377,23 +485,40 @@ export class PdfiumDocument {
     }
   }
 
-  draw(
+  async draw(
     sheet: Sheet,
     bounds: PdfRenderBounds,
     scale: number,
     check: Check,
     wait: Wait,
   ): Promise<OffscreenCanvas> {
+    const { rgba, width, height } = await this.pixels(
+      sheet,
+      bounds,
+      scale,
+      check,
+      wait,
+    );
+    const canvas = new OffscreenCanvas(width, height);
+    // Keep CPU readback off the GPU shared with the interactive viewer.
+    const context = canvas.getContext('2d', { willReadFrequently: true });
+    if (!context) throw new Error('PDF render context unavailable');
+    context.putImageData(new ImageData(rgba, width, height), 0, 0);
+    return canvas;
+  }
+
+  /** Draw just the requested rect. The Node renderer consumes the same RGBA
+   * buffer directly, without a browser, full-page intermediate or resampling. */
+  pixels(
+    sheet: Sheet,
+    bounds: PdfRenderBounds,
+    scale: number,
+    check: Check,
+    wait: Wait,
+  ) {
     const run = () => this.drawOnce(sheet, bounds, scale, check, wait);
     return this.source
-      ? this.source.complete(
-          run,
-          (canvas) => {
-            canvas.width = canvas.height = 0;
-          },
-          check,
-          wait,
-        )
+      ? this.source.complete(run, () => {}, check, wait)
       : run();
   }
 
@@ -403,7 +528,7 @@ export class PdfiumDocument {
     scale: number,
     check: Check,
     wait: Wait,
-  ): Promise<OffscreenCanvas> {
+  ) {
     const page = await this.page(sheet.pageIndex, check, wait);
     const module = this.runtime.fn;
     const mem = this.runtime.mem;
@@ -463,18 +588,11 @@ export class PdfiumDocument {
       check();
       if (status !== 2)
         throw new Error('PDFium could not finish rendering this page');
-      const canvas = new OffscreenCanvas(width, height);
-      // PDFium already supplies CPU pixels. Keep cache encoding on CPU too:
-      // GPU-backed worker canvases share WebView2 graphics resources with the
-      // interactive viewer and can stall its frames during large PNG readback.
-      const context = canvas.getContext('2d', { willReadFrequently: true });
-      if (!context) throw new Error('PDF render context unavailable');
       // readBytes owns a copy that survives freeing or growing the WASM heap.
       const rgba = new Uint8ClampedArray(
         mem.readBytes(pixels, width * height * 4).buffer as ArrayBuffer,
       );
-      context.putImageData(new ImageData(rgba, width, height), 0, 0);
-      return canvas;
+      return { rgba, width, height };
     } finally {
       module.FPDF_RenderPage_Close(page);
       if (bitmap) module.FPDFBitmap_Destroy(bitmap);

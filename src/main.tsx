@@ -5,4 +5,6 @@ import './styles.css';
 const root = document.getElementById('root');
 if (!root) throw new Error('Bluewing mount element is missing.');
 
-render(() => <App />, root);
+if (import.meta.env.VITE_BLUEWING_CLOUD === '1') {
+  void import('./cloud/Hosted').then(({ mount }) => mount(root));
+} else render(() => <App />, root);

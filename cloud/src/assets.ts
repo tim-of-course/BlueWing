@@ -1,0 +1,215 @@
+import { partSize } from '../../src/cloud/protocol';
+import {
+  body,
+  bytes,
+  fields,
+  integer,
+  json,
+  objectKey,
+  Problem,
+  requireThat,
+  requireWrite,
+  str,
+  type Actor,
+  type Env,
+} from './common';
+
+interface AssetRow {
+  id: string;
+  name: string;
+  bytes: number;
+  creator: string;
+  ready: number;
+  uploadId: string | null;
+}
+function findAsset(env: Env, project: string, asset: string) {
+  return env.DIRECTORY.prepare(
+    'SELECT id,name,bytes,creator,ready,upload_id AS uploadId FROM assets WHERE project_id=? AND id=? AND (ready=1 OR created>unixepoch()-604800)',
+  )
+    .bind(project, asset)
+    .first<AssetRow>();
+}
+const maxPdf = 768 * 1024 * 1024;
+const pdfHeaders = {
+  contentType: 'application/pdf',
+  contentDisposition: 'attachment',
+};
+
+async function start(
+  env: Env,
+  actor: Actor,
+  project: string,
+  asset: string,
+  key: string,
+  request: Request,
+) {
+  const input = await body(request, 2048);
+  const size = integer(input.bytes, 'PDF length', 5, maxPdf);
+  const name = str(input.name, 'PDF name', 512);
+  // Reserve the bytes atomically, including unfinished uploads from other tabs.
+  const result = await env.DIRECTORY.prepare(
+    `INSERT OR IGNORE INTO assets(project_id,id,name,bytes,creator)
+    SELECT ?,?,?,?,? FROM organizations o WHERE o.id=? AND o.storage_limit>=?+
+    (SELECT COALESCE(sum(bytes),0) FROM stored_bytes WHERE org_id=o.id)`,
+  )
+    .bind(project, asset, name, size, actor.id, actor.orgId, size)
+    .run();
+  if (!result.meta.changes) {
+    const row = await findAsset(env, project, asset);
+    requireThat(row, 413, 'Organization storage limit would be exceeded');
+    requireThat(
+      row.creator === actor.id && row.bytes === size && row.name === name,
+      409,
+      'Asset already exists',
+    );
+    requireThat(
+      row.ready || row.uploadId,
+      409,
+      'Upload is still starting. Retry shortly.',
+    );
+    return json({ ready: !!row.ready, partSize });
+  }
+  try {
+    const upload = await env.FILES.createMultipartUpload(key, {
+      httpMetadata: pdfHeaders,
+    });
+    await env.DIRECTORY.prepare(
+      'UPDATE assets SET upload_id=? WHERE project_id=? AND id=?',
+    )
+      .bind(upload.uploadId, project, asset)
+      .run();
+    return json({ ready: false, partSize }, 201);
+  } catch (error) {
+    await env.DIRECTORY.prepare(
+      'DELETE FROM assets WHERE project_id=? AND id=? AND ready=0',
+    )
+      .bind(project, asset)
+      .run();
+    throw error;
+  }
+}
+async function download(
+  env: Env,
+  row: AssetRow,
+  key: string,
+  request: Request,
+) {
+  requireThat(row.ready, 404, 'PDF not found');
+  const headers = new Headers({
+    'content-type': 'application/pdf',
+    'content-disposition': `attachment; filename*=UTF-8''${encodeURIComponent(row.name)}`,
+    'cache-control': 'private, no-store',
+    'accept-ranges': 'bytes',
+    'content-length': String(row.bytes),
+    'x-content-type-options': 'nosniff',
+  });
+  if (request.method === 'HEAD') return new Response(null, { headers });
+  let range: { offset: number; length: number } | undefined;
+  const header = request.headers.get('range');
+  if (header) {
+    const match = /^bytes=(\d+)-(\d*)$/.exec(header);
+    const offset = Number(match?.[1]);
+    const end = Math.min(row.bytes - 1, Number(match?.[2] || row.bytes - 1));
+    requireThat(
+      Number.isSafeInteger(offset) &&
+        Number.isSafeInteger(end) &&
+        end >= offset,
+      416,
+      'Invalid byte range',
+    );
+    range = { offset, length: end - offset + 1 };
+    headers.set(
+      'content-range',
+      `bytes ${String(offset)}-${String(end)}/${String(row.bytes)}`,
+    );
+    headers.set('content-length', String(range.length));
+  }
+  const file = await env.FILES.get(key, range ? { range } : {});
+  requireThat(file, 404, 'PDF not found');
+  headers.set('etag', file.httpEtag);
+  return new Response(file.body, { headers, status: range ? 206 : 200 });
+}
+export async function assetApi(
+  env: Env,
+  actor: Actor,
+  project: string,
+  asset: string,
+  path: string,
+  request: Request,
+) {
+  const key = objectKey(actor.orgId, project, asset);
+  if (request.method !== 'GET' && request.method !== 'HEAD')
+    requireWrite(actor);
+  if (path === 'start' && request.method === 'POST')
+    return start(env, actor, project, asset, key, request);
+  const row = await findAsset(env, project, asset);
+  requireThat(row, 404, 'PDF not found');
+  if (!path && ['GET', 'HEAD'].includes(request.method))
+    return download(env, row, key, request);
+  requireThat(
+    row.creator === actor.id,
+    403,
+    'Another user started this upload',
+  );
+  if (row.ready && path === 'complete' && request.method === 'POST')
+    return json({ ready: true });
+  requireThat(!row.ready && row.uploadId, 409, 'PDF source is immutable');
+  const upload = env.FILES.resumeMultipartUpload(key, row.uploadId);
+  const count = Math.ceil(row.bytes / partSize);
+  if (request.method === 'PUT') {
+    const part = integer(Number(path), 'part number', 1, count);
+    const length = bytes(request, partSize);
+    requireThat(
+      length === Math.min(partSize, row.bytes - (part - 1) * partSize) &&
+        request.body,
+      400,
+      'Incorrect part length',
+    );
+    if (part === 1) {
+      const buffer = await request.arrayBuffer();
+      requireThat(
+        new TextDecoder().decode(buffer.slice(0, 1024)).includes('%PDF-'),
+        400,
+        'Only PDF files can be imported',
+      );
+      return json(await upload.uploadPart(part, buffer));
+    }
+    return json(await upload.uploadPart(part, request.body));
+  }
+  if (path === 'complete' && request.method === 'POST') {
+    const { parts } = await body(request, 131072);
+    requireThat(
+      Array.isArray(parts) && parts.length === count,
+      400,
+      'Missing upload parts',
+    );
+    const list = parts.map((part: unknown, i) => {
+      const entry = fields(part);
+      requireThat(
+        entry.partNumber === i + 1,
+        400,
+        'Upload parts are out of order',
+      );
+      return { partNumber: i + 1, etag: str(entry.etag, 'part ETag', 1024) };
+    });
+    // A completed R2 upload may precede a retry after the D1 response was lost.
+    const object = (await env.FILES.head(key)) ?? (await upload.complete(list));
+    requireThat(object.size === row.bytes, 409, 'Incomplete PDF upload');
+    await env.DIRECTORY.prepare(
+      'UPDATE assets SET ready=1, upload_id=NULL WHERE project_id=? AND id=? AND upload_id=?',
+    )
+      .bind(project, asset, row.uploadId)
+      .run();
+    return json({ ready: true });
+  }
+  if (!path && request.method === 'DELETE') {
+    await upload.abort();
+    await env.DIRECTORY.prepare(
+      'DELETE FROM assets WHERE project_id=? AND id=? AND upload_id=? AND ready=0',
+    )
+      .bind(project, asset, row.uploadId)
+      .run();
+    return json({ ok: true });
+  }
+  throw new Problem(404, 'Unknown PDF operation');
+}

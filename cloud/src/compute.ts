@@ -1,0 +1,305 @@
+import { DurableObject } from 'cloudflare:workers';
+import { frame, type ComputeTask, type Job } from '../../src/cloud/jobs';
+import { readModelImage } from '../../src/cloud/model-packet';
+import {
+  hash,
+  objectKey,
+  Problem,
+  requireThat,
+  room,
+  type Actor,
+  type Env,
+} from './common';
+import { attempt, unwrap } from './ledger';
+
+const engineVersion = 'pdfium-1';
+type Provenance = 'helper' | 'web' | 'cloud' | 'cache' | 'team';
+export interface Computed {
+  source: Provenance;
+  bytes: ArrayBuffer;
+}
+interface RenderInput {
+  key: string;
+  source: string | null;
+  task: ComputeTask;
+}
+function valid(bytes: ArrayBuffer, task: ComputeTask) {
+  if (bytes.byteLength > 8_000_000) return false;
+  if (task.kind === 'image') {
+    const expected = frame(task.bounds, task.dimension);
+    const view = new DataView(bytes);
+    return (
+      bytes.byteLength >= 32 &&
+      view.getUint32(0) === 0x89504e47 &&
+      view.getUint32(4) === 0x0d0a1a0a &&
+      view.getUint32(16) === expected.width &&
+      view.getUint32(20) === expected.height
+    );
+  }
+  try {
+    if (task.kind === 'calculate' && task.render) {
+      readModelImage(bytes, task.render.width, task.render.height);
+      return true;
+    }
+    const value: unknown = JSON.parse(new TextDecoder().decode(bytes));
+    if (task.kind === 'lines')
+      return (
+        !!value &&
+        typeof value === 'object' &&
+        'segments' in value &&
+        Array.isArray(value.segments) &&
+        value.segments.length <= 100
+      );
+    if (task.kind === 'text' && task.needle)
+      return (
+        !!value &&
+        typeof value === 'object' &&
+        'matches' in value &&
+        Array.isArray(value.matches) &&
+        value.matches.length <= 40
+      );
+    return !!value && typeof value === 'object';
+  } catch {
+    return false;
+  }
+}
+function cacheable(task: ComputeTask) {
+  return (
+    task.kind === 'lines' ||
+    task.kind === 'text' ||
+    (task.kind === 'image' && task.mode === 'plan' && !task.overlay)
+  );
+}
+export async function compute(
+  env: Env,
+  actor: Actor,
+  job: Job,
+  placement: unknown,
+): Promise<Computed> {
+  requireThat(
+    placement === undefined ||
+      placement === 'auto' ||
+      placement === 'device' ||
+      placement === 'cloud' ||
+      placement === 'team',
+    400,
+    'Select auto, device, team or cloud',
+  );
+  const { task, projectId } = job;
+  const source =
+    task.kind === 'calculate' || task.mode === 'takeoff'
+      ? null
+      : objectKey(actor.orgId, projectId, task.sheet.assetId);
+  const namespace = source ?? actor.orgId + ':' + projectId;
+  const documentKey = await hash(namespace);
+  // A source crop remains valid after unrelated drawing edits. Actor-provided
+  // results are never written to a shared cache.
+  const identity =
+    task.kind !== 'calculate' && cacheable(task)
+      ? {
+          ...task,
+          sheet: {
+            pageIndex: task.sheet.pageIndex,
+            width: task.sheet.width,
+            height: task.sheet.height,
+            rotation: task.sheet.rotation,
+            pdfToPage: task.sheet.pdfToPage,
+          },
+        }
+      : task;
+  const fingerprint = await hash(
+    engineVersion + ':' + namespace + ':' + JSON.stringify(identity),
+  );
+  const key = `derived/${actor.orgId}/${projectId}/${fingerprint}`;
+  const team = placement === 'team';
+  if (!team && placement !== 'device' && cacheable(task)) {
+    const cached = await env.FILES.get(key);
+    if (cached) return { source: 'cache', bytes: await cached.arrayBuffer() };
+  }
+  if (placement !== 'cloud') {
+    const reply = await room(env, actor, projectId)
+      .device(actor, job, fingerprint, placement === 'device' || team, team)
+      .catch(() => null);
+    if (reply && valid(reply.bytes, task)) return reply;
+    requireThat(
+      !team,
+      503,
+      'No team helper accepted this job. Ask the owner to connect it, or select auto.',
+    );
+    requireThat(
+      placement !== 'device',
+      503,
+      'No ready device accepted this job. Open Bluewing with device compute enabled or start the helper.',
+    );
+  }
+  // Meter only misses that would use a container. A busy organization can
+  // still read, edit and run private device jobs during a cloud burst.
+  requireThat(
+    (await env.CLOUD_LIMIT.limit({ key: actor.orgId })).success,
+    429,
+    'Organization cloud render limit reached. Wait a minute, or use a device or team helper.',
+  );
+  const shard = parseInt(documentKey.slice(0, 2), 16) % 2;
+  const render = env.RENDER.getByName('render-' + String(shard));
+  return unwrap(await render.render({ key, source, task }));
+}
+
+/** Keep an expensive source open for a burst. The object coalesces duplicate
+ * renders, streams only requested PDF ranges, and sleeps between bursts. */
+export class RenderHost extends DurableObject<Env> {
+  private inflight = new Map<string, Promise<Computed>>();
+  private async openRenderer() {
+    const container = this.ctx.container;
+    const local = this.env.LOCAL_RENDERER;
+    if (!local) {
+      requireThat(container, 503, 'Cloud renderer is not configured');
+      if (!container.running) {
+        const image = container.images.renderer;
+        requireThat(image, 503, 'Renderer image is not available');
+        container.start({
+          image,
+          instance: 'standard-1',
+          enableInternet: false,
+        });
+      }
+      await container.setInactivityTimeout(60000);
+    }
+    const port = local ? null : container?.getTcpPort(8080);
+    const request = { headers: { upgrade: 'websocket' } };
+    for (let i = 0; i < 35; i++) {
+      try {
+        const result = port
+          ? await port.fetch('http://renderer/compute', request)
+          : await fetch(String(local) + '/compute', request);
+        if (result.webSocket) return result.webSocket;
+        await result.body?.cancel();
+      } catch (error) {
+        if (i === 34)
+          console.warn(
+            'Renderer unavailable',
+            error instanceof Error ? error.message : 'connection failed',
+          );
+      }
+      await new Promise((resolve) =>
+        setTimeout(resolve, Math.min(750, (i + 1) * 100)),
+      );
+    }
+    throw new Problem(503, 'Renderer is starting. Retry shortly.');
+  }
+  private async run({ key, source, task }: RenderInput): Promise<Computed> {
+    const [size, assetKey] = source
+      ? await Promise.all([
+          this.env.FILES.head(source).then((f) => f?.size),
+          hash(source),
+        ])
+      : [0, 'model'];
+    requireThat(size !== undefined, 404, 'PDF no longer available');
+    const socket = await this.openRenderer();
+    const bytes = await new Promise<ArrayBuffer>((resolve, reject) => {
+      let ended = false;
+      let pending = false;
+      const finish = (error?: unknown, value?: ArrayBuffer) => {
+        if (ended) return;
+        ended = true;
+        clearTimeout(timer);
+        try {
+          socket.close(1000, 'Done');
+        } catch {
+          /* Peer already closed. */
+        }
+        if (value) resolve(value);
+        else
+          reject(
+            error instanceof Problem
+              ? error
+              : new Problem(503, 'Cloud render interrupted. Retry shortly.'),
+          );
+      };
+      const timer = setTimeout(() => {
+        finish();
+      }, 90000);
+      socket.addEventListener('message', (event) => {
+        if (ended) return;
+        if (event.data instanceof ArrayBuffer) {
+          finish(undefined, event.data);
+          return;
+        }
+        if (typeof event.data !== 'string') {
+          finish();
+          return;
+        }
+        if (pending) {
+          finish();
+          return;
+        }
+        pending = true;
+        const sendRange = async () => {
+          const message = JSON.parse(String(event.data)) as {
+            begin: number;
+            end: number;
+            error?: string;
+          };
+          if (message.error) throw new Problem(422, message.error);
+          const { begin, end } = message;
+          requireThat(
+            source &&
+              Number.isSafeInteger(begin) &&
+              Number.isSafeInteger(end) &&
+              begin >= 0 &&
+              end <= size &&
+              end > begin &&
+              end - begin <= 4 * 1024 * 1024,
+            500,
+            'Invalid PDF range',
+          );
+          const file = await this.env.FILES.get(source, {
+            range: { offset: begin, length: end - begin },
+          });
+          requireThat(file, 404, 'Missing PDF source');
+          const data = await file.arrayBuffer();
+          pending = false;
+          if (!ended) socket.send(data);
+        };
+        void sendRange().catch((error: unknown) => {
+          finish(error);
+        });
+      });
+      socket.addEventListener('error', () => {
+        finish();
+      });
+      socket.addEventListener('close', () => {
+        finish();
+      });
+      socket.binaryType = 'arraybuffer';
+      socket.accept();
+      socket.send(JSON.stringify({ key: assetKey, size, task }));
+    });
+    requireThat(valid(bytes, task), 502, 'Renderer returned invalid output');
+    if (cacheable(task))
+      this.ctx.waitUntil(
+        this.env.FILES.put(key, bytes, {
+          httpMetadata: {
+            contentType:
+              task.kind === 'image' ? 'image/png' : 'application/json',
+          },
+        }),
+      );
+    return { source: 'cloud', bytes };
+  }
+  render(input: RenderInput) {
+    return attempt(() => {
+      const prior = this.inflight.get(input.key);
+      if (prior) return prior;
+      requireThat(
+        this.inflight.size < 24,
+        429,
+        'Renderer queue is full. Retry shortly.',
+      );
+      const result = this.run(input).finally(() => {
+        this.inflight.delete(input.key);
+      });
+      this.inflight.set(input.key, result);
+      return result;
+    });
+  }
+}

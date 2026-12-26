@@ -1,4 +1,5 @@
 import { imageDimension, PAGE_PREVIEW_DIMENSION } from './image-resolution';
+import wasmUrl from '@embedpdf/engine-runtime-wasm32/embedpdf.wasm?url';
 import { PdfiumDocument, PDFIUM_VERSION } from './pdfium-document';
 import type { PdfiumSource } from './pdfium-source';
 import type {
@@ -110,6 +111,7 @@ async function open(
       rangeTransport = source;
     },
     check,
+    wasmUrl,
   );
   check();
   post({
@@ -398,9 +400,36 @@ scope.addEventListener('message', ({ data: message }) => {
     case 'import':
       void operation(message.id, (check) => importSheets(message, check));
       break;
+    case 'lines':
+      void operation(message.id, async (check) => {
+        const value = await documentProxy().lines(
+          message.sheet,
+          message.probe,
+          check,
+        );
+        check();
+        post({ type: 'result', id: message.id, value });
+      });
+      break;
+    case 'find':
+      void operation(message.id, async (check) => {
+        const value = await documentProxy().find(
+          message.sheet,
+          message.needle,
+          check,
+        );
+        check();
+        post({ type: 'result', id: message.id, value });
+      });
+      break;
     case 'text':
       void operation(message.id, async (check) => {
-        const value = await documentProxy().text(message.sheet, check);
+        const value = await documentProxy().text(
+          message.sheet,
+          check,
+          message.region,
+          message.region ? 12000 : undefined,
+        );
         check();
         post({ type: 'result', id: message.id, value });
       });

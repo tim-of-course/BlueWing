@@ -12,7 +12,10 @@ async function digest(key: string) {
 }
 
 /** Derived images never enter the project database or travel alongside its file. */
-export function pageImageStore(native: boolean): PageImageStore | undefined {
+export function pageImageStore(
+  native: boolean,
+  namespace = '',
+): PageImageStore | undefined {
   if (native)
     return {
       async read(key) {
@@ -47,7 +50,7 @@ export function pageImageStore(native: boolean): PageImageStore | undefined {
       },
     };
   if (typeof caches === 'undefined') return undefined;
-  const cache = () => caches.open('bluewing-page-images-v1');
+  const cache = () => caches.open('bluewing-page-images-v1' + namespace);
   const url = async (key: string) =>
     new URL(`/__bluewing_page_images/${await digest(key)}`, location.origin)
       .href;

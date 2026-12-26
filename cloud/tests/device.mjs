@@ -1,0 +1,105 @@
+import { Pilot, uuid, call, connect, sheet, edit, origin } from './pilot.mjs';
+import assert from 'node:assert/strict';
+import process from 'node:process';
+import { spawn } from 'node:child_process';
+import { fileURLToPath, URL } from 'node:url';
+import { once } from 'node:events';
+
+const browser = new Pilot();
+await browser.login();
+const { id: projectId } = await browser.create(
+  'Personal compute ' + uuid().slice(0, 6),
+);
+const base = '/api/projects/' + projectId;
+const { credential, token } = await browser.access(projectId, false);
+let client, device;
+try {
+  const assetId = uuid();
+  await browser.upload(projectId, assetId);
+  await browser.api(base + '/edit', 'POST', edit(0, sheet(assetId)));
+  client = await connect(token);
+  const available = (await client.listTools()).tools.map((t) => t.name);
+  assert.ok(
+    !available.includes('project_edit') && available.includes('sheet_render'),
+  );
+  device = spawn(
+    process.execPath,
+    [
+      fileURLToPath(new URL('../renderer/build/device.mjs', import.meta.url)),
+      origin,
+      projectId,
+    ],
+    {
+      env: { ...process.env, BLUEWING_MCP_TOKEN: token },
+      windowsHide: true,
+      stdio: ['ignore', 'pipe', 'inherit'],
+    },
+  );
+  await new Promise((resolve, reject) => {
+    const timer = setTimeout(
+      () => reject(new Error('Device failed to connect')),
+      15000,
+    );
+    device.once('exit', () => {
+      clearTimeout(timer);
+      reject(new Error('Helper exited'));
+    });
+    device.stdout.on('data', (chunk) => {
+      if (chunk.toString().includes('is ready')) {
+        clearTimeout(timer);
+        resolve();
+      }
+    });
+  });
+  const run = (name, args = {}, error = false) =>
+    call(client, name, { projectId, ...args }, error);
+  const info = await run('activity');
+  console.log('Connected', info.devices);
+  const regions = [{ sheetId: 'sheet', maxDimension: 812 }];
+  const [a, b] = await Promise.all([
+    run('sheet_render', { compute: 'device', regions }),
+    run('sheet_text', { compute: 'device', sheetId: 'sheet' }),
+  ]);
+  assert.equal(a.meta.source, 'helper');
+  assert.equal(b.source, 'helper');
+  assert.match(b.data.text, /FLOOR PLAN/);
+  const locations = await run('sheet_find', {
+    compute: 'device',
+    sheetIds: ['sheet'],
+    needle: 'floor plan',
+  });
+  assert.equal(locations.sheets[0].source, 'helper');
+  assert.equal(locations.sheets[0].matches.length, 1);
+  const local = await run('estimate', { name: 'totals', compute: 'device' });
+  assert.equal(local.source, 'helper');
+  const burst = await Promise.all(
+    Array.from({ length: 12 }, (_, i) =>
+      run('sheet_render', {
+        compute: 'device',
+        regions: [{ sheetId: 'sheet', maxDimension: 460 + (i % 6) }],
+      }),
+    ),
+  );
+  assert.ok(burst.every((item) => item.meta.source === 'helper'));
+  for (const [i, item] of burst.slice(0, 6).entries())
+    assert.equal(item.image, burst[i + 6].image);
+  console.log(
+    'Twelve parallel requests for six crops completed on two helper slots.',
+  );
+  console.log('Two concurrent personal jobs and a local calculation passed.');
+  device.kill();
+  await once(device, 'exit');
+  const fallback = await run('sheet_render', { regions });
+  assert.equal(fallback.meta.source, 'cloud');
+  assert.ok(a.image === fallback.image, 'Local and cloud image bytes differ');
+  const only = await run('sheet_render', { regions, compute: 'device' }, true);
+  assert.equal(only.status, 503);
+  console.log(
+    'Cloud fallback image matches the helper PNG. Device-only respected.',
+  );
+} finally {
+  if (device?.exitCode === null) device.kill();
+  await client?.close();
+  await browser.revoke(credential);
+  await browser.signout();
+}

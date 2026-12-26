@@ -1,0 +1,598 @@
+import { DurableObject } from 'cloudflare:workers';
+import type { Job } from '../../src/cloud/jobs';
+import {
+  emptyUsage,
+  type Edit,
+  type Usage,
+  type JobSource,
+  type SharedPlan,
+} from '../../src/cloud/protocol';
+import type { Project, Sheet } from '../../src/core/types';
+import type { RevisionChange } from '../../src/core/session';
+import { checkReader, checkWriter } from './access';
+import {
+  fields,
+  id,
+  integer,
+  now,
+  requireThat,
+  room,
+  workspace,
+  type Actor,
+  type Env,
+  type Fields,
+} from './common';
+import { Devices } from './devices';
+import { append, conversation, paused, unread } from './chat';
+import { attempt, command, Ledger, operation, unwrap } from './ledger';
+import { planView, prepare, query } from './queries';
+import {
+  active,
+  allocate,
+  requireWork,
+  reviewPatch,
+  submission,
+  type Address,
+  type Submission,
+  type Submitted,
+  type Work,
+} from './work';
+
+export class ProjectRoom extends DurableObject<Env> {
+  private ledger = new Ledger(this.ctx.storage);
+  private devices = new Devices(this.ctx, this.env);
+  private lastContact = new Map<string, number>();
+  private watchers = new Set<{
+    member: string;
+    finish: (reason: string) => void;
+  }>();
+  private wake(reason: string, member?: string) {
+    for (const watcher of this.watchers)
+      if (!member || watcher.member === member) watcher.finish(reason);
+  }
+
+  private privateNotice(
+    actor: Actor,
+    kind: 'message' | 'control' | 'agent',
+    label: string,
+    visual?: SharedPlan,
+  ) {
+    if (kind !== 'agent') this.wake(kind, actor.id);
+    this.ctx.waitUntil(
+      this.devices.broadcast(
+        {
+          kind,
+          command: label,
+          by: actor.name,
+          revision: this.ledger.revision ?? 0,
+          at: now(),
+          ...(visual ? { visual } : {}),
+        },
+        actor.id,
+      ),
+    );
+  }
+  contact(actor: Actor, label: string) {
+    const stopped = paused(this.ledger, actor);
+    if (
+      !stopped &&
+      now() - (this.lastContact.get(actor.id) ?? 0) >= 2 &&
+      this.ctx.getWebSockets('member:' + actor.id).length
+    ) {
+      this.lastContact.set(actor.id, now());
+      this.privateNotice(actor, 'agent', label);
+    }
+    return { stopped, unread: unread(this.ledger, actor) };
+  }
+  messages(actor: Actor, after: number, limit: number) {
+    return this.ledger.run(() =>
+      conversation(this.ledger, actor, after, limit),
+    );
+  }
+  pause(actor: Actor, state: boolean) {
+    return this.ledger.run(() => {
+      requireThat(
+        actor.kind === 'session',
+        403,
+        'Only the editor can pause agents',
+      );
+      this.ledger.kv.put('paused:' + actor.id, state);
+      this.privateNotice(actor, 'control', state ? 'pause' : 'resume');
+      return { paused: state };
+    });
+  }
+  send(actor: Actor, operationId: string, input: Fields) {
+    return this.ledger.run(async () => {
+      const projectId = this.ledger.session.observation.projectId;
+      if (actor.kind !== 'session')
+        await checkWriter(this.env, actor, projectId);
+      const message = await append(
+        this.ledger,
+        actor,
+        projectId,
+        operationId,
+        input,
+      );
+      this.privateNotice(actor, 'message', 'messages.send');
+      return message;
+    });
+  }
+
+  private checkPause(actor: Actor) {
+    requireThat(
+      actor.kind === 'session' || !paused(this.ledger, actor),
+      409,
+      'Agents are paused by this member. Read Wingman messages for updates.',
+    );
+  }
+
+  initialize(project: Project) {
+    return this.ledger.run(() => {
+      this.ledger.initialize(project);
+      return this.ledger.session.project;
+    });
+  }
+  sync(actor: Actor, after: number) {
+    return this.ledger.run(() => this.ledger.sync(actor, after));
+  }
+  version(actor: Actor, revision: number) {
+    return this.ledger.run(() => {
+      requireThat(
+        actor.kind === 'session' && actor.role === 'owner',
+        403,
+        'Only owners can recover earlier revisions.',
+      );
+      integer(
+        revision,
+        'revision',
+        0,
+        this.ledger.session.observation.expectedRevision,
+      );
+      return { snapshot: this.ledger.snapshot(revision) };
+    });
+  }
+  query(args: Fields) {
+    return this.ledger.run(() => query(this.ledger.session, args));
+  }
+  prepare(actor: Actor, args: Fields) {
+    return this.ledger.run(() => {
+      const jobs = prepare(this.ledger.session, args);
+      if (args.showInWingman && Array.isArray(args.regions)) {
+        const visual = planView(this.ledger.session, {
+          ...args,
+          ...fields(args.regions[0]),
+        });
+        this.privateNotice(actor, 'agent', 'sheet_render', visual);
+      }
+      return jobs;
+    });
+  }
+  activity(actor: Actor, after: number, waitSeconds = 0) {
+    return attempt(async () => {
+      let reason = 'current';
+      // Do not hold the edit queue or run an interval while a caller waits.
+      if (
+        waitSeconds &&
+        this.ledger.revision === after &&
+        !paused(this.ledger, actor) &&
+        !unread(this.ledger, actor)
+      ) {
+        requireThat(
+          this.watchers.size < 128,
+          429,
+          'Too many watchers. Read activity without waiting.',
+        );
+        reason = await new Promise<string>((resolve) => {
+          const watch = {
+            member: actor.id,
+            finish: (event: string) => {
+              clearTimeout(timeout);
+              this.watchers.delete(watch);
+              resolve(event);
+            },
+          };
+          const timeout = setTimeout(() => {
+            watch.finish('timeout');
+          }, waitSeconds * 1000);
+          this.watchers.add(watch);
+        });
+        await checkReader(
+          this.env,
+          actor,
+          this.ledger.session.observation.projectId,
+        );
+      }
+      return unwrap(
+        await this.ledger.run(() => ({
+          revision: this.ledger.session.observation.expectedRevision,
+          edits: this.ledger.recent(after),
+          work: active(this.ledger),
+          devices: this.devices.status(actor),
+          compute: this.usage(),
+          reason,
+          paused: paused(this.ledger, actor),
+          unreadUserMessage: unread(this.ledger, actor),
+        })),
+      );
+    });
+  }
+  changedRecords(after: number, offset: number, limit: number) {
+    return this.ledger.run(() =>
+      this.ledger.changedRecords(after, offset, limit),
+    );
+  }
+  /** One small row per project, no request data, no API keys, no sampling.
+   * These are routing counts. Coalesced replies can share one actual draw. */
+  usage() {
+    const current = emptyUsage();
+    const stored = this.ledger.kv.get<Usage>('usage');
+    return stored?.day === current.day ? stored : current;
+  }
+  accountJobs(sources: JobSource[]) {
+    const usage = this.usage();
+    for (const source of sources) usage[source]++;
+    this.ledger.kv.put('usage', usage);
+  }
+  private async assetCheck(projectId: string, change: RevisionChange) {
+    const ids = new Set<string>();
+    for (const record of change.changes.records) {
+      if (record.collection !== 'sheets') continue;
+      const value = record[change.direction] as Sheet | undefined;
+      const previous = record[
+        change.direction === 'after' ? 'before' : 'after'
+      ] as Sheet | undefined;
+      if (value && value.assetId !== previous?.assetId)
+        ids.add(id(value.assetId, 'source ID'));
+    }
+    if (!ids.size) return;
+    const rows = await this.env.DIRECTORY.prepare(
+      'SELECT id FROM assets WHERE project_id=? AND ready=1',
+    )
+      .bind(projectId)
+      .all<{ id: string }>();
+    const available = new Set(rows.results.map((r) => r.id));
+    requireThat(
+      [...ids].every((key) => available.has(key)),
+      409,
+      'Upload the PDF to this project before attaching its sheets',
+    );
+  }
+  private notify(actor: Actor, type: 'revision' | 'work', label: string) {
+    this.wake(type);
+    const session = this.ledger.session;
+    const { projectId, expectedRevision: revision } = session.observation;
+    if (type === 'revision') {
+      const name = session.lastChange?.changes.afterName;
+      const title =
+        label === 'history.undo'
+          ? session.lastChange?.changes.beforeName
+          : name;
+      this.ctx.waitUntil(
+        this.env.DIRECTORY.prepare(
+          'UPDATE projects SET revision=?,updated=unixepoch(),name=COALESCE(?,name) WHERE id=? AND revision<?',
+        )
+          .bind(revision, title ?? null, projectId, revision)
+          .run(),
+      );
+    }
+    this.ctx.waitUntil(
+      this.devices.broadcast({
+        kind: type,
+        revision,
+        command: label,
+        by: actor.name,
+        at: now(),
+      }),
+    );
+  }
+  edit(actor: Actor, edit: Edit) {
+    return this.ledger.run(async () => {
+      this.checkPause(actor);
+      const projectId = this.ledger.session.observation.projectId;
+      await checkWriter(this.env, actor, projectId);
+      const reply = await this.ledger.edit(actor, edit, (entry) =>
+        this.assetCheck(projectId, entry),
+      );
+      if (reply.result.changed && !reply.replayed)
+        this.notify(actor, 'revision', edit.name);
+      return reply;
+    });
+  }
+  start(actor: Actor, operationId: string, requests: Fields[]) {
+    return this.ledger.run(async () => {
+      this.checkPause(actor);
+      const projectId = this.ledger.session.observation.projectId;
+      await checkWriter(this.env, actor, projectId);
+      const op = await operation(actor, operationId, { start: requests });
+      const existing = this.ledger.replay(op) as Work[] | undefined;
+      if (existing) return existing;
+      const open = active(this.ledger);
+      requireThat(
+        requests.length > 0 &&
+          requests.length <= 32 &&
+          open.length + requests.length <= 100,
+        400,
+        'Start 1 to 32 workspaces at once, up to 100 active in a project',
+      );
+      const assigned = requests.map((input) => {
+        const info = allocate(this.ledger, actor, fields(input), open);
+        open.push(info);
+        return info;
+      });
+      this.ledger.commit(actor, op, assigned, () => {
+        for (const info of assigned)
+          this.ledger.kv.put('work:' + info.id, info);
+      });
+      this.notify(actor, 'work', 'work.start');
+      return assigned;
+    });
+  }
+  // Seed from the exact immutable checkpoint, even if other agents have merged since start.
+  base(actor: Actor, workId: string, includeProject: boolean) {
+    return this.ledger.run(() => {
+      this.checkPause(actor);
+      const work = requireWork(this.ledger, actor, workId);
+      const base = includeProject
+        ? this.ledger.snapshot(work.baseRevision)
+        : undefined;
+      return { work, base };
+    });
+  }
+  review(actor: Actor, proposal: Submission) {
+    return this.ledger.run(async () => {
+      this.checkPause(actor);
+      const work = requireWork(this.ledger, actor, proposal.address.workId);
+      const session = this.ledger.session;
+      const warnings = reviewPatch(session.project, work, proposal);
+      const changed = await command(() =>
+        session.previewChanges(proposal.patch),
+      );
+      const { records } = proposal.patch;
+      return {
+        workId: work.id,
+        agent: work.agent,
+        scope: work.scope,
+        baseRevision: work.baseRevision,
+        revision: proposal.revision,
+        liveRevision: session.observation.expectedRevision,
+        changed,
+        changedRecords: records.length,
+        warnings,
+        records: records.slice(0, 40).map((r) => ({
+          collection: r.collection,
+          id: r.id,
+          action: r.before ? (r.after ? 'change' : 'delete') : 'add',
+        })),
+      };
+    });
+  }
+  merge(actor: Actor, proposal: Submission) {
+    return this.ledger.run(async () => {
+      this.checkPause(actor);
+      const { projectId, workId } = proposal.address;
+      await checkWriter(this.env, actor, projectId);
+      const op = await operation(actor, proposal.operationId, {
+        submit: workId,
+        revision: proposal.revision,
+        expectedLiveRevision: proposal.expectedLiveRevision,
+        rejectDuplicates: proposal.rejectDuplicates,
+      });
+      const prior = this.ledger.replay(op) as Submitted | undefined;
+      if (prior) return prior;
+      const work = requireWork(this.ledger, actor, workId);
+      const session = this.ledger.session;
+      const warnings = reviewPatch(session.project, work, proposal);
+      const merged = await command(() =>
+        session.mergeChanges(proposal.patch, actor.id),
+      );
+      const value: Submitted = {
+        workId,
+        merged,
+        revision: session.observation.expectedRevision,
+        changedRecords: proposal.patch.records.length,
+        warnings,
+      };
+      this.ledger.commit(actor, op, value, () =>
+        this.ledger.kv.delete('work:' + workId),
+      );
+      this.notify(actor, merged ? 'revision' : 'work', 'branch.merge');
+      return value;
+    });
+  }
+  discard(actor: Actor, operationId: string, workId: string) {
+    return this.ledger.run(async () => {
+      this.checkPause(actor);
+      const projectId = this.ledger.session.observation.projectId;
+      await checkWriter(this.env, actor, projectId);
+      const op = await operation(actor, operationId, { discard: workId });
+      const prior = this.ledger.replay(op) as { discarded: string } | undefined;
+      if (prior) return prior;
+      requireWork(this.ledger, actor, workId, true);
+      const value = this.ledger.commit(actor, op, { discarded: workId }, () =>
+        this.ledger.kv.delete('work:' + workId),
+      );
+      this.notify(actor, 'work', 'work.discard');
+      this.ctx.waitUntil(
+        workspace(this.env, actor, projectId, workId).retire(),
+      );
+      return value;
+    });
+  }
+
+  // WebSocket handling and slow device calls do not enter the edit queue.
+  override fetch(request: Request) {
+    const device = request.headers.get('x-device');
+    const member = request.headers.get('x-member');
+    const key = request.headers.get('x-key');
+    if (
+      !member ||
+      !key ||
+      (device !== 'watch' &&
+        device !== 'helper' &&
+        device !== 'web' &&
+        device !== 'team')
+    )
+      return Promise.resolve(new Response(null, { status: 400 }));
+    return Promise.resolve(this.devices.connect({ id: member, key }, device));
+  }
+  device(
+    actor: Actor,
+    job: Job,
+    fingerprint: string,
+    deviceOnly: boolean,
+    team: boolean,
+  ) {
+    return this.devices.run(actor, job, fingerprint, deviceOnly, team);
+  }
+  override webSocketMessage(ws: WebSocket, data: string | ArrayBuffer) {
+    this.devices.message(ws, data);
+  }
+  override webSocketClose(ws: WebSocket) {
+    this.devices.close(ws);
+  }
+  override webSocketError(ws: WebSocket) {
+    this.devices.close(ws);
+  }
+}
+
+/** Independent SQLite-backed head, addressed by an opaque server-issued handle. */
+export class WorkRoom extends DurableObject<Env> {
+  private ledger = new Ledger(this.ctx.storage);
+  private async ensure(actor: Actor, address: Address): Promise<Work> {
+    const { base, work } = unwrap(
+      await room(this.env, actor, address.projectId).base(
+        actor,
+        address.workId,
+        this.ledger.revision === undefined,
+      ),
+    );
+    if (base) this.ledger.initialize({ ...base, revision: 0 });
+    return work;
+  }
+  query(actor: Actor, address: Address, args: Fields) {
+    return this.ledger.run(async () => {
+      const work = await this.ensure(actor, address);
+      return query(this.ledger.session, { ...args, takeoffId: work.takeoffId });
+    });
+  }
+  changedRecords(
+    actor: Actor,
+    address: Address,
+    after: number,
+    offset: number,
+    limit: number,
+  ) {
+    return this.ledger.run(async () => {
+      await this.ensure(actor, address);
+      return this.ledger.changedRecords(after, offset, limit);
+    });
+  }
+  prepare(actor: Actor, address: Address, args: Fields) {
+    return this.ledger.run(async () => {
+      const work = await this.ensure(actor, address);
+      return prepare(this.ledger.session, {
+        ...args,
+        takeoffId: work.takeoffId,
+      });
+    });
+  }
+  edit(actor: Actor, address: Address, edit: Edit) {
+    return this.ledger.run(async () => {
+      const work = await this.ensure(actor, address);
+      await checkWriter(this.env, actor, address.projectId);
+      requireThat(
+        this.ledger.session.observation.expectedRevision ===
+          edit.expectedRevision ||
+          !!this.ledger.kv.get('op:' + actor.id + ':' + edit.operationId),
+        409,
+        'Workspace revision changed. Read the workspace before editing.',
+      );
+      return this.ledger.edit(actor, { ...edit, takeoffId: work.takeoffId });
+    });
+  }
+  review(actor: Actor, address: Address, expectedRevision: number) {
+    return this.ledger.run(async () => {
+      const work = await this.ensure(actor, address);
+      const session = this.ledger.session;
+      requireThat(
+        expectedRevision === session.observation.expectedRevision,
+        409,
+        'Read the latest workspace before reviewing',
+      );
+      const proposal = submission(
+        address,
+        work,
+        'review',
+        this.ledger.snapshot(0),
+        session.project,
+      );
+      return unwrap(
+        await room(this.env, actor, address.projectId).review(actor, proposal),
+      );
+    });
+  }
+  submit(
+    actor: Actor,
+    address: Address,
+    operationId: string,
+    expectedRevision: number,
+    expectedLiveRevision?: number,
+    rejectDuplicates?: boolean,
+  ) {
+    return this.ledger.run(async () => {
+      integer(expectedRevision, 'expectedRevision');
+      const op = await operation(actor, operationId, {
+        submit: address.workId,
+        revision: expectedRevision,
+        expectedLiveRevision,
+        rejectDuplicates,
+      });
+      const prior = this.ledger.replay(op) as Submitted | undefined;
+      if (prior) return prior;
+      // Persist the intent before crossing object boundaries. A lost reply can
+      // be retried against the project's atomic receipt, even after it closed.
+      let work = this.ledger.kv.get<Work>('submitting');
+      if (!work) work = await this.ensure(actor, address);
+      requireThat(
+        work.owner === actor.id,
+        403,
+        'Workspace belongs to another editor',
+      );
+      const session = this.ledger.session;
+      requireThat(
+        expectedRevision === session.observation.expectedRevision,
+        409,
+        'Read the latest workspace before submitting',
+      );
+      const proposal = submission(
+        address,
+        work,
+        operationId,
+        this.ledger.snapshot(0),
+        session.project,
+      );
+      if (expectedLiveRevision !== undefined)
+        proposal.expectedLiveRevision = expectedLiveRevision;
+      if (rejectDuplicates !== undefined)
+        proposal.rejectDuplicates = rejectDuplicates;
+      this.ledger.kv.put('submitting', work);
+      const reply = await room(this.env, actor, address.projectId).merge(
+        actor,
+        proposal,
+      );
+      if (!reply.ok) this.ledger.kv.delete('submitting');
+      const value = unwrap(reply);
+      this.ledger.commit(actor, op, value, () =>
+        this.ledger.kv.delete('submitting'),
+      );
+      await this.ctx.storage.setAlarm(Date.now() + 7 * 86400000);
+      return value;
+    });
+  }
+  retire() {
+    return this.ctx.storage.setAlarm(Date.now() + 60_000);
+  }
+  override async alarm() {
+    await this.ctx.storage.deleteAll();
+  }
+}

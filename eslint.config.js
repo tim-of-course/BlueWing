@@ -10,6 +10,9 @@ export default tseslint.config(
     ignores: [
       '.banana-split/**',
       'dist/**',
+      '**/.wrangler/**',
+      'cloud/build/**',
+      'cloud/renderer/build/**',
       'node_modules/**',
       'test-results/**',
       'playwright-report/**',
@@ -22,6 +25,10 @@ export default tseslint.config(
     ],
   },
   js.configs.recommended,
+  {
+    files: ['cloud/**/*.mjs'],
+    languageOptions: { globals: globals.node },
+  },
   {
     files: ['**/*.ts', '**/*.tsx'],
     extends: [tseslint.configs.strictTypeChecked],

@@ -1410,7 +1410,13 @@ export function executeCommandOnDraft(
         'sheet.naming.apply',
       ].includes(call.name)
     ) {
-      const view = takeoffProject(next, call.takeoffId ?? mainId(next));
+      const id = call.takeoffId ?? mainId(next);
+      // The session already isolated this draft. With only Main there are no
+      // other owners to filter, so a batch can mutate its record maps directly.
+      const sole =
+        Object.keys(next.takeoffs).length === 1 &&
+        next.takeoffs[id]?.kind === 'main';
+      const view = sole ? { ...next, takeoffId: id } : takeoffProject(next, id);
       if (!definition.mutates) {
         const result = executeCommandOnDraft(
           view,
@@ -1420,7 +1426,7 @@ export function executeCommandOnDraft(
         );
         return { ...result, project: next };
       }
-      const before = structuredClone(view);
+      const before = sole ? view : structuredClone(view);
       const result = executeCommandOnDraft(view, call, false, calculation);
       if (result.changed) {
         try {

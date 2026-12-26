@@ -1,0 +1,92 @@
+# Running the hosted pilot
+
+Read [the product guide](../docs/cloud-pilot.md) for the deployment URL, limits, agent workflow and benchmark methodology. The default desktop and Vite builds still use local files or IndexedDB. The hosted build sets `VITE_BLUEWING_CLOUD=1` and uses the same estimator UI.
+
+## Install and build
+
+Use Bun 1.3.14, Node from [the pin](../.node-version) and npm. The Worker packages have a separate lockfile. The downloadable device package and Linux renderer use the same npm lockfile and bundled TypeScript engine. Keep the root Solid pins unchanged.
+
+```sh
+bun install --frozen-lockfile
+cd cloud
+bun install --frozen-lockfile
+cd renderer
+npm ci
+cd ../..
+node cloud/scripts/build.mjs
+```
+
+The script builds the renderer and invokes the [guarded browser build](../README.md#verify). The publishable directory is `cloud/build/site`. It contains the hosted UI, response headers and helper zip. Keep owner keys, D1 bootstrap SQL and local Wrangler state outside it. Build again after modifying client or engine code. A Worker-only change can use the existing site.
+
+## Run against local storage
+
+Start at the repo root. Initialize D1 once. Keep generated login files private. For local Wrangler, the directory and database name must match the ones used at provisioning.
+
+```sh
+cd cloud
+bun x --no-install wrangler d1 migrations apply bluewing-pilot-directory --local
+cd ..
+node cloud/scripts/owner.mjs
+node cloud/scripts/owner.mjs --peer
+```
+
+Run these two processes in separate terminals, both starting at the repo root.
+
+```sh
+node cloud/renderer/build/server.mjs
+```
+
+```sh
+cd cloud
+bun x --no-install wrangler dev --local --port 8797 --inspector-port 0 --var LOCAL_RENDERER:http://127.0.0.1:8080
+```
+
+Open `http://127.0.0.1:8797`. The local fixture owner uses `output/local-owner.txt` and the second test organization uses `output/local-peer.txt`. Do not bind the development renderer to the LAN. The hosted container is reached only through a private binding. It requests bounded PDF ranges over its job socket and starts with Internet access disabled.
+
+## Verify
+
+Run these commands at the root. Use the [repository resource guard](../README.md#verify). When other checkouts share this machine, set `BLUEWING_HEAVY_WAIT_SECONDS=120`. Browser tests use one worker. For native tests, run the normal `bun run build` first so Tauri can find `dist`.
+
+```sh
+bun run check
+bun run test:tooling
+bun run test:core
+bun run test:platform
+bun x --no-install tsc --noEmit -p cloud
+bun x --no-install tsc --noEmit -p cloud/client
+bun x --no-install tsc --noEmit -p cloud/renderer
+node --test cloud/renderer/test.mjs
+bun run test:cloud
+```
+
+With the two local processes running, use `node cloud/tests/NAME.mjs` for the following integration checks. Each creates synthetic data. For a remote test, set `BLUEWING_URL` to the pilot's HTTPS origin and provision the separate QA users described below. Run sequentially to avoid tripping sign-in protection. These tests write projects, consume storage and can incur charges. Keep QA separate from customer organizations.
+
+| Name                             | Coverage                                                                                                                                                          |
+| -------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `smoke`, `large`                 | Authenticated project, plan details, estimates, 3D, multipart source, crop and cache paths                                                                        |
+| `device`, `bridge`, `team`       | Outbound compute, loopback MCP, multiple agents, team isolation and fallback                                                                                      |
+| `auth`, `tenant`                 | OAuth, consent, permission checks, cross-organization isolation and revocation                                                                                    |
+| `parallel`, `sustained`          | Pinned concurrent workspaces, conflicts, receipts, merge timing and modeled quantities                                                                            |
+| `wingman`, `watch`               | Private messages and images, pause, long waits, revocation and paginated changes                                                                                  |
+| `wake prepare` and `wake verify` | Run `node cloud/tests/wake.mjs prepare`, restart Wrangler or deploy the next version, then `node cloud/tests/wake.mjs verify`. Tests recovery across checkpoints. |
+
+For the large modeled run set `BLUEWING_LENGTH=484`, `BLUEWING_AGENTS=12` and `BLUEWING_ROUNDS=3` before `sustained`. Timings include network and startup. Inspect returned counts and diagnostics, not only elapsed time.
+
+## Deploy or update
+
+The checked-in bindings target the existing pilot. Use a Workers paid account with Containers enabled, authenticated Wrangler, and a working Docker builder. For an independent installation create a new D1 database, KV namespace and **private** R2 bucket. Replace resource names and IDs in `wrangler.jsonc` and the bootstrap script as needed. Keep OAuth metadata and token material on that environment only. Configure R2 lifecycle rules to expire only `derived/` objects after three days and abort incomplete multipart uploads after seven days. Never apply the derived-object expiration to the bucket root.
+
+1. Back up important projects and review migrations. Never reset a live namespace. Preserve the Durable Object class names, binding names and migration tags. Add forward-compatible migrations before a data layout change. Treat active older tabs and durable journals as existing clients.
+2. From `cloud`, run `bun x --no-install wrangler d1 migrations apply bluewing-pilot-directory --remote` when there are new migrations. Inspect the target account and database first.
+3. From the root run `node cloud/scripts/build.mjs`, then from `cloud` run `bun x --no-install wrangler deploy --minify`. The renderer Dockerfile packages the compiled engine. Do not export `LOCAL_RENDERER` into the deployment. Record the new deployment version and URL.
+4. On first setup only, provision the real organization from the root with `node cloud/scripts/owner.mjs --remote`. It creates a single private access key in `output/Bluewing-owner.txt`, storing a hash in D1. Move the key to a password manager. An interrupted bootstrap can use `--resume` with the original SQL and key files. Do not bootstrap a second organization to rotate a lost key.
+5. Provision remote verification identities once with `node cloud/scripts/owner.mjs --remote --qa` and `node cloud/scripts/owner.mjs --remote --peer`. These use `output/test-owner.txt` and `output/test-peer.txt`. Keep the owner and QA key files out of logs and source control. Use `BLUEWING_URL` for remote browser and integration tests. Never point a test at another deployment with these keys.
+6. Verify OAuth discovery, an unauthenticated rejection, authenticated live reads, a write and retry, a device job, a cloud render with the tab closed, cross-organization denial and a desktop round trip. Check usage and failures in the Workers dashboard. Roll back incompatible code only when the prior version can read the new state.
+
+## Data boundaries and operations
+
+- D1 holds the directory, role and connection records, shared library and storage reservations. The capability to edit is checked on writes. The project object owns revisions and the authoritative journal. The directory's revision is an index and can lag.
+- A signed-in user can export the saved estimate with source PDFs. Owners can retrieve a specific revision. Test the exported copy by importing under a new ID. This does not back up every organization record, workspace, private message or OAuth grant.
+- Inactive personal keys should be revoked in **Cloud → Agents**. The pilot has no public registration or automatic owner recovery. Preserve the original private key outside the worktree. Do not post owner keys in chat or place them in a URL.
+- A request that times out may have committed. Retry an edit with the exact operation ID and payload. For a conflict, inspect the returned revision and affected records before preparing a new edit. Never clear the journal to resolve a stale edit.
+- The rate limits are per location. Keep the renderer pool bounded and check active container time, Durable Object duration, R2 object operations and total stored bytes. Use a new cache version in `src/compute.ts` when changing trusted source rendering semantics. For CPU work placement and per-device trust, see the [device instructions](renderer/README.md).

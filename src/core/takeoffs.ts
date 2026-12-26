@@ -90,7 +90,14 @@ export function mergeTakeoff(
   const id = required(view.takeoffId);
   const takeoff = requireTakeoff(project, id);
   const fallbackOwner = mainId(project);
+  const sole =
+    id === fallbackOwner && Object.keys(project.takeoffs).length === 1;
   for (const collection of ownedCollections) {
+    if (sole) {
+      Object.assign(project, { [collection]: view[collection] });
+      Reflect.deleteProperty(takeoff.owned, collection);
+      continue;
+    }
     const owners = collectionOwners(project, collection);
     for (const key of Object.keys(before[collection]))
       if (!view[collection][key])
@@ -102,7 +109,10 @@ export function mergeTakeoff(
         throw new Error('Entity belongs to another takeoff');
       Object.assign(project[collection], { [key]: value });
     }
-    takeoff.owned[collection] = Object.keys(view[collection]);
+    // The absence of an owner already means Main. Listing every Main ID here
+    // would turn one trace into a project-sized edit in history and on the wire.
+    if (id === fallbackOwner) Reflect.deleteProperty(takeoff.owned, collection);
+    else takeoff.owned[collection] = Object.keys(view[collection]);
   }
   project.sheets = view.sheets;
   if (takeoff.kind === 'main') {

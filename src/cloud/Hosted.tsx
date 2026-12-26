@@ -1,0 +1,780 @@
+import {
+  createSignal,
+  For,
+  onCleanup,
+  onSettled,
+  Show,
+  untrack,
+} from 'solid-js';
+import { Portal, render } from '@solidjs/web';
+import App from '../App';
+import { Application } from '../app/application';
+import type { WorkspaceController } from '../app/contracts';
+import ModalForm from '../components/ModalForm';
+import { api, bindMember, CloudError } from './api';
+import { transfer } from './portable';
+import { CloudStorage, type Panel } from './storage';
+import type { Directory, Usage } from './protocol';
+import './hosted.css';
+
+function reason(error: unknown) {
+  return error instanceof Error ? error.message : 'Cloud request failed';
+}
+function announceAccountChange() {
+  if (typeof BroadcastChannel === 'undefined') return;
+  const channel = new BroadcastChannel('bluewing-account');
+  channel.postMessage('changed');
+  channel.close();
+}
+function Login(props: { error: string }) {
+  const [busy, setBusy] = createSignal(false);
+  const [error, setError] = createSignal(untrack(() => props.error));
+  return (
+    <main class="cloud-login">
+      <form
+        onSubmit={(event) => {
+          event.preventDefault();
+          const key = new FormData(event.currentTarget).get('key');
+          setBusy(true);
+          void api('login', 'POST', { key }).then(
+            () => {
+              announceAccountChange();
+              location.reload();
+            },
+            (e: unknown) => {
+              setError(reason(e));
+              setBusy(false);
+            },
+          );
+        }}
+      >
+        <div class="cloud-brand">
+          <img src="/brand/bluewing.svg" alt="" width="32" height="32" />
+          Bluewing
+        </div>
+        <h1>Open your workspace</h1>
+        <label for="access-key">Personal access key</label>
+        <input
+          id="access-key"
+          name="key"
+          type="password"
+          required
+          autocomplete="current-password"
+          placeholder="Enter your key"
+        />
+        <p>Use the key from your organization owner.</p>
+        <Show when={error()}>
+          <p class="cloud-error" role="alert">
+            {error()}
+          </p>
+        </Show>
+        <button class="primary" disabled={busy()} type="submit">
+          {busy() ? 'Signing in…' : 'Sign in'}
+        </button>
+      </form>
+    </main>
+  );
+}
+function formatBytes(count: number) {
+  const scale = count >= 2 ** 30 ? 30 : count >= 2 ** 20 ? 20 : 10;
+  return (
+    (count / 2 ** scale).toLocaleString(undefined, {
+      maximumFractionDigits: 1,
+    }) + (scale === 30 ? ' GiB' : scale === 20 ? ' MiB' : ' KiB')
+  );
+}
+function CloudMenu(props: {
+  store: CloudStorage;
+  controller: WorkspaceController;
+}) {
+  const cloud = untrack(() => props.store);
+  const [enabled, setEnabled] = createSignal(cloud.deviceEnabled);
+  const [status, setStatus] = createSignal<string>(cloud.status);
+  const [account, setAccount] = createSignal(cloud.directory);
+  const [section, setSection] = createSignal<Panel | null>(null);
+  const [busy, setBusy] = createSignal(false);
+  const [error, setError] = createSignal('');
+  const [note, setNote] = createSignal('');
+  const [secret, setSecret] = createSignal('');
+  const [lookup, setLookup] = createSignal('');
+  const [scope, setScope] = createSignal('');
+  const [teamKey, setTeamKey] = createSignal(false);
+  const [usage, setUsage] = createSignal<Usage | null>(null);
+  const [confirm, setConfirm] = createSignal('');
+  let button: HTMLButtonElement | undefined;
+  let filePicker: HTMLInputElement | undefined;
+  const user = () => account().user;
+  const endpoint = location.origin + '/mcp';
+  const projectId = () => props.controller.project()?.id;
+  const active = () => account().projects.find((p) => p.id === projectId());
+  const refresh = async () => setAccount(await cloud.list());
+  const run = (action: () => Promise<unknown>) => {
+    if (busy()) return;
+    setBusy(true);
+    setError('');
+    setNote('');
+    void action()
+      .catch((e: unknown) => setError(reason(e)))
+      .finally(() => setBusy(false));
+  };
+  const open = (next: Panel | null) => {
+    setUsage(null);
+    setSection(next);
+    setError('');
+    setNote('');
+    setSecret('');
+    setLookup('');
+    setConfirm('');
+    setScope(projectId() ?? '');
+    setTeamKey(false);
+    if (next) run(refresh);
+  };
+  const copy = (value: string) => {
+    run(async () => {
+      await navigator.clipboard.writeText(value);
+      setNote('Copied');
+    });
+  };
+  const revoke = (kind: 'members' | 'connections', id: string) => {
+    if (confirm() !== id) {
+      setConfirm(id);
+      return;
+    }
+    run(async () => {
+      await api(kind + '/' + id, 'DELETE');
+      setConfirm('');
+      await refresh();
+    });
+  };
+  onCleanup(
+    cloud.subscribe((event) => {
+      setStatus(cloud.progress || cloud.status);
+      setEnabled(cloud.deviceEnabled);
+      if (event.type === 'panel')
+        untrack(() => {
+          open(event.panel);
+        });
+    }),
+  );
+  onSettled(() => {
+    const requested = new URL(location.href).searchParams.get('project');
+    if (requested && !cloud.projects.some((p) => p.path === requested)) {
+      untrack(() => {
+        open('projects');
+      });
+      setError('This project is unavailable to your account.');
+    } else if (requested) {
+      void props.controller.openRecentProject(requested).catch((e: unknown) => {
+        untrack(() => {
+          open('projects');
+        });
+        setError(reason(e));
+      });
+    }
+  });
+  return (
+    <>
+      <button
+        ref={button}
+        type="button"
+        class="cloud-action"
+        title="Cloud projects, agent connections and team access"
+        onClick={() => {
+          open('projects');
+        }}
+      >
+        <span class={['cloud-state', status() === 'Live' ? 'is-live' : '']} />
+        {status() === 'Live' ? 'Cloud · Live' : status()}
+      </button>
+      <Show when={section()}>
+        <Portal>
+          <ModalForm
+            class="cloud-menu"
+            opener={button}
+            label="Cloud workspace"
+            busy={busy()}
+            onClose={() => {
+              open(null);
+            }}
+          >
+            <div class="cloud-row">
+              <div>
+                <h2>{user().orgName}</h2>
+                <small>
+                  {user().name} · {user().role}
+                </small>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  open(null);
+                }}
+                disabled={busy()}
+              >
+                Close
+              </button>
+            </div>
+            <nav aria-label="Cloud settings">
+              <For each={['projects', 'agents', 'team'] as const}>
+                {(key) => (
+                  <button
+                    type="button"
+                    class={section() === key ? 'active' : ''}
+                    disabled={busy()}
+                    onClick={() => {
+                      open(key);
+                    }}
+                  >
+                    {key[0]?.toUpperCase()}
+                    {key.slice(1)}
+                  </button>
+                )}
+              </For>
+            </nav>
+            <Show when={secret()}>
+              <div class="cloud-reveal">
+                <label for="issued-key">
+                  Copy this private key now. It is shown once.
+                </label>
+                <div class="cloud-row">
+                  <input
+                    id="issued-key"
+                    readonly
+                    value={secret()}
+                    onFocus={(e) => {
+                      e.currentTarget.select();
+                    }}
+                  />
+                  <button
+                    type="button"
+                    onClick={() => {
+                      copy(secret());
+                    }}
+                  >
+                    Copy
+                  </button>
+                  <button type="button" onClick={() => setSecret('')}>
+                    Hide
+                  </button>
+                </div>
+              </div>
+            </Show>
+            <Show when={error()}>
+              <div role="alert" class="cloud-error">
+                {error()}
+              </div>
+            </Show>
+            <Show when={note()}>
+              <span role="status">{note()}</span>
+            </Show>
+            <div class="cloud-content">
+              <Show when={section() === 'projects'}>
+                <div class="cloud-row">
+                  <input
+                    type="file"
+                    hidden
+                    ref={filePicker}
+                    accept=".bluewing"
+                    aria-label="Desktop project file"
+                    onChange={(e) => {
+                      const file = e.currentTarget.files?.[0];
+                      e.currentTarget.value = '';
+                      if (file)
+                        run(async () => {
+                          setNote(await transfer({ file }, setNote));
+                          await refresh();
+                        });
+                    }}
+                  />
+                  <button
+                    type="button"
+                    disabled={user().role === 'viewer' || busy()}
+                    onClick={() => {
+                      filePicker?.click();
+                    }}
+                  >
+                    Import .bluewing
+                  </button>
+                  <button
+                    type="button"
+                    disabled={!projectId() || busy() || props.controller.busy()}
+                    onClick={() => {
+                      const id = projectId();
+                      if (id)
+                        run(async () => {
+                          setNote(await transfer({ id }, setNote));
+                        });
+                    }}
+                  >
+                    Download open project
+                  </button>
+                </div>
+                <small>
+                  Transfers include the saved estimate and referenced PDFs.
+                  Workspaces, chat and undo history stay with the original.
+                </small>
+                <Show when={user().role === 'owner' && active()}>
+                  {(project) => (
+                    <details>
+                      <summary>Recover an earlier revision</summary>
+                      <small>
+                        Download a saved version of {project().name} with its
+                        original PDFs. Import the file to open it as a separate
+                        project. The current estimate stays unchanged.
+                      </small>
+                      <form
+                        class="cloud-row"
+                        onSubmit={(e) => {
+                          e.preventDefault();
+                          const revision = Number(
+                            new FormData(e.currentTarget).get('revision'),
+                          );
+                          const id = project().id;
+                          run(async () => {
+                            setNote(await transfer({ id, revision }, setNote));
+                          });
+                        }}
+                      >
+                        <label for="recover-version">Revision</label>
+                        <input
+                          id="recover-version"
+                          name="revision"
+                          type="number"
+                          min="0"
+                          max={project().revision}
+                          required
+                          value={Math.max(0, project().revision - 1)}
+                        />
+                        <button type="submit" disabled={busy()}>
+                          Download revision
+                        </button>
+                      </form>
+                    </details>
+                  )}
+                </Show>
+                <div class="cloud-row">
+                  <input
+                    placeholder="Find a project"
+                    aria-label="Find a project"
+                    value={lookup()}
+                    onInput={(e) => setLookup(e.currentTarget.value)}
+                  />
+                  <button
+                    type="button"
+                    disabled={busy()}
+                    onClick={() => {
+                      run(refresh);
+                    }}
+                  >
+                    Refresh
+                  </button>
+                </div>
+                <div class="cloud-list">
+                  <For
+                    each={account().projects.filter((p) =>
+                      p.name
+                        .toLowerCase()
+                        .includes(lookup().trim().toLowerCase()),
+                    )}
+                    fallback={
+                      <p>
+                        {busy()
+                          ? 'Loading…'
+                          : 'No matching projects. Use New to start a project.'}
+                      </p>
+                    }
+                  >
+                    {(p) => (
+                      <div class="cloud-row">
+                        <div>
+                          <strong>{p.name}</strong>
+                          <small>
+                            Revision {p.revision} ·{' '}
+                            {new Date(p.updated * 1000).toLocaleDateString()}
+                          </small>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            copy(location.origin + '/?project=' + p.id);
+                          }}
+                        >
+                          Copy link
+                        </button>
+                        <button
+                          type="button"
+                          class="primary"
+                          disabled={
+                            p.id === projectId() ||
+                            busy() ||
+                            props.controller.busy()
+                          }
+                          onClick={() => {
+                            run(async () => {
+                              await props.controller.openRecentProject(p.id);
+                              open(null);
+                            });
+                          }}
+                        >
+                          {p.id === projectId() ? 'Current' : 'Open'}
+                        </button>
+                      </div>
+                    )}
+                  </For>
+                </div>
+              </Show>
+              <Show when={section() === 'agents'}>
+                <h3>Connect an AI app</h3>
+                <p>
+                  Add this remote MCP server in your AI app. Sign in to Bluewing
+                  and choose the projects it may use.
+                </p>
+                <div class="cloud-row">
+                  <input aria-label="MCP endpoint" readonly value={endpoint} />
+                  <button
+                    type="button"
+                    onClick={() => {
+                      copy(endpoint);
+                    }}
+                  >
+                    Copy URL
+                  </button>
+                </div>
+                <Show when={active()}>
+                  {(project) => (
+                    <div class="cloud-row">
+                      <small>Current project · {project().name}</small>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          copy(
+                            `Use Bluewing MCP project ${project().id} (${project().name}). Read the project and ask me what to estimate. Use work_start for parallel work, separate scopes and unique operation IDs. Check calibration before tracing and review estimates before submitting.`,
+                          );
+                        }}
+                      >
+                        Copy starting prompt
+                      </button>
+                    </div>
+                  )}
+                </Show>
+                <h3>Device compute</h3>
+                <label class="cloud-check">
+                  <input
+                    type="checkbox"
+                    checked={enabled()}
+                    onChange={(e) => {
+                      cloud.setDevice(e.currentTarget.checked);
+                    }}
+                  />
+                  Use this tab for my agents
+                </label>
+                <p>
+                  While this tab is visible, your agents can use it for crops,
+                  PDF text and calculations. Cloud rendering takes over when
+                  needed.
+                </p>
+                <Show when={active()}>
+                  {(project) => (
+                    <details
+                      onToggle={(e) => {
+                        if (!e.currentTarget.open) return;
+                        const id = project().id;
+                        run(async () => {
+                          const data = await api<Usage>(
+                            'projects/' + id + '/compute',
+                          );
+                          if (projectId() === id) setUsage(data);
+                        });
+                      }}
+                    >
+                      <summary>Project compute today</summary>
+                      <Show when={usage()}>
+                        {(counts) => (
+                          <>
+                            <p>
+                              {counts().cloud} cloud · {counts().cache} cached ·{' '}
+                              {counts().web} browser · {counts().helper}{' '}
+                              personal helper · {counts().team} team ·{' '}
+                              {counts().local} local handoffs
+                            </p>
+                            <small>
+                              Jobs for {project().name} since midnight UTC.
+                              Multiple jobs may share a render. Local handoffs
+                              count work sent to a desktop client.
+                            </small>
+                          </>
+                        )}
+                      </Show>
+                    </details>
+                  )}
+                </Show>
+                <details>
+                  <summary>Keep working with the browser closed</summary>
+                  <p>
+                    <a href="/bluewing-device.zip" download>
+                      Download the Node helper
+                    </a>{' '}
+                    and unzip it. Install Node 22.13 or later. Create a
+                    read-only key below and save it in a private text file named
+                    key.txt next to package.json.
+                  </p>
+                  <code>
+                    npm ci --omit=dev
+                    <br />
+                    node build/device.mjs {location.origin}{' '}
+                    {scope() || 'PROJECT_ID'} key.txt
+                  </code>
+                  <p>
+                    Start one helper per project. Stop it with Ctrl+C. For local
+                    AI clients, append <strong>--listen=45885</strong> and
+                    connect to http://127.0.0.1:45885/mcp with the same project
+                    key. Local renders go directly to that client, which may
+                    send them to its AI provider.
+                  </p>
+                </details>
+                <h3>Connection keys</h3>
+                <form
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    const data = new FormData(e.currentTarget);
+                    setSecret('');
+                    run(async () => {
+                      const issued = await api<{ token: string }>(
+                        'connections',
+                        'POST',
+                        {
+                          label: data.get('label'),
+                          projectId: scope() || null,
+                          writable: data.has('write'),
+                          computeOnly: teamKey(),
+                        },
+                      );
+                      setSecret(issued.token);
+                      await refresh();
+                    });
+                  }}
+                >
+                  <div class="cloud-row">
+                    <input
+                      required
+                      name="label"
+                      aria-label="Key name"
+                      placeholder="Key name"
+                      maxlength={80}
+                    />
+                    <select
+                      aria-label="Project access"
+                      value={scope()}
+                      onChange={(e) => {
+                        setScope(e.currentTarget.value);
+                        setTeamKey(false);
+                      }}
+                    >
+                      <option value="">All projects</option>
+                      <For each={account().projects}>
+                        {(p) => <option value={p.id}>{p.name}</option>}
+                      </For>
+                    </select>
+                  </div>
+                  <div class="cloud-row">
+                    <label class="cloud-check">
+                      <input
+                        type="checkbox"
+                        name="write"
+                        disabled={teamKey() || user().role === 'viewer'}
+                      />
+                      Allow edits
+                    </label>
+                    <Show when={user().role === 'owner' && scope()}>
+                      <label class="cloud-check">
+                        <input
+                          type="checkbox"
+                          checked={teamKey()}
+                          onChange={(e) => setTeamKey(e.currentTarget.checked)}
+                        />
+                        Team helper
+                      </label>
+                    </Show>
+                    <button type="submit" disabled={busy()}>
+                      Create key
+                    </button>
+                  </div>
+                  <Show when={teamKey()}>
+                    <small>
+                      Use on a trusted team computer only. This key reads PDFs
+                      and receives live jobs when a member selects team compute.
+                      It cannot use MCP, edit the project or receive private
+                      drafts.
+                    </small>
+                  </Show>
+                </form>
+                <div class="cloud-list">
+                  <For each={account().connections}>
+                    {(c) => (
+                      <div class="cloud-row">
+                        <div>
+                          <strong>{c.label}</strong>
+                          <small>
+                            {c.projectId
+                              ? account().projects.find(
+                                  (p) => p.id === c.projectId,
+                                )?.name
+                              : 'All projects'}{' '}
+                            ·{' '}
+                            {c.computeOnly
+                              ? 'Team helper'
+                              : c.writable
+                                ? 'Edit'
+                                : 'Read only'}{' '}
+                            · Expires{' '}
+                            {new Date(c.expires * 1000).toLocaleDateString()}
+                          </small>
+                        </div>
+                        <button
+                          type="button"
+                          disabled={busy()}
+                          class="danger"
+                          onClick={() => {
+                            revoke('connections', c.id);
+                          }}
+                        >
+                          {confirm() === c.id ? 'Confirm revoke' : 'Revoke'}
+                        </button>
+                      </div>
+                    )}
+                  </For>
+                </div>
+              </Show>
+              <Show when={section() === 'team'}>
+                <p>
+                  Members share projects, source PDFs, and the organization’s
+                  assembly library. Viewers have read-only access.
+                </p>
+                <Show when={user().role === 'owner'}>
+                  <form
+                    class="cloud-row"
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      const data = new FormData(e.currentTarget);
+                      setSecret('');
+                      run(async () => {
+                        const issued = await api<{ key: string }>(
+                          'members',
+                          'POST',
+                          { name: data.get('name'), role: data.get('role') },
+                        );
+                        setSecret(issued.key);
+                        await refresh();
+                      });
+                    }}
+                  >
+                    <input
+                      placeholder="Member name"
+                      aria-label="Member name"
+                      name="name"
+                      required
+                      maxlength={80}
+                    />
+                    <select aria-label="Role" name="role">
+                      <option value="viewer">Viewer</option>
+                      <option value="editor">Editor</option>
+                    </select>
+                    <button type="submit" disabled={busy()}>
+                      Add member
+                    </button>
+                  </form>
+                </Show>
+                <div class="cloud-list">
+                  <For each={account().members}>
+                    {(member) => (
+                      <div class="cloud-row">
+                        <div>
+                          <strong>{member.name}</strong>
+                          <small>{member.role}</small>
+                        </div>
+                        <Show
+                          when={
+                            user().role === 'owner' && member.role !== 'owner'
+                          }
+                        >
+                          <button
+                            type="button"
+                            class="danger"
+                            disabled={busy()}
+                            onClick={() => {
+                              revoke('members', member.id);
+                            }}
+                          >
+                            {confirm() === member.id
+                              ? 'Confirm removal'
+                              : 'Remove'}
+                          </button>
+                        </Show>
+                      </div>
+                    )}
+                  </For>
+                </div>
+              </Show>
+            </div>
+            <div class="cloud-row cloud-footer">
+              <small>
+                File storage · {formatBytes(account().storage.bytes)} of{' '}
+                {formatBytes(account().storage.limit)}
+              </small>
+              <button
+                type="button"
+                disabled={busy() || props.controller.busy()}
+                onClick={() => {
+                  run(async () => {
+                    if (props.controller.project())
+                      await props.controller.closeProject();
+                    await api('logout', 'POST');
+                    announceAccountChange();
+                    if (typeof caches !== 'undefined')
+                      await caches
+                        .delete('bluewing-page-images-v1' + cloud.namespace)
+                        .catch(() => false);
+                    location.assign('/');
+                  });
+                }}
+              >
+                Sign out
+              </button>
+            </div>
+          </ModalForm>
+        </Portal>
+      </Show>
+    </>
+  );
+}
+
+export async function mount(root: HTMLElement) {
+  try {
+    const directory = await api<Directory>('account');
+    const expire = () => {
+      location.replace('/');
+    };
+    bindMember(directory.user.id, expire);
+    if (typeof BroadcastChannel !== 'undefined') {
+      const channel = new BroadcastChannel('bluewing-account');
+      channel.onmessage = expire;
+    }
+    const store = new CloudStorage(directory);
+    const app = new Application(false, store);
+    render(
+      () => (
+        <App
+          application={app}
+          cloudMenu={(controller) => (
+            <CloudMenu store={store} controller={controller} />
+          )}
+        />
+      ),
+      root,
+    );
+  } catch (error) {
+    const message =
+      error instanceof CloudError && error.status === 401 ? '' : reason(error);
+    render(() => <Login error={message} />, root);
+  }
+}

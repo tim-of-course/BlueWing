@@ -18,6 +18,7 @@
     "format:check": "prettier . --check --cache --cache-location tmp/prettier.cache --cache-strategy content",
     "check": "bun run typecheck && bun run lint && bun run format:check",
     "test:dev": "bun scripts/heavy.ts -- bun x --no-install playwright test",
+    "test:cloud": "bun scripts/heavy.ts -- bun x --no-install playwright test --config playwright.cloud.config.ts",
     "test:performance": "bun scripts/heavy.ts -- bun x --no-install playwright test tests/browser/performance-workflows.dev.spec.ts",
     "test:desktop:performance": "bun scripts/heavy.ts -- bun run test:desktop:performance:steps",
     "test:desktop:performance:steps": "bun build tests/desktop/preparation.ts --target=node --external=@playwright/test --outfile=tmp/preparation/probe.mjs && node tmp/preparation/probe.mjs",

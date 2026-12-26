@@ -1,0 +1,90 @@
+import type { RevisionChange, HistoryItem } from '../core/session';
+import type { CommandCall, CommandResult, Project } from '../core/types';
+
+export type Role = 'owner' | 'editor' | 'viewer';
+export interface Member {
+  id: string;
+  name: string;
+  role: Role;
+}
+export interface Account extends Member {
+  orgId: string;
+  orgName: string;
+}
+export interface ProjectInfo {
+  id: string;
+  name: string;
+  revision: number;
+  updated: number;
+}
+export interface Connection {
+  id: string;
+  kind: 'token' | 'grant';
+  label: string;
+  projectId: string | null;
+  writable: number;
+  computeOnly: number;
+  expires: number;
+}
+export interface Directory {
+  user: Account;
+  members: Member[];
+  projects: ProjectInfo[];
+  connections: Connection[];
+  storage: { bytes: number; limit: number };
+}
+export type JobSource = 'web' | 'helper' | 'team' | 'cloud' | 'cache' | 'local';
+export type Usage = Record<JobSource, number> & { day: string };
+export function emptyUsage(): Usage {
+  return {
+    day: new Date().toISOString().slice(0, 10),
+    web: 0,
+    helper: 0,
+    team: 0,
+    cloud: 0,
+    cache: 0,
+    local: 0,
+  };
+}
+export interface ProjectSync {
+  revision: number;
+  snapshot?: Project;
+  changes?: RevisionChange[];
+  history: { undo: HistoryItem[]; redo: HistoryItem[] };
+}
+export interface Edit extends CommandCall {
+  operationId: string;
+  expectedRevision: number;
+}
+export interface EditResult {
+  result: Omit<CommandResult, 'project'>;
+  revision: number;
+  replayed?: boolean;
+}
+/** A view reference contains coordinates only. The editor paints its own pixels. */
+export interface SharedPlan {
+  projectId: string;
+  takeoffId: string;
+  revision: number;
+  caption?: string;
+  view: {
+    kind: 'plan';
+    sheetId: string;
+    bounds: { x: number; y: number; width: number; height: number };
+    mode: 'plan' | 'combined' | 'takeoff';
+    highlightIds?: string[];
+    categories?: (string | null)[];
+  };
+  frame: { width: number; height: number };
+  annotations: never[];
+}
+export interface LiveNotice {
+  kind: 'revision' | 'work' | 'message' | 'control' | 'agent';
+  revision: number;
+  by: string;
+  command: string;
+  at: number;
+  visual?: SharedPlan;
+}
+export const partSize = 8 * 1024 * 1024;
+export const apiVersion = '1';
