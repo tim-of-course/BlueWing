@@ -100,10 +100,18 @@ try {
     'POST',
     edit(0, { name: 'batch', payload: { commands } }),
   );
-  const start = async (command, sheetId = 'sheet') => {
+  const start = async (command, sheetId = 'sheet', bounds) => {
     const { work } = await run('work_start', {
       operationId: uuid(),
-      agents: [{ agent: 'Door check', takeoffId: 'main', scope: '*', sheetId }],
+      agents: [
+        {
+          agent: 'Door check',
+          takeoffId: 'main',
+          scope: bounds ? 'Doors' : '*',
+          sheetId,
+          bounds,
+        },
+      ],
     });
     const { workId } = work[0];
     const saved = await run('work_edit', {
@@ -132,6 +140,48 @@ try {
     await discard(branch);
   };
   await check(await start(opening(), 'other'), /claimed sheet/);
+  const area = (x) => ({ x, y: 0, width: 306, height: 396 });
+  await check(await start(opening(), 'sheet', area(306)), /claimed area/);
+  const inArea = await start(opening(), 'sheet', area(0));
+  const reviewed = await run('work_review', inArea);
+  assert.equal(reviewed.changed, true);
+  assert.equal(reviewed.changedRecords, 1);
+  assert.deepEqual(reviewed.records, [
+    { collection: 'openings', id: 'door', action: 'add' },
+  ]);
+  await discard(inArea);
+  const big = await start({
+    name: 'project.rename',
+    payload: { name: 'Proposed title' },
+  });
+  const proposed = Array.from({ length: 48 }, (_, i) =>
+    trace('draft-' + i, i * 10 + 10),
+  );
+  const batch = await run('work_edit', {
+    workId: big.workId,
+    expectedRevision: 1,
+    operationId: uuid(),
+    commands: [opening(), ...proposed],
+    review: true,
+  });
+  assert.equal(batch.review.changedRecords, 50);
+  assert.equal(batch.review.next, 40);
+  const request = { workId: big.workId, expectedRevision: 2, offset: 40 };
+  assert.equal((await run('work_review', request, true)).status, 400);
+  request.expectedLiveRevision = batch.review.liveRevision;
+  const restOfReview = await run('work_review', request);
+  assert.equal(restOfReview.next, null);
+  assert.equal(restOfReview.records.length, 10);
+  assert.deepEqual(restOfReview.records.slice(-2), [
+    reviewed.records[0],
+    { collection: 'project', id: 'name', action: 'change' },
+  ]);
+  const head = await run('work_review', { ...request, offset: 0, limit: 150 });
+  assert.deepEqual(head.records, [
+    ...batch.review.records,
+    ...restOfReview.records,
+  ]);
+  await discard(big);
   const door = await start(opening());
   await live(part(360));
   await check(door, /referenced wall/);
@@ -215,6 +265,9 @@ try {
     ],
   });
   assert.equal(reports[0].value.merged, true);
+  assert.equal(reports[0].value.changedRecords, 1);
+  const changed = await run('project_changes', { after: review.liveRevision });
+  assert.deepEqual(changed.changes[0].records, reviewed.records);
   const liveAfter = await run('estimate', { name: 'totals' });
   for (const change of quantities.data.quantityChanges) {
     const get = (snapshot) =>
@@ -232,7 +285,7 @@ try {
   const final = await run('project_read', { collection: 'openings' });
   assert.equal(final.records[0].width, 4);
   console.log(
-    'Sheet scope, parent wall, assignment, recipe and opening dependencies protected. An unrelated live trace merged cleanly.',
+    'Sheet and region claims, parent walls, assignments and recipes protected. Opening review matched the live log. An unrelated live trace merged cleanly.',
   );
 } finally {
   await client?.close();

@@ -6,6 +6,7 @@ import { ProjectSession, type Changes } from '../core/session';
 import { takeoffProject } from '../core/takeoffs';
 import type { Project, Unit } from '../core/types';
 import { execute } from './browser-compute';
+import { indexChanges } from './change-index';
 import type { DraftReview } from './protocol';
 import type { CloudStorage } from './storage';
 
@@ -67,8 +68,44 @@ function describe(patch: Changes, project: Project, next: Project) {
         rename(current || proposed, proposed || current),
     );
   }
-  if (patch.construction) list.push('Change · construction');
-  if (patch.review) list.push('Change · review');
+  const nested = new Map([
+    ['openings', 'opening'],
+    ['headers', 'header'],
+    ['levels', 'level'],
+    ['placements', 'sheet placement'],
+    ['marks', 'review mark'],
+    ['snippets', 'plan snippet'],
+  ]);
+  for (const { id, collection, action, takeoffId } of indexChanges(patch)
+    .records) {
+    const noun = nested.get(collection);
+    if (!noun) continue;
+    const describeRow = (view: Project) => {
+      const takeoff = takeoffId ? view.takeoffs[takeoffId] : undefined;
+      const prefix = takeoffId ? (takeoff?.name ?? takeoffId) + ' · ' : '';
+      const model = takeoffId ? takeoff?.construction : view.construction;
+      const opening =
+        collection === 'openings' ? model?.openings[id] : undefined;
+      const size = opening
+        ? ' · ' +
+          formatLength(opening.width) +
+          ' × ' +
+          formatLength(opening.height) +
+          ' · ' +
+          opening.wallId +
+          ' at ' +
+          formatLength(opening.distance)
+        : '';
+      return prefix + id + size;
+    };
+    const label =
+      action === 'change'
+        ? rename(describeRow(project), describeRow(next))
+        : describeRow(action === 'add' ? next : project);
+    const verb =
+      action === 'add' ? 'Add' : action === 'delete' ? 'Remove' : 'Change';
+    list.push(verb + ' ' + noun + ' · ' + label);
+  }
   if (patch.notes) list.push('Change · project notes');
   if (patch.allowSpecialOrderStuds) list.push('Change · special order studs');
   if (patch.categoryColors) list.push('Change · category colors');

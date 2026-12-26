@@ -1,3 +1,4 @@
+import { indexChanges } from '../../src/cloud/change-index';
 import { commandRegistry } from '../../src/core/commands';
 import {
   packRevision,
@@ -422,67 +423,17 @@ export class Ledger {
         direction,
         action,
       } = 'format' in entry ? entry.entry : entry;
-      const rows: {
-        collection: string;
-        id: string;
-        action: 'add' | 'delete' | 'change';
-      }[] = [];
-      const previous = direction === 'after' ? 'before' : 'after';
-      for (const item of edit.records) {
-        rows.push({
-          collection: item.collection,
-          id: item.id,
-          action:
-            item[previous] === undefined
-              ? 'add'
-              : item[direction] === undefined
-                ? 'delete'
-                : 'change',
-        });
-        if (item.nested)
-          for (const key of ['construction', 'review'] as const) {
-            for (const row of item.nested[key]?.records ?? [])
-              rows.push({
-                collection: row.collection,
-                id: row.id,
-                action:
-                  row[previous] === undefined
-                    ? 'add'
-                    : row[direction] === undefined
-                      ? 'delete'
-                      : 'change',
-              });
-          }
-      }
-      for (const key of ['construction', 'review'] as const) {
-        for (const row of edit[key]?.records ?? [])
-          rows.push({
-            collection: row.collection,
-            id: row.id,
-            action:
-              row[previous] === undefined
-                ? 'add'
-                : row[direction] === undefined
-                  ? 'delete'
-                  : 'change',
-          });
-      }
-      for (const key of [
-        'standardSizes',
-        'allowSpecialOrderStuds',
-        'notes',
-        'categoryColors',
-        'name',
-      ] as const) {
-        if (key === 'name' ? edit.beforeName !== edit.afterName : edit[key])
-          rows.push({ collection: 'project', id: key, action: 'change' });
-      }
       const start = i === after + 1 ? offset : 0;
-      requireThat(start <= rows.length, 400, 'Invalid offset');
-      const records = rows.slice(start, start + remaining);
+      const { total, records } = indexChanges(
+        edit,
+        direction,
+        start,
+        remaining,
+      );
+      requireThat(start <= total, 400, 'Invalid offset');
       remaining -= records.length;
       changes.push({ revision: i, command: edit.label, action, records });
-      if (start + records.length < rows.length) {
+      if (start + records.length < total) {
         next = { after: i - 1, offset: start + records.length };
         break;
       }

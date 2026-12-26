@@ -1,4 +1,5 @@
 import { DurableObject } from 'cloudflare:workers';
+import { indexChanges } from '../../src/cloud/change-index';
 import type {
   DeviceRequest,
   Job,
@@ -583,6 +584,7 @@ export class ProjectRoom extends DurableObject<Env> {
     actor: Actor,
     proposal: Submission,
     quantities?: { limit: number; offset: number },
+    recordPage?: { limit: number; offset: number },
   ) {
     return this.ledger.run(async () => {
       this.checkPause(actor);
@@ -592,7 +594,18 @@ export class ProjectRoom extends DurableObject<Env> {
       const changed = await command(() =>
         session.previewChanges(proposal.patch),
       );
-      const { records } = proposal.patch;
+      const offset = recordPage?.offset ?? 0;
+      const { total, records } = indexChanges(
+        proposal.patch,
+        'after',
+        offset,
+        recordPage?.limit ?? 40,
+      );
+      requireThat(
+        offset <= total,
+        400,
+        'Offset is past the last changed record.',
+      );
       const summary = {
         workId: work.id,
         agent: work.agent,
@@ -602,13 +615,10 @@ export class ProjectRoom extends DurableObject<Env> {
         revision: proposal.revision,
         liveRevision: session.observation.expectedRevision,
         changed,
-        changedRecords: records.length,
+        changedRecords: total,
         warnings,
-        records: records.slice(0, 40).map((r) => ({
-          collection: r.collection,
-          id: r.id,
-          action: r.before ? (r.after ? 'change' : 'delete') : 'add',
-        })),
+        records,
+        next: offset + records.length < total ? offset + records.length : null,
       };
       const jobs: Job[] = [];
       if (quantities) {
@@ -674,7 +684,7 @@ export class ProjectRoom extends DurableObject<Env> {
         workId,
         merged,
         revision: session.observation.expectedRevision,
-        changedRecords: proposal.patch.records.length,
+        changedRecords: indexChanges(proposal.patch, 'after', 0, 0).total,
         warnings,
       };
       commitWork(this.ledger, actor, op, value, workId);
@@ -1026,6 +1036,7 @@ export class WorkRoom extends DurableObject<Env> {
     expectedRevision: number,
     expectedLiveRevision?: number,
     quantities?: { limit: number; offset: number },
+    recordPage?: { limit: number; offset: number },
   ) {
     return this.ledger.run(async () => {
       const work = await this.ensure(actor, address);
@@ -1049,6 +1060,7 @@ export class WorkRoom extends DurableObject<Env> {
           actor,
           proposal,
           quantities,
+          recordPage,
         ),
       );
     });

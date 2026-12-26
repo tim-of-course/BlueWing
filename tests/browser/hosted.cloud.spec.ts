@@ -390,6 +390,18 @@ test('signed-in editor, browser device, MCP, live sync and reopen share the same
           points: [{ x: 125, y: 77 }],
         },
       },
+      {
+        name: 'opening.put',
+        payload: {
+          id: 'door',
+          wallId: 'assignment/wall',
+          distance: 2,
+          width: 3,
+          height: 7,
+          sill: 0,
+          jambCount: 1,
+        },
+      },
     ],
   });
   const apply = modal.getByRole('button', { name: 'Apply draft' });
@@ -398,6 +410,9 @@ test('signed-in editor, browser device, MCP, live sync and reopen share the same
   await review.click();
   await expect(modal.getByLabel('Proposed changes')).toContainText(
     'Late count',
+  );
+  await expect(modal.getByLabel('Proposed changes')).toContainText(
+    "Add opening · door · 3' × 7'",
   );
   await apply.click();
   await expect(

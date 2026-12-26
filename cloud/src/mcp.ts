@@ -1247,7 +1247,7 @@ function createServer(
   }
   tool(
     'work_review',
-    'Check a workspace against live before committing. Returns conflicts, overlap warnings, liveRevision and up to 40 changed IDs. Set quantities true for material changes and diagnostics as if merged now. Pin expectedLiveRevision to page using data.next or to submit. Does not merge.',
+    'Check a workspace against live before committing. Returns conflicts, overlap warnings, liveRevision and changed IDs (default 40). Pass next as offset for more. With quantities true, offset and limit page through material changes using data.next instead. Pin expectedLiveRevision to page or submit. Does not merge.',
     {
       ...project,
       ...placement,
@@ -1264,18 +1264,23 @@ function createServer(
         400,
         'Pin expectedLiveRevision for further pages.',
       );
+      const page = {
+        limit: integer(
+          args.limit ?? (args.quantities ? 50 : 40),
+          'limit',
+          1,
+          150,
+        ),
+        offset: integer(args.offset ?? 0, 'offset'),
+      };
       const review = unwrap(
         await head.review(
           actor,
           address,
           integer(args.expectedRevision, 'expectedRevision'),
           args.expectedLiveRevision as number | undefined,
-          args.quantities
-            ? {
-                limit: integer(args.limit ?? 50, 'limit', 1, 150),
-                offset: integer(args.offset ?? 0, 'offset'),
-              }
-            : undefined,
+          args.quantities ? page : undefined,
+          args.quantities ? undefined : page,
         ),
       );
       if (!args.quantities) return result(review.summary);

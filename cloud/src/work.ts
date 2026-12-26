@@ -406,6 +406,20 @@ export async function submission(
     if (sheet) sheets.add(sheet);
   }
   const targets = referencedTargets(base, head, work.takeoffId, patch, sheets);
+  // An opening or a review mark can change a wall without changing the
+  // trace. Apply the same center rule to its resolved parent geometry.
+  if (work.bounds && areaSheet) {
+    for (const { kind, id } of targets) {
+      if (kind !== 'geometry' || changedTraces.has(id)) continue;
+      const trace = base.geometries[id] ?? head.geometries[id];
+      requireThat(
+        trace && ownsTrace(work.bounds, areaSheet, trace),
+        409,
+        'A referenced trace belongs outside the claimed area.',
+        { geometryId: id },
+      );
+    }
+  }
   if (work.sheetId)
     requireThat(
       [...sheets].every((id) => id === work.sheetId),
