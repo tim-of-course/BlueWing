@@ -11,6 +11,39 @@ export interface DrawingVisibility {
   hiddenGroups: Record<string, string[]>;
 }
 
+/** Compare frozen workspace snapshots. Preserve iteration order for ungrouped IDs. */
+export function sameVisibilityInputs(
+  a: Project | null,
+  b: Project | null,
+): boolean {
+  if (a === b) return true;
+  if (
+    !a ||
+    !b ||
+    a.groups !== b.groups ||
+    a.sheets !== b.sheets ||
+    a.recipes !== b.recipes ||
+    a.assignments !== b.assignments ||
+    a.categoryColors !== b.categoryColors
+  )
+    return false;
+  if (a.geometries === b.geometries) return true;
+  const before = Object.values(a.geometries);
+  const after = Object.values(b.geometries);
+  return (
+    before.length === after.length &&
+    before.every((entry, index) => {
+      const next = after[index];
+      return (
+        entry === next ||
+        (entry.id === next?.id &&
+          entry.sheetId === next.sheetId &&
+          entry.kind === next.kind)
+      );
+    })
+  );
+}
+
 /** Categories from groups hidden on a trace's sheet do not contribute to it. */
 export function visibleCategoryTags(
   project: Project,
