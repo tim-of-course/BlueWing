@@ -116,13 +116,24 @@ try {
     device = helper.device;
     local = await connect(access.token, helper.endpoint);
     client = await connect(access.token);
-    const changes = await call(client, 'project_changes', {
-      projectId,
-      after: 0,
-    });
-    assert.equal(changes.changes.length, 7);
+    const changes = [];
+    let cursor = { after: 0 };
+    while (cursor) {
+      const page = await call(client, 'project_changes', {
+        projectId,
+        ...cursor,
+      });
+      assert.ok(page.changes.length);
+      changes.push(...page.changes);
+      cursor = page.next;
+      assert.ok(changes.length <= 7);
+    }
+    assert.deepEqual(
+      changes.map((c) => c.revision),
+      [1, 2, 3, 4, 5, 6, 7],
+    );
     assert.ok(
-      changes.changes.every((c) =>
+      changes.every((c) =>
         c.records.some(
           (r) =>
             r.collection === 'groups' && r.id === 'g' && r.action === 'change',
