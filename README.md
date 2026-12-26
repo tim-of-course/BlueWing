@@ -19,6 +19,8 @@ bun run desktop
 
 For browser development, use `bun run dev`. It runs the real application with IndexedDB storage; Open reopens the most recently created browser project. Desktop projects use native file dialogs and SQLite.
 
+The [cloud hosting and MCP proposal](docs/cloud-hosting-and-mcp.md) describes a future hosted editor, organization storage and on-demand rendering for AI clients.
+
 Build the desktop app for the current platform:
 
 ```sh
