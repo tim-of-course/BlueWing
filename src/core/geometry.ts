@@ -149,8 +149,8 @@ function provesNoCrossings(points: readonly Point[]): boolean {
     });
   }
   edges.sort((a, b) => a.minX - b.minX);
-  // Bound extra work before falling back on combs or other dense projections.
-  let budget = 4 * points.length;
+  // Allow dense building outlines, but fall back after about an eighth of all pairs.
+  let budget = points.length ** 2 / 16;
   for (const [i, u] of edges.entries()) {
     for (let j = i + 1; j < edges.length; j++) {
       const v = edges[j];
