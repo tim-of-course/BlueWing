@@ -45,7 +45,7 @@ Open `http://127.0.0.1:8797`. The local fixture owner uses `output/local-owner.t
 
 ## Verify
 
-On this Windows pilot, the installed Bun 1.4.4 ran the guarded suites. The pinned Bun 1.3.14 passed the static checks and ledger tests but lacked the Node timer mock used by the desktop branch test, and several resource guard self-tests failed with that runtime. The branch suite also passed on the pinned Node 22.22.3. Keep the guard enabled.
+On this Windows pilot, the installed Bun 1.4.4 ran the guarded suites. The pinned Bun 1.3.14 passed the static checks, ledger and sign-in tests and 433 core tests outside the branch suite. This version lacked the Node timer mock used by the desktop branch test, and several resource guard self-tests failed with that runtime. All 17 branch tests passed on the pinned Node 22.22.3 after bundling with `bun build tests/core/branches.test.ts --target=node --outfile=tmp/branches.mjs` and running `node --test tmp/branches.mjs`. Keep the guard enabled.
 
 Run these commands at the root. Use the [repository resource guard](../README.md#verify). When other checkouts share this machine, set `BLUEWING_HEAVY_WAIT_SECONDS=120`. Browser tests use one worker. For native tests, run the normal `bun run build` first so Tauri can find `dist`.
 
@@ -57,7 +57,7 @@ bun run test:platform
 bun x --no-install tsc --noEmit -p cloud
 bun x --no-install tsc --noEmit -p cloud/client
 bun x --no-install tsc --noEmit -p cloud/renderer
-bun test cloud/tests/ledger.test.mjs
+bun test cloud/tests/ledger.test.mjs cloud/tests/sign-in.test.mjs
 node --test cloud/renderer/test.mjs cloud/renderer/heartbeat.test.mjs cloud/scripts/rates.test.mjs
 bun run test:cloud
 ```

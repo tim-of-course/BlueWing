@@ -44,7 +44,7 @@ export async function limit(binding: RateLimit, key: string) {
 }
 export async function authenticate(
   env: Env,
-  kind: Actor['kind'] | 'login',
+  kind: Actor['kind'],
   handle: string,
 ): Promise<Actor> {
   const digest = kind === 'grant' ? handle : await hash(handle);
@@ -95,34 +95,63 @@ export async function signIn(env: Env, request: Request, key: unknown) {
     env.LOGIN_LIMIT,
     request.headers.get('cf-connecting-ip') ?? 'local',
   );
-  const loginKey = str(key, 'access key');
-  const caller = await authenticate(env, 'login', loginKey);
+  const loginDigest = await hash(str(key, 'access key'));
   const sid = secret('bws_');
-  // Recovery can revoke credentials while a request is in flight. Only issue
-  // a child credential if its parent is still valid at the time of the write.
-  const [, issued] = await env.DIRECTORY.batch([
-    env.DIRECTORY.prepare(
-      'DELETE FROM credentials WHERE member_id=? AND expires<=unixepoch()',
-    ).bind(caller.id),
-    env.DIRECTORY.prepare(
-      `INSERT INTO credentials (id,member_id,kind,digest,label,writable,expires)
-       SELECT ?,member_id,'session',?,'Web',1,? FROM credentials
-       WHERE id=? AND member_id=? AND kind='login' AND digest=? AND expires>unixepoch()`,
-    ).bind(
-      uid(),
-      await hash(sid),
-      now() + month,
-      caller.key,
-      caller.id,
-      await hash(loginKey),
-    ),
-  ]);
-  requireThat(
-    issued?.meta.changes === 1,
-    401,
-    'Sign in again with your current access key.',
+  const sessionId = uid();
+  const digest = await hash(sid);
+  const db = env.DIRECTORY;
+  // One transaction, including the eligibility check. A retry after a lost
+  // acknowledgement uses the same session and rechecks the parent login even
+  // if recovery or an account suspension happened between attempts.
+  const eligible = `FROM credentials c JOIN members m ON c.member_id=m.id
+    JOIN organizations o ON o.id=m.org_id
+    WHERE c.digest=? AND c.kind='login' AND c.expires>unixepoch() AND m.disabled=0`;
+  const statements = [
+    db
+      .prepare(
+        `DELETE FROM credentials WHERE member_id=(SELECT m.id ${eligible}) AND expires<=unixepoch()`,
+      )
+      .bind(loginDigest),
+    db
+      .prepare(
+        `INSERT INTO credentials (id,member_id,kind,digest,label,writable,expires)
+       SELECT ?,m.id,'session',?,'Web',1,? ${eligible}
+       ON CONFLICT(id) DO NOTHING`,
+      )
+      .bind(sessionId, digest, now() + month, loginDigest),
+    db
+      .prepare(
+        `SELECT m.id,m.name,m.role,o.id AS orgId,o.name AS orgName ${eligible}
+       AND EXISTS (SELECT 1 FROM credentials s WHERE s.id=? AND s.member_id=m.id
+       AND s.digest=? AND s.kind='session' AND s.expires>unixepoch())`,
+      )
+      .bind(loginDigest, sessionId, digest),
+  ];
+  for (let attempt = 0; ; attempt++) {
+    try {
+      const [, , verified] = await db.batch<Account>(statements);
+      const caller = verified?.results[0];
+      requireThat(caller, 401, 'Sign in again or request a fresh access key.');
+      return { account: caller, cookie: cookie(sid, month) };
+    } catch (error) {
+      if (!transientDirectoryError(error)) throw error;
+      if (attempt)
+        throw new Problem(
+          503,
+          'Sign-in is temporarily unavailable. Try again shortly.',
+        );
+      await new Promise((resolve) =>
+        setTimeout(resolve, 50 + Math.random() * 100),
+      );
+    }
+  }
+}
+function transientDirectoryError(error: unknown) {
+  if (!(error instanceof Error) || error instanceof Problem) return false;
+  // D1's documented retryable storage and transport failures only.
+  return /Network connection lost|storage caused object to be reset|reset because its code was updated/.test(
+    error.message + ' ' + String(error.cause ?? ''),
   );
-  return { account: account(caller), cookie: cookie(sid, month) };
 }
 export async function checkProject(
   env: Env,
