@@ -674,7 +674,7 @@ test('a multi-part desktop file retains both sheets and every PDF byte', async (
   await expect(page.getByLabel('Personal access key')).toBeVisible();
 });
 
-test('the web uploader indexes only bytes from the source PDF', async ({
+test('the web uploader indexes only original bytes and reuses them across imports', async ({
   page,
   baseURL,
 }) => {
@@ -686,35 +686,47 @@ test('the web uploader indexes only bytes from the source PDF', async ({
     .getByLabel('Personal access key')
     .fill((await readFile(path, 'utf8')).trim());
   await page.getByRole('button', { name: 'Sign in' }).click();
-  await page
-    .getByRole('button', { name: 'Create project', exact: true })
-    .click();
-  await page
-    .getByLabel('Project name', { exact: true })
-    .fill('Plan directory ' + crypto.randomUUID().slice(0, 6));
-  await page.getByRole('button', { name: 'Save', exact: true }).click();
-  await expect(
-    page.getByRole('button', { name: 'Cloud · Live' }),
-  ).toBeVisible();
-  await openPanel(page, 'Sheets');
-  const pdf = studioPdf(5 * 1024 * 1024);
-  const choose = page.waitForEvent('filechooser');
-  await page.getByRole('button', { name: 'Import PDF', exact: true }).click();
-  await (
-    await choose
-  ).setFiles({
-    name: 'Indexed floor plan.pdf',
-    mimeType: 'application/pdf',
-    buffer: pdf,
+  const pdf = Buffer.concat([
+    studioPdf(9 * 1024 * 1024),
+    Buffer.from('\n% ' + crypto.randomUUID() + '\n'),
+  ]);
+  const uploads: string[] = [];
+  page.on('request', (request) => {
+    if (request.method() === 'PUT' && request.url().includes('/assets/'))
+      uploads.push(request.url());
   });
-  const canvas = page.getByLabel('Drawing canvas', { exact: true });
-  await expect(canvas).toHaveAttribute('data-sheet-id', /\S+/, {
-    timeout: 40000,
-  });
-  await expect(canvas).toHaveAttribute('aria-busy', 'false', {
-    timeout: 40000,
-  });
-  await verifyDirectory(page, pdf);
+  for (const attempt of [1, 2]) {
+    if (attempt === 2) await page.goto('/');
+    await page
+      .getByRole('button', { name: 'Create project', exact: true })
+      .click();
+    await page
+      .getByLabel('Project name', { exact: true })
+      .fill('Plan directory ' + crypto.randomUUID().slice(0, 6));
+    await page.getByRole('button', { name: 'Save', exact: true }).click();
+    await expect(
+      page.getByRole('button', { name: 'Cloud · Live' }),
+    ).toBeVisible();
+    await openPanel(page, 'Sheets');
+    const choose = page.waitForEvent('filechooser');
+    await page.getByRole('button', { name: 'Import PDF', exact: true }).click();
+    await (
+      await choose
+    ).setFiles({
+      name: 'Indexed floor plan ' + String(attempt) + '.pdf',
+      mimeType: 'application/pdf',
+      buffer: pdf,
+    });
+    const canvas = page.getByLabel('Drawing canvas', { exact: true });
+    await expect(canvas).toHaveAttribute('data-sheet-id', /\S+/, {
+      timeout: 40000,
+    });
+    await expect(canvas).toHaveAttribute('aria-busy', 'false', {
+      timeout: 40000,
+    });
+    await verifyDirectory(page, pdf);
+    expect(uploads).toHaveLength(2);
+  }
   await page.getByRole('button', { name: 'Cloud · Live' }).click();
   await page.getByRole('button', { name: 'Sign out' }).click();
 });

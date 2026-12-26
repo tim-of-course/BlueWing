@@ -245,24 +245,24 @@ export async function sourceProjects(env: Env, projectId: string, jobs: Job[]) {
       ids.add(task.sheet.assetId);
   if (!ids.size) return;
   const files = await env.DIRECTORY.prepare(
-    `SELECT id,COALESCE(source_project_id,project_id) AS source FROM assets
+    `SELECT id,COALESCE(source_project_id,project_id) AS project,COALESCE(source_asset_id,id) AS asset FROM assets
      WHERE project_id=? AND ready=1 AND id IN (SELECT value FROM json_each(?))`,
   )
     .bind(projectId, JSON.stringify([...ids]))
-    .all<{ id: string; source: string }>();
+    .all<{ id: string; project: string; asset: string }>();
   requireThat(
     files.results.length === ids.size,
     404,
-    'Missing PDF in project copy',
+    'Missing PDF in linked project',
   );
-  return new Map(files.results.map((row) => [row.id, row.source]));
+  return new Map(files.results.map((row) => [row.id, row]));
 }
 export async function compute(
   env: Env,
   actor: Actor,
   job: Job,
   placement: unknown,
-  sources?: Map<string, string>,
+  sources?: Map<string, { project: string; asset: string }>,
 ): Promise<Computed> {
   requireThat(
     placement === undefined ||
@@ -274,13 +274,15 @@ export async function compute(
     'Select auto, device, team or cloud',
   );
   const { task, projectId } = job;
+  const linked =
+    task.kind === 'calculate' ? undefined : sources?.get(task.sheet.assetId);
   const source =
     task.kind === 'calculate' || task.mode === 'takeoff'
       ? null
       : objectKey(
           actor.orgId,
-          sources?.get(task.sheet.assetId) ?? projectId,
-          task.sheet.assetId,
+          linked?.project ?? projectId,
+          linked?.asset ?? task.sheet.assetId,
         );
   const namespace = source ?? actor.orgId + ':' + projectId;
   const documentKey = await hash(namespace);
@@ -308,7 +310,10 @@ export async function compute(
   const fingerprint = await hash(
     engineVersion + ':' + namespace + ':' + serialized,
   );
-  const key = `derived/${actor.orgId}/${projectId}/${fingerprint}`;
+  // Only exact server-rendered PDF results can be reused by another
+  // authorized reference to this same original. Keep overlays private.
+  const scope = cacheable(task) && linked ? linked.project : projectId;
+  const key = `derived/${actor.orgId}/${scope}/${fingerprint}`;
   const team = placement === 'team';
   if (!team && placement !== 'device' && cacheable(task) && !wholePage(task)) {
     const cached = await env.FILES.get(key);

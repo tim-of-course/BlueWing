@@ -5,7 +5,7 @@
   "compatibility_date": "2026-12-20",
   "compatibility_flags": ["nodejs_compat", "global_fetch_strictly_public"],
   "workers_dev": true,
-  "vars": { "MEMBERSHIP_JOURNAL": "compact" },
+  "vars": { "MEMBERSHIP_JOURNAL": "compact", "SOURCE_REUSE": "verified" },
   "preview_urls": false,
   "assets": {
     "directory": "./build/site",

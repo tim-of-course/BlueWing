@@ -196,7 +196,7 @@ function createServer(
           if (args.projectId !== undefined) {
             const projectId = id(args.projectId);
             const access = await checkProject(env, actor, projectId);
-            if (access.copied && name.startsWith('sheet_')) args.copied = true;
+            if (access.linked && name.startsWith('sheet_')) args.linked = true;
             if (!name.startsWith('wingman_') && name !== 'activity') {
               const state = await room(env, actor, projectId).contact(
                 actor,
@@ -420,7 +420,7 @@ function createServer(
         }
       }
       const sources =
-        args.copied === true && hits.size !== jobs.length
+        args.linked === true && hits.size !== jobs.length
           ? await sourceProjects(env, address.projectId, jobs)
           : undefined;
       const output = await formatJobs(

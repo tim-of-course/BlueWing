@@ -130,14 +130,16 @@ export async function checkProject(
     'Connection is scoped to a different project',
   );
   const result = await env.DIRECTORY.prepare(
-    'SELECT id,name,revision,updated,copied_from IS NOT NULL AS copied FROM projects WHERE id=? AND org_id=? AND (ready=1 OR (ready=0 AND revision=-1 AND creator=?))',
+    `SELECT id,name,revision,updated,
+       EXISTS (SELECT 1 FROM assets WHERE project_id=projects.id AND source_project_id IS NOT NULL) AS linked
+     FROM projects WHERE id=? AND org_id=? AND (ready=1 OR (ready=0 AND revision=-1 AND creator=?))`,
   )
     .bind(
       projectId,
       actor.orgId,
       upload && actor.kind === 'session' ? actor.id : null,
     )
-    .first<ProjectInfo & { copied: number }>();
+    .first<ProjectInfo & { linked: number }>();
   requireThat(result, 404, 'Project not found');
   return result;
 }

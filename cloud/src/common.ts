@@ -17,6 +17,7 @@ export interface Env {
   CLOUD_LIMIT: RateLimit;
   LOCAL_RENDERER?: string;
   MEMBERSHIP_JOURNAL?: string;
+  SOURCE_REUSE?: string;
 }
 export interface Actor extends Account {
   key: string;

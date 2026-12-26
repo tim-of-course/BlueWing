@@ -1,4 +1,5 @@
 import { api, retry } from './api';
+import { partSize } from './protocol';
 import { indexBlock, indexPerPart } from '../pdf/seek-index';
 
 export interface Source {
@@ -9,6 +10,36 @@ export interface Source {
   read: (offset: number, length: number) => Uint8Array;
 }
 
+/** Compare every byte before skipping the upload. Web Crypto works on one
+ * 8 MiB part at a time, including for imported desktop SQLite files. */
+async function lookup(file: Source, progress: (status: string) => void) {
+  let hashes = '';
+  try {
+    for (let offset = 0; offset < file.length; offset += partSize) {
+      if (file.length > partSize)
+        progress(
+          'Checking organization storage ' +
+            String(Math.round((offset / file.length) * 100)) +
+            '%',
+        );
+      const n = Math.min(partSize, file.length - offset);
+      const bytes = file.read(offset, n);
+      if (bytes.length !== n) throw new Error('Incomplete PDF part');
+      const view =
+        bytes.buffer instanceof ArrayBuffer
+          ? new Uint8Array(bytes.buffer, bytes.byteOffset, n)
+          : bytes.slice();
+      const sum = await crypto.subtle.digest('SHA-256', view);
+      hashes += Array.from(new Uint8Array(sum), (b) =>
+        b.toString(16).padStart(2, '0'),
+      ).join('');
+    }
+    return hashes;
+  } finally {
+    if (file.length > partSize) progress('');
+  }
+}
+
 /** A bounded number of in-flight parts works for both a File import and a
  * SQLite blob reader. Neither needs to duplicate the full PDF to upload. */
 export async function uploadSource(
@@ -17,10 +48,12 @@ export async function uploadSource(
   progress: (status: string) => void,
 ) {
   const base = projectPath + '/assets/' + file.id;
+  const partHashes = await lookup(file, progress);
   const info = await retry(() =>
     api<{ ready: boolean; partSize: number }>(base + '/start', 'POST', {
       name: file.name,
       bytes: file.length,
+      partHashes,
     }),
   );
   if (info.ready) return;

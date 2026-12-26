@@ -9,6 +9,7 @@ import {
   body,
   bytes,
   fields,
+  hash,
   integer,
   json,
   objectKey,
@@ -28,10 +29,14 @@ interface AssetRow {
   ready: number;
   uploadId: string | null;
   sourceProject: string | null;
+  sourceAsset: string | null;
+  verifiedKey: string | null;
 }
 function findAsset(env: Env, project: string, asset: string) {
   return env.DIRECTORY.prepare(
-    'SELECT id,name,bytes,creator,ready,upload_id AS uploadId,source_project_id AS sourceProject FROM assets WHERE project_id=? AND id=? AND (ready=1 OR created>unixepoch()-604800)',
+    `SELECT id,name,bytes,creator,ready,upload_id AS uploadId,
+       source_project_id AS sourceProject,source_asset_id AS sourceAsset,verified_key AS verifiedKey
+     FROM assets WHERE project_id=? AND id=? AND (ready=1 OR created>unixepoch()-604800)`,
   )
     .bind(project, asset)
     .first<AssetRow>();
@@ -41,6 +46,9 @@ const pdfHeaders = {
   contentType: 'application/pdf',
   contentDisposition: 'attachment',
 };
+function sourceKey(orgId: string, size: number, hashes: string) {
+  return hash(JSON.stringify([orgId, size, partSize, hashes]));
+}
 
 async function start(
   env: Env,
@@ -50,9 +58,42 @@ async function start(
   key: string,
   request: Request,
 ) {
-  const input = await body(request, 2048);
+  const input = await body(request, 16_384);
   const size = integer(input.bytes, 'PDF length', 5, maxPdf);
   const name = str(input.name, 'PDF name', 512);
+  let lookup: string | undefined;
+  if (env.SOURCE_REUSE === 'verified' && input.partHashes !== undefined) {
+    const sums = input.partHashes;
+    requireThat(
+      typeof sums === 'string' &&
+        sums.length === Math.ceil(size / partSize) * 64 &&
+        /^[0-9a-f]+$/.test(sums),
+      400,
+      'Invalid PDF part hashes',
+    );
+    // Uploads are browser-only. A project-scoped agent cannot use a digest
+    // as a way to request a file from another project.
+    requireThat(
+      actor.kind === 'session',
+      403,
+      'Use the web editor to import a PDF.',
+    );
+    lookup = await sourceKey(actor.orgId, size, sums);
+    // A browser hint is only a lookup. Only a published, server-verified
+    // original in the same organization can supply the bytes and key.
+    const linked = await env.DIRECTORY.prepare(
+      `INSERT OR IGNORE INTO assets(project_id,id,name,bytes,creator,ready,source_project_id,source_asset_id,verified_key)
+       SELECT dest.id,?,?,a.bytes,?,1,a.project_id,a.id,a.verified_key
+       FROM assets a JOIN projects src ON src.id=a.project_id
+       JOIN projects dest ON dest.org_id=src.org_id
+       WHERE dest.id=? AND dest.org_id=? AND (dest.ready=1 OR (dest.ready=0 AND dest.revision=-1 AND dest.creator=?))
+       AND src.ready=1 AND a.ready=1 AND a.source_project_id IS NULL AND a.verified_key=? AND a.bytes=?
+       LIMIT 1`,
+    )
+      .bind(asset, name, actor.id, project, actor.orgId, actor.id, lookup, size)
+      .run();
+    if (linked.meta.changes) return json({ ready: true, partSize }, 201);
+  }
   // Reserve the bytes atomically, including unfinished uploads from other tabs.
   const result = await env.DIRECTORY.prepare(
     `INSERT OR IGNORE INTO assets(project_id,id,name,bytes,creator)
@@ -77,7 +118,10 @@ async function start(
     const row = await findAsset(env, project, asset);
     requireThat(row, 413, 'Organization storage limit would be exceeded');
     requireThat(
-      row.creator === actor.id && row.bytes === size && row.name === name,
+      row.creator === actor.id &&
+        row.bytes === size &&
+        row.name === name &&
+        (!lookup || !row.verifiedKey || lookup === row.verifiedKey),
       409,
       'Asset already exists',
     );
@@ -168,7 +212,7 @@ export async function assetApi(
   const row = await findAsset(env, project, asset);
   requireThat(row, 404, 'PDF not found');
   const original = row.sourceProject
-    ? objectKey(actor.orgId, row.sourceProject, asset)
+    ? objectKey(actor.orgId, row.sourceProject, row.sourceAsset ?? asset)
     : key;
   if (path === 'parts' && request.method === 'GET') {
     requireThat(row.ready, 404, 'PDF not found');
@@ -260,11 +304,20 @@ export async function assetApi(
     requireThat(object.size === row.bytes, 409, 'Incomplete PDF upload');
     // Only use the part IDs of a successful completion. A replay can have
     // different arguments and is never allowed to replace the directory.
-    if (!prior) await finishIndex(env, key, row.uploadId, list).catch(() => {});
+    // A missing or incomplete digest disables reuse. Never persist a digest
+    // supplied by the browser as proof of an original's contents.
+    const sums = !prior
+      ? await finishIndex(env, key, row.uploadId, list).catch(() => undefined)
+      : (await env.FILES.head(directoryKey(key)).catch(() => null))
+          ?.customMetadata?.sha256;
+    const verified =
+      sums?.length === count * 64
+        ? await sourceKey(actor.orgId, row.bytes, sums)
+        : null;
     const completed = await env.DIRECTORY.prepare(
-      'UPDATE assets SET ready=1, upload_id=NULL WHERE project_id=? AND id=? AND upload_id=? AND EXISTS (SELECT 1 FROM projects p WHERE p.id=assets.project_id AND p.ready IN (0,1))',
+      'UPDATE assets SET ready=1, upload_id=NULL, verified_key=? WHERE project_id=? AND id=? AND upload_id=? AND EXISTS (SELECT 1 FROM projects p WHERE p.id=assets.project_id AND p.ready IN (0,1))',
     )
-      .bind(project, asset, row.uploadId)
+      .bind(verified, project, asset, row.uploadId)
       .run();
     if (!completed.meta.changes) {
       const cancelled = await env.DIRECTORY.prepare(

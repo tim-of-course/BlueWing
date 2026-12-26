@@ -112,4 +112,5 @@ export async function finishIndex(
         ? { sha256: sums.join(''), partSize: String(partSize) }
         : {},
     });
+  if (complete) return sums.join('');
 }

@@ -74,8 +74,8 @@ export async function copyProject(
   // A lost acknowledgement can be retried with the same destination ID.
   for (let i = 0; i < files.length; i += 1000) {
     await env.DIRECTORY.prepare(
-      `INSERT OR IGNORE INTO assets(project_id,id,name,bytes,creator,ready,source_project_id)
-      SELECT ?,id,name,bytes,?,1,COALESCE(source_project_id,project_id) FROM assets
+      `INSERT OR IGNORE INTO assets(project_id,id,name,bytes,creator,ready,source_project_id,source_asset_id)
+      SELECT ?,id,name,bytes,?,1,COALESCE(source_project_id,project_id),source_asset_id FROM assets
       WHERE project_id=? AND ready=1 AND id IN (SELECT value FROM json_each(?))`,
     )
       .bind(target, actor.id, source, JSON.stringify(files.slice(i, i + 1000)))
@@ -120,7 +120,7 @@ async function cancelImport(env: Env, actor: Actor, projectId: string) {
     'Only your unpublished imports can be cancelled',
   );
   const rows = await env.DIRECTORY.prepare(
-    'SELECT id,upload_id AS uploadId FROM assets WHERE project_id=?',
+    'SELECT id,upload_id AS uploadId FROM assets WHERE project_id=? AND source_project_id IS NULL',
   )
     .bind(projectId)
     .all<{ id: string; uploadId: string | null }>();
