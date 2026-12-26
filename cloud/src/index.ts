@@ -82,6 +82,7 @@ async function api(request: Request, env: Env, url: URL) {
   if (path === '/api/version' && method === 'GET') return json({ apiVersion });
   const match = /^\/api\/projects\/([^/]+)(?:\/(.*))?$/.exec(path);
   const action = match?.[2] ?? '';
+  const compact = request.headers.get('x-bluewing-members-v1') === '1';
   if (device)
     requireThat(
       match &&
@@ -227,7 +228,7 @@ async function api(request: Request, env: Env, url: URL) {
       'revision',
       -1,
     );
-    return json(unwrap(await object.sync(actor, after)));
+    return json(unwrap(await object.sync(actor, after, compact)));
   }
   if (method === 'GET' && /^versions\/\d+$/.test(action)) {
     return json(
@@ -254,7 +255,9 @@ async function api(request: Request, env: Env, url: URL) {
   if (action === 'edit' && method === 'POST') {
     const edit = (await body(request, 1_500_000)) as unknown as Edit;
     const reply = unwrap(await object.edit(actor, edit));
-    const sync = unwrap(await object.sync(actor, edit.expectedRevision));
+    const sync = unwrap(
+      await object.sync(actor, edit.expectedRevision, compact),
+    );
     return json({ ...reply, sync });
   }
   throw new Problem(404, 'Unknown project operation');

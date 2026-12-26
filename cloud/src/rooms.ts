@@ -94,7 +94,10 @@ export class ProjectRoom extends DurableObject<Env> {
     this.estimates.set(key, cached);
     this.estimateChars += cached.length;
   }
-  private ledger = new Ledger(this.ctx.storage);
+  private ledger = new Ledger(
+    this.ctx.storage,
+    this.env.MEMBERSHIP_JOURNAL === 'compact',
+  );
   private devices = new Devices(this.ctx, this.env);
   private lastContact = new Map<string, number>();
   private watchers = new Set<{
@@ -198,8 +201,8 @@ export class ProjectRoom extends DurableObject<Env> {
       return this.ledger.session.project;
     });
   }
-  sync(actor: Actor, after: number) {
-    return this.ledger.run(() => this.ledger.sync(actor, after));
+  sync(actor: Actor, after: number, compact = false) {
+    return this.ledger.run(() => this.ledger.sync(actor, after, compact));
   }
   version(actor: Actor, revision: number) {
     return this.ledger.run(() => {
@@ -669,7 +672,10 @@ export class ProjectRoom extends DurableObject<Env> {
 
 /** Independent SQLite-backed head, addressed by an opaque server-issued handle. */
 export class WorkRoom extends DurableObject<Env> {
-  private ledger = new Ledger(this.ctx.storage);
+  private ledger = new Ledger(
+    this.ctx.storage,
+    this.env.MEMBERSHIP_JOURNAL === 'compact',
+  );
   private async ensure(actor: Actor, address: Address): Promise<Work> {
     const { base, work } = unwrap(
       await room(this.env, actor, address.projectId).base(

@@ -21,6 +21,7 @@ import {
   type MergeConflict,
 } from './merge';
 import { quantityChanges } from './quantity-changes';
+import { unpackRevision, type JournalChange } from './membership-delta';
 import { mainId, takeoffProject } from './takeoffs';
 import type {
   BranchInfo,
@@ -748,6 +749,17 @@ export class ProjectSession {
   get lastChange(): RevisionChange | undefined {
     return structuredClone(this.#changes.at(-1));
   }
+  /** Already expanded for undo and stale edits, including after a cold start. */
+  changesSince(revision: number): RevisionChange[] {
+    const offset = this.#changes.length - (this.#project.revision - revision);
+    if (
+      offset < 0 ||
+      offset > this.#changes.length ||
+      !Number.isSafeInteger(offset)
+    )
+      throw new Error('Requested changes are outside the retained history');
+    return structuredClone(this.#changes.slice(offset));
+  }
 
   /** Restore a contiguous suffix of the journal after eviction. */
   restoreHistory(changes: RevisionChange[]): void {
@@ -784,14 +796,15 @@ export class ProjectSession {
   }
 
   /** Apply authoritative commits in order. An older tab can catch up with a snapshot. */
-  protected synchronize(update: Project | RevisionChange[]): void {
+  protected synchronize(update: Project | JournalChange[]): void {
     const next = Array.isArray(update) ? this.project : structuredClone(update);
     if (next.id !== this.#project.id) throw new Error('Wrong project');
     if (Array.isArray(update)) {
-      for (const change of update) {
-        if (change.revision <= next.revision) continue;
-        if (change.revision !== next.revision + 1)
+      for (const record of update) {
+        if (record.revision <= next.revision) continue;
+        if (record.revision !== next.revision + 1)
           throw new Error('Missing project revision');
+        const change = unpackRevision(record, next.groups);
         applyChanges(next, change.changes, change.direction);
         next.revision = change.revision;
       }

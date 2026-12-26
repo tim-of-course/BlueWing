@@ -1,4 +1,5 @@
 import { applyChanges } from '../../../src/core/session';
+import { unpackRevision } from '../../../src/core/membership-delta';
 import type { Project } from '../../../src/core/types';
 import type { ModelUpdate } from '../../../src/cloud/jobs';
 import type { Prepared } from '../../../src/cloud/results';
@@ -99,9 +100,10 @@ export class LocalModels {
     if (delta.changes.length) {
       project = structuredClone(project);
       if (fork) project.revision = 0;
-      for (const change of delta.changes) {
-        if (project.revision + 1 !== change.revision)
+      for (const record of delta.changes) {
+        if (project.revision + 1 !== record.revision)
           throw new Error('Missing model revision');
+        const change = unpackRevision(record, project.groups);
         applyChanges(project, change.changes, change.direction);
         project.revision = change.revision;
       }

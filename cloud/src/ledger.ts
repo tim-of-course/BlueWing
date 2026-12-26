@@ -1,5 +1,11 @@
 import { commandRegistry } from '../../src/core/commands';
 import {
+  packRevision,
+  unpackRevision,
+  previousRevision,
+  type JournalChange,
+} from '../../src/core/membership-delta';
+import {
   applyChanges,
   ProjectConflictError,
   ProjectSession,
@@ -202,7 +208,10 @@ export class Ledger {
   private sizes: number[] = [];
   private sizeBound = 0;
   private tail = Promise.resolve();
-  constructor(readonly storage: DurableObjectStorage) {
+  constructor(
+    readonly storage: DurableObjectStorage,
+    private readonly compact: boolean,
+  ) {
     this.kv = storage.kv;
   }
   // Serialize only this head's decisions. No render or client lease may run here.
@@ -237,22 +246,23 @@ export class Ledger {
     this.sizes = [];
     this.active = session;
   }
-  changes(after: number, end: number) {
-    const updates: RevisionChange[] = [];
-    for (let i = after + 1; i <= end; i++)
-      updates.push(read(this.kv, 'edit:' + String(i)) as RevisionChange);
-    return updates;
+  private changes(after: number, compact: boolean): JournalChange[] {
+    const updates = this.session.changesSince(after);
+    return compact ? updates.map((entry) => packRevision(entry)) : updates;
   }
   // A helper which already has this head needs only the accepted suffix.
   // Never serve an unbounded history scan on behalf of a cache hint.
-  modelChanges(after: number) {
+  modelChanges(after: number, compact = false) {
     const revision = this.session.observation.expectedRevision;
     const count = revision - after;
     if (count === 0) return [];
     if (count < 0 || count > this.sizes.length) return;
     const bytes = this.sizes.slice(-count).reduce((sum, n) => sum + n, 0);
-    if (bytes > Math.min(800_000, this.sizeBound)) return;
-    return this.changes(after, revision);
+    const max = Math.min(800_000, this.sizeBound);
+    if (bytes > max && !compact) return;
+    const updates = this.changes(after, compact);
+    if (bytes > max && JSON.stringify(updates).length > max) return;
+    return updates;
   }
   snapshot(revision: number) {
     if (revision === this.active?.observation.expectedRevision)
@@ -260,7 +270,10 @@ export class Ledger {
     const start = revision - (revision % checkpointInterval);
     const project = read(this.kv, 'snapshot:' + String(start)) as Project;
     for (let i = start + 1; i <= revision; i++) {
-      const edit = read(this.kv, 'edit:' + String(i)) as RevisionChange;
+      const edit = unpackRevision(
+        read(this.kv, 'edit:' + String(i)) as JournalChange,
+        project.groups,
+      );
       applyChanges(project, edit.changes, edit.direction);
       project.revision = i;
     }
@@ -270,7 +283,9 @@ export class Ledger {
     if (!this.active) {
       const revision = this.revision;
       requireThat(revision !== undefined, 404, 'Project not initialized');
-      const session = new ProjectSession(this.snapshot(revision));
+      const current = this.snapshot(revision);
+      const session = new ProjectSession(current);
+      const groups = { ...current.groups };
       this.sizeBound = session.serializeProject().length;
       this.sizes = [];
       const recent: RevisionChange[] = [];
@@ -278,16 +293,19 @@ export class Ledger {
       for (let i = revision; i > 0 && recent.length < historyLength; i--) {
         const text = raw(this.kv, 'edit:' + String(i));
         if (text.length > budget) break;
-        recent.unshift(JSON.parse(text) as RevisionChange);
-        this.sizes.unshift(text.length);
-        budget -= text.length;
+        const stored = JSON.parse(text) as JournalChange;
+        const size = 'format' in stored ? stored.expandedLength : text.length;
+        if (size > budget) break;
+        recent.unshift(previousRevision(stored, groups));
+        this.sizes.unshift(size);
+        budget -= size;
       }
       session.restoreHistory(recent);
       this.active = session;
     }
     return this.active;
   }
-  sync(actor: Actor, after: number): ProjectSync {
+  sync(actor: Actor, after: number, compact = false): ProjectSync {
     const session = this.session;
     const revision = session.observation.expectedRevision;
     const { undo, redo } = session.history;
@@ -297,7 +315,7 @@ export class Ledger {
     };
     return after < 0 || after > revision || revision - after > this.sizes.length
       ? { revision, snapshot: session.project, history }
-      : { revision, changes: this.changes(after, revision), history };
+      : { revision, changes: this.changes(after, compact), history };
   }
   recent(after: number) {
     const end = this.session.observation.expectedRevision;
@@ -320,11 +338,13 @@ export class Ledger {
     for (let i = after + 1; i <= revision; i++) {
       const text = raw(this.kv, 'edit:' + String(i));
       readBudget -= text.length;
+      // The index needs record IDs and presence, not the full ID lists.
+      const entry = JSON.parse(text) as JournalChange;
       const {
         changes: edit,
         direction,
         action,
-      } = JSON.parse(text) as RevisionChange;
+      } = 'format' in entry ? entry.entry : entry;
       const rows: {
         collection: string;
         id: string;
@@ -426,7 +446,16 @@ export class Ledger {
           400,
           'Use up to 250 characters for the project name.',
         );
-        write(this.kv, 'edit:' + String(revision), change, historyBudget);
+        requireThat(
+          change.length <= historyBudget,
+          413,
+          'Operation exceeds the pilot history limit.',
+        );
+        const record = this.compact
+          ? packRevision(entry, change.length)
+          : entry;
+        const persisted = record === entry ? change : JSON.stringify(record);
+        write(this.kv, 'edit:' + String(revision), persisted, historyBudget);
         this.sizes.push(change.length);
         let length = this.sizes.reduce((a, b) => a + b, 0);
         while (this.sizes.length > historyLength || length > historyBudget)
@@ -445,7 +474,7 @@ export class Ledger {
         } satisfies Audit);
         // A patch includes all new values. Reuse a conservative size estimate
         // on small edits and check the exact snapshot before crossing the cap.
-        this.sizeBound += change.length * 2 + 128;
+        this.sizeBound += persisted.length * 2 + 128;
         if (
           revision % checkpointInterval === 0 ||
           this.sizeBound > projectLimit
@@ -491,7 +520,7 @@ export class Ledger {
       edit.expectedRevision < revision &&
       revision - edit.expectedRevision <= this.sizes.length
     ) {
-      const intervening = this.changes(edit.expectedRevision, revision);
+      const intervening = session.changesSince(edit.expectedRevision);
       requireThat(
         !intervening.some(
           ({ changes }) =>

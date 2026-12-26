@@ -1203,7 +1203,11 @@ export async function mcp(
       request.headers.get('x-bluewing-model-v1') ?? '',
     );
   const hint = found
-    ? { workId: found[1] ?? '', revision: Number(found[2]) }
+    ? {
+        workId: found[1] ?? '',
+        revision: Number(found[2]),
+        compact: request.headers.get('x-bluewing-members-v1') === '1',
+      }
     : undefined;
   const handler = createMcpHandler(
     () =>

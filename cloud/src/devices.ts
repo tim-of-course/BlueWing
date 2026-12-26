@@ -17,6 +17,7 @@ interface Attachment {
   capacity: number;
   pages?: boolean;
   survey?: boolean;
+  compact?: boolean;
   model?: ModelBase;
   bases?: ModelBase[];
 }
@@ -124,7 +125,7 @@ export class Devices {
     for (const socket of this.ctx.getWebSockets(
       team ? 'team' : 'member:' + actor.id,
     )) {
-      const { ready, bases } = attachment(socket);
+      const { ready, bases, compact } = attachment(socket);
       if (!ready || !bases || !online(socket)) continue;
       for (const base of bases) {
         if (base.workId && base.workId !== workId) continue;
@@ -133,7 +134,7 @@ export class Devices {
           (best.workId === base.workId && base.revision > best.revision) ||
           (base.workId && !best.workId)
         )
-          best = base;
+          best = compact ? { ...base, compact: true } : base;
       }
     }
     return best;
@@ -228,6 +229,7 @@ export class Devices {
             workId === ('from' in job ? job.from.workId : (job.workId ?? '')),
         );
         if ('from' in job && matching?.revision !== job.from.revision) continue;
+        if ('from' in job && job.from.compact && !current.compact) continue;
         const jobId = uid();
         const reusable = current.model ?? matching;
         let compact: string | undefined;
@@ -351,6 +353,10 @@ export class Devices {
   message(socket: WebSocket, data: string | ArrayBuffer) {
     const current = attachment(socket);
     if (current.device === 'watch') return;
+    if (data === 'members:1' && current.device !== 'web') {
+      socket.serializeAttachment({ ...current, compact: true });
+      return;
+    }
     if (data === 'survey:1') {
       socket.serializeAttachment({ ...current, survey: true });
       return;

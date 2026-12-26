@@ -164,6 +164,7 @@ async function serve(
     'x-bluewing-impact-v1': '1',
     'x-bluewing-search-v1': '1',
     'x-bluewing-survey-v1': '1',
+    'x-bluewing-members-v1': '1',
   });
   for (const [name, value] of Object.entries(req.headers)) {
     if (

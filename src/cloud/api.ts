@@ -28,6 +28,7 @@ export async function request(
 ) {
   const values = new Headers(headers);
   values.set('x-bluewing-api', apiVersion);
+  values.set('x-bluewing-members-v1', '1');
   if (memberId) values.set('x-bluewing-member', memberId);
   const init: RequestInit = {
     method,

@@ -132,6 +132,8 @@ The helper handled **222 of 241 jobs** during connected rounds. Another 108 ran 
 
 The largest immediate win was reducing **how much work each save or question creates**. Main takeoff ownership is implicit. Adding one trace no longer rewrites an ID list for thousands of other records. Independent workspaces can edit in parallel. The live object verifies and applies affected records, and expensive quantities run outside that object.
 
+When a trace joins a large group, the journal and current clients can reuse the unchanged beginning and end of the membership list. Six changes to a 3,000-entry group, including an undo, shrank from 1,408,748 to 4,196 JSON characters in a local test. These are uncompressed character counts. Older clients still receive the complete changes. A restart test restored the historical order and redo stack. Both helper generations reported the same 3,013 traces after eight more additions.
+
 In a separate compression check with a synthetic noisy 1,536 × 1,024 scan, the PNG took 1,731,595 bytes. JPEG at quality 82 took 364,528 bytes with the same coordinate transform. This is a size measurement. JPEG can lose detail.
 
 ### 165-sheet reader test

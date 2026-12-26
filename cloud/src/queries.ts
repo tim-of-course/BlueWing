@@ -532,7 +532,7 @@ export function prepare(
             ? 0
             : undefined;
       if (after !== undefined) {
-        const changes = ledger.modelChanges(after);
+        const changes = ledger.modelChanges(after, from.compact);
         if (changes) return { ...job, from, changes };
       }
     }
