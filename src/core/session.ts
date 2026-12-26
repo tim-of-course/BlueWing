@@ -42,6 +42,19 @@ import type {
   Takeoff,
 } from './types';
 
+// Only session-owned plain data can enter this set. A caller freezing an
+// arbitrary object (possibly only shallowly) cannot opt out of validation.
+const acceptedGeometry = new WeakSet<object>();
+export function isAcceptedGeometry(value: unknown): boolean {
+  return (
+    typeof value === 'object' && value !== null && acceptedGeometry.has(value)
+  );
+}
+function rememberGeometry(project: Project) {
+  for (const entry of Object.values(project.geometries))
+    acceptedGeometry.add(entry);
+}
+
 const collections = [
   'takeoffs',
   'sheets',
@@ -762,11 +775,18 @@ export class ProjectSession {
     historyLimit = 50,
     validate = true,
   ) {
-    if (validate) validateProject(project);
+    try {
+      this.#project = structuredClone(project);
+    } catch (error) {
+      // Preserve schema errors for malformed inputs that cannot be cloned.
+      if (validate) validateProject(project);
+      throw error;
+    }
+    freeze(this.#project);
+    if (validate) validateProject(this.#project);
     if (!Number.isInteger(historyLimit) || historyLimit < 0)
       throw new Error('History limit must be a nonnegative integer');
-    this.#project = structuredClone(project);
-    freeze(this.#project);
+    if (validate) rememberGeometry(this.#project);
     this.#persistence = persistence;
     this.#historyLimit = historyLimit;
   }
@@ -1321,6 +1341,7 @@ export class ProjectSession {
         storageSaves.delete(copy);
       }
     }
+    if (next.geometries !== this.#project.geometries) rememberGeometry(next);
     this.#project = next;
     // A reader may have warmed the accepted cache while persistence was pending.
     if (calculationChanged) this.#takeoffCalculations.clear();

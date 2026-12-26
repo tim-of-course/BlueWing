@@ -19,6 +19,7 @@ import {
   type SheetAnnotation,
 } from './annotations';
 import { searchNotes } from './notes';
+import { isAcceptedGeometry } from './session';
 import type {
   Assignment,
   CommandCall,
@@ -948,6 +949,8 @@ export function validatePayload(
       if (!Object.hasOwn(item, key))
         throw new Error(`${path}.${key} is required`);
     for (const [key, entry] of Object.entries(item)) {
+      if (schema.additionalProperties === geometry && isAcceptedGeometry(entry))
+        continue;
       const child = schema.properties?.[key];
       if (child) validatePayload(child, entry, `${path}.${key}`);
       else if (schema.additionalProperties === false)
@@ -1264,7 +1267,7 @@ function validateTakeoffView(project: Project): void {
   }
   for (const entry of Object.values(project.geometries)) {
     requireEntity(project.sheets, entry.sheetId, 'Sheet');
-    validateGeometry(entry);
+    if (!isAcceptedGeometry(entry)) validateGeometry(entry);
   }
   for (const entry of Object.values(project.groups)) {
     checkAnnotationColor(entry.color);
