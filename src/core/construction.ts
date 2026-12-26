@@ -459,22 +459,33 @@ function path(geometry: Geometry, scale: number, placement?: SheetPlacement) {
         ),
     );
   const length = present(stations[stations.length - 1]);
+  // Cumulative lengths never decrease. At a joint use the first segment
+  // within tolerance, falling back to the last if none qualifies.
+  const segmentAt = (distance: number) => {
+    const target = distance - EPS;
+    let low = 1;
+    let high = points.length - 1;
+    while (low < high) {
+      const mid = Math.floor((low + high) / 2);
+      const station = present(stations[mid]);
+      // A non-finite transform can leave a trailing run of NaNs.
+      if (station >= target || Number.isNaN(station)) high = mid;
+      else low = mid + 1;
+    }
+    return present(stations[high]) >= target ? high : points.length - 1;
+  };
   const at = (
     distance: number,
     z: number,
     offset = 0,
     directionStation = distance,
   ): Vec3 => {
-    let index = stations.findIndex((s, i) => i > 0 && s >= distance - EPS);
-    if (index < 1) index = points.length - 1;
+    const index = segmentAt(distance);
     const a = present(points[index - 1]);
     const b = present(points[index]);
     const segment = present(stations[index]) - present(stations[index - 1]);
     const t = (distance - present(stations[index - 1])) / segment;
-    let directionIndex = stations.findIndex(
-      (s, i) => i > 0 && s >= directionStation - EPS,
-    );
-    if (directionIndex < 1) directionIndex = points.length - 1;
+    const directionIndex = segmentAt(directionStation);
     const da = present(points[directionIndex - 1]);
     const db = present(points[directionIndex]);
     const dl =
