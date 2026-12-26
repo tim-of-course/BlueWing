@@ -12,7 +12,7 @@ import {
 } from './access';
 import { assetApi } from './assets';
 import { imageApi } from './chat';
-import { importProject } from './transfers';
+import { copyProject, importProject } from './transfers';
 import {
   body,
   failure,
@@ -54,7 +54,7 @@ async function create(env: Env, actor: Actor, request: Request) {
     .run();
   if (!inserted.meta.changes) {
     const existing = await env.DIRECTORY.prepare(
-      'SELECT id FROM projects WHERE id=? AND org_id=? AND creator=? AND name=? AND revision>=0',
+      'SELECT id FROM projects WHERE id=? AND org_id=? AND creator=? AND name=? AND revision>=0 AND copied_from IS NULL AND ready IN (0,1)',
     )
       .bind(projectId, actor.orgId, actor.id, name)
       .first();
@@ -124,6 +124,8 @@ async function api(request: Request, env: Env, url: URL) {
   if (!match) return accountApi(env, actor, request, path);
   const projectId = id(match[1]);
   await checkProject(env, actor, projectId, action.startsWith('assets/'));
+  if (action === 'copy' && method === 'POST')
+    return copyProject(env, actor, projectId, request);
   const object = room(env, actor, projectId);
   if (action.startsWith('images/'))
     return imageApi(env, actor, projectId, id(action.slice(7)), request);

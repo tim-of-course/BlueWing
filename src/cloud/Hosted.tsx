@@ -11,7 +11,7 @@ import App from '../App';
 import { Application } from '../app/application';
 import type { WorkspaceController } from '../app/contracts';
 import ModalForm from '../components/ModalForm';
-import { api, bindMember, CloudError } from './api';
+import { api, bindMember, CloudError, retry } from './api';
 import { transfer } from './portable';
 import { CloudStorage, type Panel } from './storage';
 import type { Directory, Usage } from './protocol';
@@ -133,6 +133,31 @@ function CloudMenu(props: {
     run(async () => {
       await navigator.clipboard.writeText(value);
       setNote('Copied');
+    });
+  };
+  const duplicate = (revision?: number) => {
+    const controller = props.controller;
+    const project = controller.project();
+    if (!project) return;
+    const input = {
+      id: crypto.randomUUID(),
+      revision: revision ?? project.revision,
+      historical: revision !== undefined,
+    };
+    run(async () => {
+      const result = await retry(() =>
+        api<{ id: string; name: string }>(
+          'projects/' + project.id + '/copy',
+          'POST',
+          input,
+        ),
+      );
+      await refresh();
+      await controller.openRecentProject(result.id);
+      untrack(() => {
+        if (projectId() === result.id) open(null);
+        else setNote(result.name + ' is ready to open.');
+      });
     });
   };
   const revoke = (kind: 'members' | 'connections', id: string) => {
@@ -269,7 +294,7 @@ function CloudMenu(props: {
             </Show>
             <div class="cloud-content">
               <Show when={section() === 'projects'}>
-                <div class="cloud-row">
+                <div class="cloud-row cloud-copy-actions">
                   <input
                     type="file"
                     hidden
@@ -308,27 +333,48 @@ function CloudMenu(props: {
                   >
                     Download open project
                   </button>
+                  <Show when={user().role !== 'viewer'}>
+                    <button
+                      type="button"
+                      disabled={
+                        !projectId() || busy() || props.controller.busy()
+                      }
+                      onClick={() => {
+                        duplicate();
+                      }}
+                    >
+                      Make a copy
+                    </button>
+                  </Show>
                 </div>
                 <small>
-                  Transfers include the saved estimate and referenced PDFs.
-                  Workspaces, chat and undo history stay with the original.
+                  Cloud copies share the original PDFs and have independent
+                  edits. Downloads include the PDFs. Drafts, chat and history
+                  stay with the original.
                 </small>
                 <Show when={user().role === 'owner' && active()}>
                   {(project) => (
                     <details>
                       <summary>Recover an earlier revision</summary>
                       <small>
-                        Download a saved version of {project().name} with its
-                        original PDFs. Import the file to open it as a separate
-                        project. The current estimate stays unchanged.
+                        Download a saved version of {project().name} or open it
+                        as a separate project. The current estimate stays
+                        unchanged.
                       </small>
                       <form
-                        class="cloud-row"
+                        class="cloud-row cloud-copy-actions"
                         onSubmit={(e) => {
                           e.preventDefault();
                           const revision = Number(
                             new FormData(e.currentTarget).get('revision'),
                           );
+                          if (
+                            e.submitter instanceof HTMLButtonElement &&
+                            e.submitter.value === 'copy'
+                          ) {
+                            duplicate(revision);
+                            return;
+                          }
                           const id = project().id;
                           run(async () => {
                             setNote(await transfer({ id, revision }, setNote));
@@ -347,6 +393,13 @@ function CloudMenu(props: {
                         />
                         <button type="submit" disabled={busy()}>
                           Download revision
+                        </button>
+                        <button
+                          type="submit"
+                          value="copy"
+                          disabled={busy() || props.controller.busy()}
+                        >
+                          Open as copy
                         </button>
                       </form>
                     </details>

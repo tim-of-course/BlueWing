@@ -29,7 +29,7 @@ import {
   type Env,
   type Fields,
 } from './common';
-import { compute, tryUpdate } from './compute';
+import { compute, tryUpdate, sourceProjects } from './compute';
 import { readImage } from './chat';
 import { unwrap } from './ledger';
 import { collections, modelCommands, readCommands } from './queries';
@@ -168,7 +168,8 @@ function createServer(
           let offer: ModelBase | undefined;
           if (args.projectId !== undefined) {
             const projectId = id(args.projectId);
-            await checkProject(env, actor, projectId);
+            const access = await checkProject(env, actor, projectId);
+            if (access.copied && name.startsWith('sheet_')) args.copied = true;
             if (!name.startsWith('wingman_') && name !== 'activity') {
               const state = await room(env, actor, projectId).contact(
                 actor,
@@ -350,12 +351,17 @@ function createServer(
         return { content: [], _meta: { 'bluewing.local/jobs': input } };
       }
       const started = Date.now();
+      const sources =
+        args.copied === true
+          ? await sourceProjects(env, address.projectId, jobs)
+          : undefined;
       const output = await formatJobs(input, async (job) => {
         const result = await compute(
           env,
           actor,
           workId && !review ? { ...job, workId } : job,
           args.compute,
+          sources,
         );
         routes.push(result.source);
         return result;
@@ -392,14 +398,23 @@ function createServer(
 
   tool(
     'project_list',
-    'List accessible project IDs and the latest known revisions. Use project_read for a current observation.',
-    {},
-    async () =>
-      result({
+    'Find projects by name or list recent jobs. Use next as offset for more. Use project_read for a current revision.',
+    { ...pagination, search: key.optional() },
+    async (args) => {
+      const offset = integer(args.offset ?? 0, 'offset'),
+        limit = integer(args.limit ?? 50, 'limit', 1, 150);
+      const projects = await listProjects(env, actor, {
+        offset,
+        limit: limit + 1,
+        search: args.search ? str(args.search, 'search') : '',
+      });
+      return result({
         organization: actor.orgName,
         canEdit: canWrite(actor),
-        projects: await listProjects(env, actor),
-      }),
+        projects: projects.slice(0, limit),
+        next: projects.length > limit ? offset + limit : null,
+      });
+    },
   );
   tool(
     'project_read',
@@ -454,8 +469,8 @@ function createServer(
   );
   tool(
     'library_read',
-    'Read the organization’s standard sizes and assembly index. Pass an assembly ID for its definition.',
-    { assemblyId: key.optional() },
+    'Read the organization’s standard sizes and assembly index. Search by name and pass next as offset for more. Pass an assembly ID for its definition.',
+    { ...pagination, assemblyId: key.optional(), search: key.optional() },
     async (args) => {
       const lib = await library(env, actor);
       if (args.assemblyId) {
@@ -467,10 +482,20 @@ function createServer(
         );
         return result(lib.assemblies[item]);
       }
+      const search = args.search
+        ? str(args.search, 'search').toLowerCase()
+        : '';
+      const index = Object.values(lib.assemblies).filter(
+        (a) => !search || a.name.toLowerCase().includes(search),
+      );
+      const offset = integer(args.offset ?? 0, 'offset'),
+        limit = integer(args.limit ?? 50, 'limit', 1, 150);
       return result({
         revision: lib.revision,
         standardSizes: lib.standardSizes,
-        assemblies: Object.values(lib.assemblies).map(({ id, name }) => ({
+        total: index.length,
+        next: offset + limit < index.length ? offset + limit : null,
+        assemblies: index.slice(offset, offset + limit).map(({ id, name }) => ({
           id,
           name,
         })),

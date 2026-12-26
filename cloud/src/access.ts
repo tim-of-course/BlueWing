@@ -107,14 +107,14 @@ export async function checkProject(
     'Connection is scoped to a different project',
   );
   const result = await env.DIRECTORY.prepare(
-    'SELECT id,name,revision,updated FROM projects WHERE id=? AND org_id=? AND (ready=1 OR (ready=0 AND revision=-1 AND creator=?))',
+    'SELECT id,name,revision,updated,copied_from IS NOT NULL AS copied FROM projects WHERE id=? AND org_id=? AND (ready=1 OR (ready=0 AND revision=-1 AND creator=?))',
   )
     .bind(
       projectId,
       actor.orgId,
       upload && actor.kind === 'session' ? actor.id : null,
     )
-    .first<ProjectInfo>();
+    .first<ProjectInfo & { copied: number }>();
   requireThat(result, 404, 'Project not found');
   return result;
 }
@@ -143,11 +143,26 @@ export async function checkReader(env: Env, actor: Actor, projectId: string) {
     .first();
   requireThat(valid, 403, 'This connection no longer has project access');
 }
-export function listProjects(env: Env, actor: Actor) {
+export function listProjects(
+  env: Env,
+  actor: Actor,
+  page?: { offset: number; limit: number; search: string },
+) {
   return env.DIRECTORY.prepare(
-    'SELECT id,name,revision,updated FROM projects WHERE org_id=? AND ready=1 AND (? IS NULL OR id=?) ORDER BY updated DESC, name',
+    `SELECT id,name,revision,updated FROM projects
+    WHERE org_id=? AND ready=1 AND (? IS NULL OR id=?)
+    AND (?='' OR instr(lower(name),lower(?))>0)
+    ORDER BY updated DESC,name,id LIMIT ? OFFSET ?`,
   )
-    .bind(actor.orgId, actor.projectId, actor.projectId)
+    .bind(
+      actor.orgId,
+      actor.projectId,
+      actor.projectId,
+      page?.search ?? '',
+      page?.search ?? '',
+      page?.limit ?? -1,
+      page?.offset ?? 0,
+    )
     .all<ProjectInfo>()
     .then((r) => r.results);
 }

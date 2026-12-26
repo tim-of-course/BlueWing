@@ -21,10 +21,11 @@ interface AssetRow {
   creator: string;
   ready: number;
   uploadId: string | null;
+  sourceProject: string | null;
 }
 function findAsset(env: Env, project: string, asset: string) {
   return env.DIRECTORY.prepare(
-    'SELECT id,name,bytes,creator,ready,upload_id AS uploadId FROM assets WHERE project_id=? AND id=? AND (ready=1 OR created>unixepoch()-604800)',
+    'SELECT id,name,bytes,creator,ready,upload_id AS uploadId,source_project_id AS sourceProject FROM assets WHERE project_id=? AND id=? AND (ready=1 OR created>unixepoch()-604800)',
   )
     .bind(project, asset)
     .first<AssetRow>();
@@ -161,7 +162,14 @@ export async function assetApi(
   const row = await findAsset(env, project, asset);
   requireThat(row, 404, 'PDF not found');
   if (!path && ['GET', 'HEAD'].includes(request.method))
-    return download(env, row, key, request);
+    return download(
+      env,
+      row,
+      row.sourceProject
+        ? objectKey(actor.orgId, row.sourceProject, asset)
+        : key,
+      request,
+    );
   requireThat(
     row.creator === actor.id,
     403,

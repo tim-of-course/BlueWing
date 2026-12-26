@@ -9,7 +9,7 @@ This is a private pilot for a trusted team. A public URL serves the app shell. P
 ## First ten minutes
 
 1. Sign in to the [Alder Yard sample](https://bluewing-pilot.tjceight.workers.dev/?project=156dcd40-2393-4885-87f3-0289b295ac9f) with your personal organization access key. The two-page plan is synthetic. The 36 × 24 inch sheet has six modeled 24-foot partitions. Inspect the plan and quantities, then open **Cloud**.
-2. In **Projects**, download the open project for a desktop copy. Import that copy as a separate project for write tests. You can also create a new project and import a PDF normally. A project link identifies the job and never grants access.
+2. In **Projects**, select **Make a copy** for write tests. The new project opens with its own revision history and reuses the original PDF bytes. You can also download a `.bluewing` file, import one as a separate project, or create a new project and import a PDF. A project link identifies the job and never grants access.
 3. In **Agents**, copy the MCP URL into an AI app that supports remote MCP. Sign in on the Bluewing page and check the redirect domain. Grant access to the test project only. Enable edits only when ready. For a client that accepts bearer authentication, generate a project connection key instead. Keep the organization sign-in key out of prompts, MCP configuration and helper commands.
 4. Use **Copy starting prompt** for the open project. Try the read test below. Compare its answer with the original plan. Watch the compute counts in **Agents**, then close the tab and repeat with a different region. Explicitly request `compute="cloud"` to skip devices.
 5. To test parallel edits, use the second prompt in the duplicate project. Check the proposal before asking for submission. The result should appear in the editor without reopening it. Use **Wingman** to exchange a message or inspect a saved region. Closing the AI app stops that agent.
@@ -58,7 +58,7 @@ Treat every enrolled machine as able to see and influence the results it produce
 
 ## Parallel edit protocol
 
-The coordinator calls `project_list` and `project_read`. Each tool carries explicit identifiers. There is no project or takeoff selected on behalf of every agent. One MCP transport can serve multiple subagents.
+The coordinator calls `project_list` and `project_read`. `project_list` and `library_read` accept `search` by name. Use `next` as the next `offset` to fetch more items. Each page defaults to 50 entries with a maximum of 150. Each tool carries explicit identifiers. There is no project or takeoff selected on behalf of every agent. One MCP transport can serve multiple subagents.
 
 1. Call `work_start` once with an operation ID and up to 32 agents. Each supplies an agent name, takeoff ID, optional sheet ID and a short scope. An asterisk claims the entire sheet or takeoff. Unbounded claims reject matching labels and wildcard overlaps. Different labels by themselves do not prove the work is disjoint. To split one sheet, supply a named scope, `sheetId` and `bounds` in page units for each agent. Bounded areas can touch but cannot overlap. A trace belongs to the one area containing its bounding box center. At a shared edge the region to the right or below owns the point, so trace the whole wall once. Agents may inspect outside their area for context. Regional edits cannot rescale the sheet, move a trace across the boundary or take over another area's group members. These claims coordinate work. They do not restrict access to project data.
 2. Give each agent one returned `workId`, the `projectId` and its task. A workspace starts at its own revision 0 on a fixed live revision. It remains pinned even if someone edits live before the agent's first read. Agents using the same member identity can share work IDs. They are coordination handles, not separate security identities.
@@ -72,7 +72,7 @@ The coordinator calls `project_list` and `project_read`. Each tool carries expli
 - **One project Durable Object** orders live writes and maintains the journal, revision, receipts and claims. **One Durable Object per workspace** isolates agent edits, including those of more than eight concurrent agents. The first read obtains the pinned base. Workspaces do not rely on an open browser, a process timer or the desktop branch cache.
 - **SQLite-backed journals** persist accepted changes and retry receipts synchronously. Checkpoints every 64 revisions bound replay for a given snapshot. A bounded recent history supports synchronization, undo and redo. Old checkpoints and the revision log remain available for recovery. The web editor refreshes an idle view when another writer saves. An unfinished gesture or draft takes precedence. Resolve any reported conflict before continuing.
 - **Private R2** stores original PDF objects and private Wingman attachments. Range requests and multipart uploads avoid a giant Worker buffer. Retaining source objects allows recovery of old revisions. Reusable server-generated plan crops, text and line results are scoped by source, project and organization, with a short expiration. Changes to traces do not invalidate a pure PDF result. Combined renders, personal output and private calculations never enter that cache. The project object separately keeps up to 64 small, trusted live estimate responses in memory, bounded to 750,000 characters and cleared on every revision or eviction. A browser can advertise a matching in-memory model. Local desktop MCP clients and remote agents using the same personal helper can share a small set of live and draft models. When a base matches, the helper receives only newer changes, including undo and redo. A missing base triggers a full retry pinned to the requested revision. Each request still passes access checks. Shared team helpers receive live snapshots only.
-- **Recovery** is a copy. In **Projects**, the owner can choose **Recover an earlier revision**, download it, then import the file as a separate project. The live estimate stays in place. A desktop transfer includes the saved project and its referenced PDF bytes. Chat, pending work, undo and connection keys stay behind. The organization library stays with the organization.
+- **Recovery** keeps the live estimate in place. In **Projects**, the owner can choose **Recover an earlier revision**, enter the revision and select **Open as copy** or download it. Editors can copy the current saved revision. Each hosted copy gets an independent project ID and starts at revision 0. Its PDFs count once against the organization allowance even across multiple copies. A `.bluewing` download includes the PDF bytes, so save a separate backup outside the service. Chat, pending work, undo and connection keys stay behind. The organization library stays with the organization.
 
 ## What we measured
 
@@ -113,6 +113,28 @@ We queried [Worker analytics](https://developers.cloudflare.com/analytics/graphq
 | Approximate container-only cost at [published rates](https://developers.cloudflare.com/containers/platform/pricing/), before allowances |                       $0.00166 |                      $0.00126 |
 
 The container CPU fell by about 74% between these runs, but the estimated container charge fell by about 24%. Allocated memory dominated the second run. This is why it matters whether a helper can cover _all_ of a burst and keep the container asleep. [Run the report](../cloud/README.md#measure-usage) after a test with the complete idle period included.
+
+### Same workload on three routes
+
+We ran three more trials with the same 12 scripted clients and a fresh project per trial. Each trial made 654 tool calls over about 114 seconds with deliberate pauses. All three submitted 144 partitions totaling 2,880 pieces, then replayed the submission without duplicates. Each trial used one placement for all 349 compute jobs. The two device trials used the published helper on this PC. The browser editor was closed.
+
+| Route                           | Inspection (ms) | Combined crop (ms) | Estimate (ms) | Workspace save (ms) |
+| ------------------------------- | --------------: | -----------------: | ------------: | ------------------: |
+| Desktop agent through local MCP |     306 / 1,466 |          216 / 275 |     203 / 255 |           256 / 329 |
+| Remote MCP with personal helper |     706 / 2,053 |          463 / 832 |     406 / 651 |           260 / 348 |
+| Remote MCP with cloud renderer  |     428 / 3,143 |          271 / 389 |   234 / 1,148 |           251 / 344 |
+
+Each cell shows the median and p95 tool latency, including network trips. There were 144 inspections, 144 combined crops, 49 estimates and 156 saves per route. Workspace saves still went to Cloudflare on every route. The local endpoint avoided the trip back through the public server for rendered pixels. For a hosted AI app on this network, the cloud renderer generally returned images sooner than dispatching to the PC. Cold and queued work could take longer in the cloud.
+
+| UTC on December 26                 | Worker request CPU | Worker startup CPU | Durable Object CPU | Durable Object duration | Jobs dispatched to cloud |
+| ---------------------------------- | -----------------: | -----------------: | -----------------: | ----------------------: | -----------------------: |
+| Local MCP, 09:32:02–09:34:03       |             4.09 s |             1.73 s |             1.21 s |               7.82 GB-s |                        0 |
+| Personal helper, 09:29:54–09:32:00 |             4.31 s |             3.35 s |             1.61 s |               9.55 GB-s |                        0 |
+| Cloud, 09:34:08–09:37:25           |             4.18 s |             1.42 s |             1.73 s |               9.86 GB-s |                      349 |
+
+Cloudflare returned no container usage rows in the device windows. The cloud window included about 75 seconds after the workload so the renderer had time to fall asleep. It recorded 10.42 vCPU-seconds, 750.12 GiB-seconds of memory and 1,500.24 GB-seconds of disk. At [container list prices](https://developers.cloudflare.com/containers/platform/pricing/) that is **about $0.00219 for the renderer** before allowances. This excludes Workers, Durable Objects, data services, model usage, network and local machine costs. The analytics caveats above apply. Do not multiply this amount by monthly calls. It depends on burst timing, warm slots and PDF complexity.
+
+**Recommendation.** Use the local endpoint for desktop subagents. For hosted agents use a personal helper to keep bursts on the user's hardware, or select `cloud` for predictable availability. Keep server rendering available for machines that sleep or disconnect. The measured savings alone would not justify requiring a helper.
 
 ## Cost model
 

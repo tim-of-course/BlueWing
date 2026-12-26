@@ -1,7 +1,9 @@
 import { validateProject } from '../../src/core/commands';
+import { checkWriter } from './access';
 import {
   body,
   id,
+  integer,
   json,
   objectKey,
   requireThat,
@@ -12,6 +14,95 @@ import {
   type Env,
 } from './common';
 import { command, unwrap } from './ledger';
+
+/** Fork a saved project at an exact revision. Source IDs come only from the
+ * authorized snapshot, never from the caller. Reserve a distinct unpublished
+ * state so an upload, import or ordinary create cannot take over the copy. */
+export async function copyProject(
+  env: Env,
+  actor: Actor,
+  source: string,
+  request: Request,
+) {
+  requireThat(actor.kind === 'session', 403, 'Copy from the web editor.');
+  await checkWriter(env, actor, source);
+  const input = await body(request, 2048);
+  const target = id(input.id),
+    revision = integer(input.revision, 'revision');
+  requireThat(
+    /^[a-f0-9-]{36}$/.test(target) && target !== source,
+    400,
+    'Choose a fresh project UUID.',
+  );
+  const existing = () =>
+    env.DIRECTORY.prepare(
+      'SELECT ready,revision,name FROM projects WHERE id=? AND org_id=? AND creator=? AND copied_from=? AND copied_revision=?',
+    )
+      .bind(target, actor.orgId, actor.id, source, revision)
+      .first<{ ready: number; revision: number; name: string }>();
+  const previous = await existing();
+  if (previous?.ready === 1) return json({ id: target, name: previous.name });
+  const live = room(env, actor, source);
+  const { snapshot } =
+    input.historical === true
+      ? unwrap(await live.version(actor, revision))
+      : unwrap(await live.sync(actor, -1));
+  requireThat(
+    snapshot?.revision === revision,
+    409,
+    'The saved project changed. Refresh before copying it.',
+  );
+  const name = ('Copy of ' + snapshot.name).slice(0, 250).trim();
+  const files = [
+    ...new Set(Object.values(snapshot.sheets).map((sheet) => sheet.assetId)),
+  ];
+  if (!previous)
+    await env.DIRECTORY.prepare(
+      'INSERT OR IGNORE INTO projects(id,org_id,name,creator,revision,copied_from,copied_revision) VALUES (?,?,?,?,-2,?,?)',
+    )
+      .bind(target, actor.orgId, name, actor.id, source, revision)
+      .run();
+  const reserved = previous ?? (await existing());
+  if (reserved?.ready === 1) return json({ id: target, name: reserved.name });
+  requireThat(
+    reserved?.ready === 0 && reserved.revision === -2,
+    409,
+    'This project ID is reserved.',
+  );
+  // Each SQL statement stays small, even for thousands of individual PDFs.
+  // A lost acknowledgement can be retried with the same destination ID.
+  for (let i = 0; i < files.length; i += 1000) {
+    await env.DIRECTORY.prepare(
+      `INSERT OR IGNORE INTO assets(project_id,id,name,bytes,creator,ready,source_project_id)
+      SELECT ?,id,name,bytes,?,1,COALESCE(source_project_id,project_id) FROM assets
+      WHERE project_id=? AND ready=1 AND id IN (SELECT value FROM json_each(?))`,
+    )
+      .bind(target, actor.id, source, JSON.stringify(files.slice(i, i + 1000)))
+      .run();
+  }
+  unwrap(
+    await room(env, actor, target).initialize({
+      ...snapshot,
+      id: target,
+      name,
+      revision: 0,
+    }),
+  );
+  await checkWriter(env, actor, source);
+  const publish = await env.DIRECTORY.prepare(
+    `UPDATE projects SET revision=0,ready=1,updated=unixepoch()
+     WHERE id=? AND revision=-2 AND ready=0 AND
+     (SELECT count(*) FROM assets WHERE project_id=? AND ready=1)=?`,
+  )
+    .bind(target, target, files.length)
+    .run();
+  requireThat(
+    publish.meta.changes === 1 || (await existing())?.ready === 1,
+    409,
+    'One or more source PDFs are unavailable. The copy was not published.',
+  );
+  return json({ id: target, name });
+}
 
 /** Fence a failed import before releasing its reservations. A late cancel
  * after a lost success response must never affect a published project. Keep

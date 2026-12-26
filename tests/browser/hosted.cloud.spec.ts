@@ -438,6 +438,18 @@ test('a multi-part desktop file retains both sheets and every PDF byte', async (
   if (process.env.BLUEWING_SCREENSHOTS)
     await page.screenshot({ path: 'tmp/hosted-estimate.png' });
   await page.getByRole('button', { name: 'Cloud · Live' }).click();
+  if (process.env.BLUEWING_SCREENSHOTS)
+    await page.screenshot({ path: 'tmp/hosted-projects.png' });
+  const previous = page.url();
+  await modal.getByRole('button', { name: 'Make a copy' }).click();
+  await expect(modal).toBeHidden();
+  await expect(page).not.toHaveURL(previous);
+  await expect(
+    page.getByRole('button', { name: 'Copy of ' + name, exact: true }),
+  ).toBeVisible();
+  await expect(canvas).toHaveAttribute('data-sheet-id', 'z-first');
+  await expect(canvas).toHaveAttribute('aria-busy', 'false');
+  await page.getByRole('button', { name: 'Cloud · Live' }).click();
   const download = page.waitForEvent('download', { timeout: 55_000 });
   await modal.getByRole('button', { name: 'Download open project' }).click();
   const saved = new DatabaseSync(await (await download).path(), {
@@ -458,6 +470,16 @@ test('a multi-part desktop file retains both sheets and every PDF byte', async (
   } finally {
     saved.close();
   }
+  const copied = page.url();
+  await modal.getByText('Recover an earlier revision', { exact: true }).click();
+  await modal.getByLabel('Revision', { exact: true }).fill('0');
+  await modal
+    .getByRole('button', { name: 'Open as copy', exact: true })
+    .click();
+  await expect(modal).toBeHidden();
+  await expect(page).not.toHaveURL(copied);
+  await expect(canvas).toHaveAttribute('aria-busy', 'false');
+  await page.getByRole('button', { name: 'Cloud · Live' }).click();
   await modal.getByRole('button', { name: 'Agents', exact: true }).click();
   if (process.env.BLUEWING_SCREENSHOTS)
     await page.screenshot({ path: 'tmp/hosted-agents.png' });

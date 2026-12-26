@@ -109,11 +109,33 @@ export async function tryUpdate(
     .catch(() => null);
   if (reply && valid(reply.bytes, update.task)) return reply;
 }
+/** Resolve only server-selected sources. These locations are never returned
+ * to MCP clients or included in a helper's job. */
+export async function sourceProjects(env: Env, projectId: string, jobs: Job[]) {
+  const ids = new Set<string>();
+  for (const { task } of jobs)
+    if (task.kind !== 'calculate' && task.mode !== 'takeoff')
+      ids.add(task.sheet.assetId);
+  if (!ids.size) return;
+  const files = await env.DIRECTORY.prepare(
+    `SELECT id,COALESCE(source_project_id,project_id) AS source FROM assets
+     WHERE project_id=? AND ready=1 AND id IN (SELECT value FROM json_each(?))`,
+  )
+    .bind(projectId, JSON.stringify([...ids]))
+    .all<{ id: string; source: string }>();
+  requireThat(
+    files.results.length === ids.size,
+    404,
+    'Missing PDF in project copy',
+  );
+  return new Map(files.results.map((row) => [row.id, row.source]));
+}
 export async function compute(
   env: Env,
   actor: Actor,
   job: Job,
   placement: unknown,
+  sources?: Map<string, string>,
 ): Promise<Computed> {
   requireThat(
     placement === undefined ||
@@ -128,7 +150,11 @@ export async function compute(
   const source =
     task.kind === 'calculate' || task.mode === 'takeoff'
       ? null
-      : objectKey(actor.orgId, projectId, task.sheet.assetId);
+      : objectKey(
+          actor.orgId,
+          sources?.get(task.sheet.assetId) ?? projectId,
+          task.sheet.assetId,
+        );
   const namespace = source ?? actor.orgId + ':' + projectId;
   const documentKey = await hash(namespace);
   // A source crop remains valid after unrelated drawing edits. Actor-provided

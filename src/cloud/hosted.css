@@ -148,6 +148,12 @@
 .cloud-row button {
   flex-shrink: 0;
 }
+.cloud-copy-actions {
+  flex-wrap: wrap;
+}
+.cloud-copy-actions input[type='number'] {
+  flex-basis: 62px;
+}
 .cloud-menu small {
   display: block;
   font-size: 12px;

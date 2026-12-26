@@ -59,13 +59,14 @@ node --test cloud/renderer/test.mjs
 bun run test:cloud
 ```
 
-With the two local processes running, use `node cloud/tests/NAME.mjs` for the following integration checks. Each creates synthetic data. For a remote test, set `BLUEWING_URL` to the pilot's HTTPS origin and provision the separate QA users described below. Run sequentially to avoid tripping sign-in protection. These tests write projects, consume storage and can incur charges. Keep QA separate from customer organizations.
+With the two local processes running, use `node cloud/tests/NAME.mjs` for the following integration checks. Each creates synthetic data. For a remote test, set `BLUEWING_URL` to the pilot's HTTPS origin and provision the separate QA users described below. Run sequentially to avoid tripping sign-in protection. These tests write projects, consume storage and can incur charges. Keep QA separate from customer organizations. Run `transfers` and `copies` without other writers in that organization because they check the change in storage usage.
 
 | Name                                    | Coverage                                                                                                                                                                                                  |
 | --------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `smoke`, `large`                        | Authenticated project, plan details, estimates, 3D, multipart source, crop and cache paths                                                                                                                |
 | `regions`                               | Four agents share one sheet and group. Verify seam ownership, overlaps, membership changes and atomic rejection.                                                                                          |
 | `handoff`                               | Force a cached model eviction. Check full retry size and rejection when the live revision advances.                                                                                                       |
+| `copies`                                | Independent project copies, pinned historical recovery, immutable source sharing, scoped access and pagination                                                                                            |
 | `transfers`                             | Quota reservations, failed import cleanup, ownership checks and protection of published sources                                                                                                           |
 | `shift`                                 | Twelve MCP clients inspect and trace a synthetic plan, lose the personal helper for four rounds, verify quantities, then review and merge. Run with `bun scripts/heavy.ts -- node cloud/tests/shift.mjs`. |
 | `device`, `bridge`, `team`              | Outbound compute, loopback MCP, multiple agents, team isolation and fallback                                                                                                                              |
@@ -75,6 +76,8 @@ With the two local processes running, use `node cloud/tests/NAME.mjs` for the fo
 | `wake prepare` and `wake verify`        | Run `node cloud/tests/wake.mjs prepare`, restart Wrangler or deploy the next version, then `node cloud/tests/wake.mjs verify`. Tests recovery across checkpoints.                                         |
 
 To test the actual distribution, download `/bluewing-device.zip`, compare its hash to the matching file in `cloud/build/site`, extract to a fresh directory and follow `README.md` there to install the dependencies. Set `BLUEWING_TEST_DEVICE` to the absolute path of the extracted `build/device.mjs` for `device`, `bridge`, `team` or `shift`. Keep any credential files out of that directory.
+
+For the three-route comparison set `BLUEWING_SHIFT_ROUTE` to `loopback`, `device` or `cloud` for each guarded run of `shift`. The default `outage` scenario stops and reconnects the helper. Include at least 75 seconds after the cloud run in the usage window to capture the idle tail.
 
 For the large modeled run set `BLUEWING_LENGTH=484`, `BLUEWING_AGENTS=12` and `BLUEWING_ROUNDS=3` before `sustained`. Timings include network and startup. Inspect returned counts and diagnostics, not only elapsed time.
 
@@ -104,7 +107,7 @@ The checked-in bindings target the existing pilot. Use a Workers paid account wi
 ## Data boundaries and operations
 
 - D1 holds the directory, role and connection records, shared library and storage reservations. The capability to edit is checked on writes. The project object owns revisions and the authoritative journal. The directory's revision is an index and can lag.
-- A signed-in user can export the saved estimate with source PDFs. Owners can retrieve a specific revision. Test the exported copy by importing under a new ID. This does not back up every organization record, workspace, private message or OAuth grant.
+- A signed-in user can export the saved estimate with source PDFs. Owners can retrieve a specific revision. Test the exported copy by importing under a new ID. This does not back up every organization record, workspace, private message or OAuth grant. Hosted copies share the canonical source object. Preserve that object while any asset or retained revision references it, including copies of copies.
 - Inactive personal keys should be revoked in **Cloud → Agents**. The pilot has no public registration or automatic owner recovery. Preserve the original private key outside the worktree. Do not post owner keys in chat or place them in a URL.
 - A request that times out may have committed. Retry an edit with the exact operation ID and payload. For a conflict, inspect the returned revision and affected records before preparing a new edit. Never clear the journal to resolve a stale edit.
 - The rate limits are per location. Keep the renderer pool bounded and check active container time, Durable Object duration, R2 object operations and total stored bytes. Use a new cache version in `src/compute.ts` when changing trusted source rendering semantics. For CPU work placement and per-device trust, see the [device instructions](renderer/README.md).

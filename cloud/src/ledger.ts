@@ -421,6 +421,11 @@ export class Ledger {
           'Unexpected revision',
         );
         const change = JSON.stringify(entry);
+        requireThat(
+          entry.changes.afterName.length <= 250,
+          400,
+          'Use up to 250 characters for the project name.',
+        );
         write(this.kv, 'edit:' + String(revision), change, historyBudget);
         this.sizes.push(change.length);
         let length = this.sizes.reduce((a, b) => a + b, 0);
