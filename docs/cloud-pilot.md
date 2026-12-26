@@ -31,6 +31,8 @@ The model runs in the chosen AI client. Bluewing serves tools and stores work, w
 
 ## Choose where compute runs
 
+The [first proposal](cloud-hosting-and-mcp.md) favored a hosted renderer. The follow-up reviews changed two decisions. Neon identified the agent’s own computer as a reliable place to share PDF reads across subagents. Opus demonstrated why many agents need independent draft histories and small merge patches. The implementation combines both. Opening a draft, saving it and committing it work without an estimator’s browser. An available computer can handle the expensive parts.
+
 | Client and request                       | Execution                                                                                                                   | What crosses the network                                                                                                       |
 | ---------------------------------------- | --------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------ |
 | Estimator using the editor               | The browser renders full pages, overlays and the interactive 3D scene.                                                      | Authorized source ranges and saved changes. Page caches are scoped to the account.                                             |
@@ -40,7 +42,7 @@ The model runs in the chosen AI client. Bluewing serves tools and stores work, w
 | `team`                                   | Use an explicitly enrolled project computer only. The owner must issue its special key.                                     | The computer receives the necessary live project data and can read the plan. No private workspaces or previews.                |
 | `cloud`                                  | Use an existing trusted source result or a hosted renderer.                                                                 | Device compute is bypassed. Useful for checking a device result before accepting a bid.                                        |
 
-A hidden or frozen browser is an unreliable worker. Enable **Use this tab for my agents** for opportunistic help. For continuous use, download the [device helper](https://bluewing-pilot.tjceight.workers.dev/bluewing-device.zip), install Node 22.13 or later and follow the [helper guide](../cloud/renderer/README.md). One process can serve multiple subagents. Two slots are the default. Start with one on a small laptop. A private personal helper can run while the editor is closed. Add `--listen=45885` for local desktop agents and configure their bearer connection to `http://127.0.0.1:45885/mcp`. Use the project-restricted key and environment or secret-file support in the client. The listener accepts only authenticated requests with the expected loopback host and no browser Origin.
+A hidden or frozen browser is an unreliable worker. Enable **Use this tab for my agents** for opportunistic help. For continuous use, download the [device helper](https://bluewing-pilot.tjceight.workers.dev/bluewing-device.zip), install Node 22.13 or later and follow the [helper guide](../cloud/renderer/README.md). One process can serve multiple subagents. Two slots are the default. Start with one on a small laptop. A private personal helper can run while the editor is closed.
 
 If the personal helper is connected and busy, small jobs in automatic mode can queue for up to 1.1 seconds. With a browser alone the queue is 250 ms. Large jobs bypass the waiting line. Explicit device or team requests can queue for up to 3.5 seconds. These are queue limits, separate from execution time. An absent device adds no queue delay.
 
@@ -49,6 +51,8 @@ Treat every enrolled machine as able to see and influence the results it produce
 ### Check your device without an AI app
 
 Create a read-only key for one project with a PDF in **Agents**. Run the displayed helper command with `--check` appended. The [one-time check](../cloud/renderer/README.md#check-both-mcp-routes) reads the project and verifies two local images plus a detail returned through the hosted MCP endpoint. It requires device compute, even if the deployment has a render allowance available. The hosted request sends that detail through Bluewing. Run again without `--check` to stay connected.
+
+For a desktop agent on the same computer, add `--listen=45885`. Point it at `http://127.0.0.1:45885/mcp` and supply the same key as a bearer credential using the client’s environment or secret-file support. The listener requires the expected loopback host and no browser Origin. A hosted AI app cannot reach this loopback address. Use the public MCP URL with OAuth there and let the outbound helper serve that member’s requests.
 
 ### Select a smaller tool list
 

@@ -29,7 +29,11 @@ export function rateEquivalents(
   return {
     workerRequests: round((web?.requests * 0.3) / million),
     workerRequestCpu: round(((web?.cpuTimeUs / 1000) * 0.02) / million),
-    objectRpc: round((sum(objects, /^jsrpc /) * 0.15) / million),
+    // Alarms reclaim completed drafts. Hibernation events do not map
+    // one-to-one to billable incoming WebSocket messages.
+    objectRequests: round(
+      (sum(objects, /^(jsrpc|http|alarm) /) * 0.15) / million,
+    ),
     objectDuration: round((periodic?.duration * 12.5) / million),
     objectSqliteRows: sql(periodic),
     directoryRows: sql(directory),

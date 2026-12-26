@@ -8,6 +8,8 @@ test('compare raw usage at linear list rates without inferring a bill', () => {
     {
       'jsrpc success': 900000,
       'jsrpc error': 100000,
+      'alarm success': 90000,
+      'http clientDisconnected': 10000,
       'hibernation success': 1200,
     },
     { duration: 1e6, rowsRead: 1e6, rowsWritten: 1e6 },
@@ -29,7 +31,7 @@ test('compare raw usage at linear list rates without inferring a bill', () => {
   assert.deepEqual(rates, {
     workerRequests: 0.3,
     workerRequestCpu: 0.02,
-    objectRpc: 0.15,
+    objectRequests: 0.165,
     objectDuration: 12.5,
     objectSqliteRows: 1.001,
     directoryRows: 2,

@@ -164,7 +164,7 @@ console.log(
         render,
       ),
       exclusions:
-        'Linear equivalents before monthly allowances and rounding. Successful listed R2 operations and DO RPC only. Excludes startup, other events, storage capacity, subscription fees, network, logs, model and device costs.',
+        'Linear equivalents before monthly allowances and rounding. Includes successful listed R2 operations and DO RPC, HTTP and alarm events. Excludes startup, other events, storage capacity, subscription fees, network, logs, model and device costs.',
       note: 'Deployment-wide analytics. Delayed or sampled metrics and partial time buckets are possible. Missing data is not evidence of zero use. The renderer estimate is not an invoice.',
     },
     null,
