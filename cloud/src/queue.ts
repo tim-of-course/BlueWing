@@ -1,4 +1,5 @@
 import { now, requireThat, type Actor } from './common';
+import type { CommandCall } from '../../src/core/types';
 import type { Ledger, Operation } from './ledger';
 import { active, type Work } from './work';
 
@@ -28,8 +29,9 @@ export type Next = {
     workId: string;
     expectedRevision: number;
     attempt: number;
-    status: 'ready' | 'blocked' | 'release' | 'renew';
+    status: 'ready' | 'blocked' | 'release' | 'renew' | 'finish';
     note?: string;
+    commands?: CommandCall[];
   };
 };
 
@@ -93,10 +95,21 @@ export function workPage(
   };
 }
 
-type Receipt = ReturnType<typeof summary> & {
+export interface Finished {
+  workId: string;
+  attempt: number;
+  revision: number;
+  changed: boolean;
+  status: 'ready' | 'blocked';
+  review?: { liveRevision: number; changedRecords: number; warnings: string[] };
+  reviewError?: { status: number; message: string };
+}
+
+export type NextReceipt = ReturnType<typeof summary> & {
   assignment:
     (Queued & { workId: string; revision: number; attempt: number }) | null;
   workCursor: number;
+  saved?: Finished;
 };
 
 // A report always arrives through the previous WorkRoom's serialized queue,
@@ -108,8 +121,9 @@ export function pull(
   input: Next,
   draftRevision?: number,
   handoff?: string,
-): { value: Receipt | { handoff: string }; changed: boolean } {
-  const prior = ledger.replay(op) as Receipt | undefined;
+  saved?: Finished,
+): { value: NextReceipt | { handoff: string }; changed: boolean } {
+  const prior = ledger.replay(op) as NextReceipt | undefined;
   if (prior) return { value: prior, changed: false };
   const { queue, worker, takeNext, report, leaseSeconds } = input;
   requireThat(
@@ -126,6 +140,11 @@ export function pull(
   const time = now();
   const changed: Queued[] = [];
   if (report) {
+    requireThat(
+      report.status !== 'finish' && !report.commands,
+      400,
+      'Save the final batch before reporting.',
+    );
     const current = items.find((item) => item.id === report.workId);
     requireThat(current, 404, 'Unknown or closed assignment in this queue.');
     const ticket = current.ticket;
@@ -169,7 +188,7 @@ export function pull(
     ticket.updated = time;
     changed.push(current);
   }
-  let assignment: Receipt['assignment'] = null;
+  let assignment: NextReceipt['assignment'] = null;
   if (takeNext) {
     const expired = (item: Queued) =>
       item.ticket.state === 'claimed' &&
@@ -221,6 +240,7 @@ export function pull(
     }
   }
   const value = {
+    ...(saved ? { saved } : {}),
     assignment,
     ...summary(items),
     workCursor: workCursor(ledger) + (changed.length ? 1 : 0),

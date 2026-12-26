@@ -40,7 +40,8 @@ try {
   const run = (name, args = {}) => call(client, name, { projectId, ...args });
   const commit = (command) => pilot.api(base + '/edit', 'POST', command);
   if (phase === 'receipt') {
-    const { submits, merged } = project;
+    const { submits, merged, finish, next } = project;
+    if (finish) assert.deepEqual(await run('work_next', finish), next);
     assert.ok(submits?.length && merged);
     assert.deepEqual(
       await run('work_submit', { submissions: submits }),
@@ -127,16 +128,20 @@ try {
     assert.equal(warm.matches.length, 1);
     assert.deepEqual(warm.sources, { cache: 1 });
     assert.deepEqual(await run('work_next', pull), issued);
-    const next = await run('work_next', {
+    const finish = {
       ...pull,
       operationId: uuid(),
       report: {
         workId: issued.assignment.workId,
         attempt: issued.assignment.attempt,
         expectedRevision: 1,
-        status: 'ready',
+        status: 'finish',
+        commands: [trace('completed', 28)],
       },
-    });
+    };
+    const next = await run('work_next', finish);
+    assert.equal(next.saved.revision, 2);
+    assert.equal(next.saved.status, 'ready');
     assert.equal(next.assignment.agent, 'D');
     assert.equal(next.assignment.baseRevision, 1);
     assert.equal(next.counts.ready, 1);
@@ -147,7 +152,7 @@ try {
         workId: job.workId,
         operationId: uuid(),
         attempt: job.attempt,
-        expectedRevision: job.agent === 'C' ? 1 : 0,
+        expectedRevision: job.agent === 'C' ? 2 : 0,
       });
     const fresh = await pilot.api(base + '?after=1');
     assert.equal(fresh.revision, 71);
@@ -197,7 +202,10 @@ try {
       delta.changes.map((c) => c.action),
       ['undo', 'redo', 'edit'],
     );
-    writeFileSync(file, JSON.stringify({ id: projectId, submits, merged }));
+    writeFileSync(
+      file,
+      JSON.stringify({ id: projectId, submits, merged, finish, next }),
+    );
     console.log(
       'Restored revision 71, redo, receipts, both drafts, the queue and their original bases. Merge applied exactly once.',
     );

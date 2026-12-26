@@ -22,13 +22,14 @@ const count = 12;
 const hosted = process.argv.includes('--cloud');
 const pdf = studioPdf();
 const route = hosted ? 'cloud' : 'device';
-const order = process.argv.includes('--reverse')
-  ? [true, false]
-  : [false, true];
+const order = ['separate', 'paired', 'pipelined'];
+if (process.argv.includes('--reverse')) order.reverse();
 const hash = (image) =>
   createHash('sha256').update(image, 'base64').digest('hex');
 
-async function run(combined) {
+async function run(mode) {
+  const combined = mode !== 'separate';
+  const pipeline = mode === 'pipelined';
   const { id: projectId } = await owner.create(
     'Paired workload ' + uuid().slice(0, 6),
   );
@@ -128,15 +129,33 @@ async function run(combined) {
           bounds.x + bounds.width / 2,
         );
         mark.payload.points[0].y = bounds.y + bounds.height / 2;
-        const [saved] = await use(i, 'work_edit', {
-          workId,
-          attempt,
-          expectedRevision: 0,
-          commands: [mark],
-          operationId: uuid(),
-          ...(combined ? { review: true } : {}),
-        });
+        const [saved] = pipeline
+          ? [
+              (
+                await use(i, 'work_next', {
+                  ...claim,
+                  takeNext: false,
+                  operationId: uuid(),
+                  report: {
+                    workId,
+                    attempt,
+                    expectedRevision: 0,
+                    commands: [mark],
+                    status: 'finish',
+                  },
+                })
+              )[0].saved,
+            ]
+          : await use(i, 'work_edit', {
+              workId,
+              attempt,
+              expectedRevision: 0,
+              commands: [mark],
+              operationId: uuid(),
+              ...(combined ? { review: true } : {}),
+            });
         assert.equal(saved.revision, 1);
+        if (pipeline) assert.equal(saved.status, 'ready');
         const checked = combined
           ? saved.review
           : (await use(i, 'work_review', { workId, expectedRevision: 1 }))[0];
@@ -144,12 +163,13 @@ async function run(combined) {
         assert.equal(checked.changedRecords, 1);
         assert.deepEqual(checked.warnings, []);
         const submission = { workId, attempt, expectedRevision: 1 };
-        await use(i, 'work_next', {
-          ...claim,
-          takeNext: false,
-          operationId: uuid(),
-          report: { ...submission, status: 'ready' },
-        });
+        if (!pipeline)
+          await use(i, 'work_next', {
+            ...claim,
+            takeNext: false,
+            operationId: uuid(),
+            report: { ...submission, status: 'ready' },
+          });
         return { ...submission, rejectDuplicates: true, operationId: uuid() };
       }),
     );
@@ -173,9 +193,9 @@ async function run(combined) {
     });
     assert.equal(coverage.data.total, count);
     const calls = Object.values(byTool).reduce((a, b) => a + b, 0);
-    assert.equal(calls, combined ? 40 : 64);
+    assert.equal(calls, pipeline ? 28 : combined ? 40 : 64);
     console.log(
-      combined ? 'paired' : 'separate',
+      mode,
       route,
       'elapsed ms',
       Date.now() - begin,
@@ -194,10 +214,12 @@ async function run(combined) {
   }
 }
 try {
-  const a = await run(order[0]),
-    b = await run(order[1]);
-  assert.deepEqual(a.evidence, b.evidence);
-  assert.deepEqual(a.records, b.records);
+  const a = await run(order[0]);
+  for (const mode of order.slice(1)) {
+    const b = await run(mode);
+    assert.deepEqual(a.evidence, b.evidence);
+    assert.deepEqual(a.records, b.records);
+  }
   console.log(
     'All 12 inspection results, crops and committed records identical.',
   );

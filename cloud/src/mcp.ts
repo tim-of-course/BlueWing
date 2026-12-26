@@ -1008,7 +1008,7 @@ function createServer(
   );
   tool(
     'work_next',
-    'Claim a draft with a unique worker name. Set inspect to {} for its first sheet inspection, adding maxDimension for a crop. The claim comes first, even on inspection failure. Pass workId, revision and attempt to work_edit. Report ready or blocked, optionally taking more work. Release keeps edits. Optional leaseSeconds permits takeover after expiry. Renew with status renew, leaseSeconds and takeNext false. If empty, use activity and retry at nextExpiry (Unix seconds) without a report. Use a new operationId per pull, the same one on retry.',
+    'Claim a draft with a unique worker name. Set inspect to {} for its first sheet inspection, adding maxDimension for a crop. The claim comes first, even on inspection failure. Pass workId, revision and attempt to work_edit. Report ready or blocked, optionally taking more work. Use status finish with report.commands to save and review a final batch at expectedRevision before taking the next job. Check saved.status. Warnings or conflicts block the saved draft. Release keeps edits. Optional leaseSeconds permits takeover after expiry. Renew with status renew, leaseSeconds and takeNext false. If empty, use activity and retry at nextExpiry (Unix seconds) without a report. Use a new operationId per pull, the same one on retry.',
     {
       ...project,
       operationId: key,
@@ -1024,12 +1024,13 @@ function createServer(
         .optional(),
       leaseSeconds: z.int().min(15).max(86_400).optional(),
       report: z
-        .object({
+        .strictObject({
           workId: key,
           expectedRevision: z.int().nonnegative(),
           attempt: z.int().positive(),
-          status: z.enum(['ready', 'blocked', 'release', 'renew']),
+          status: z.enum(['ready', 'blocked', 'release', 'renew', 'finish']),
           note: z.string().min(1).max(320).optional(),
+          commands: commands.optional(),
         })
         .optional(),
     },

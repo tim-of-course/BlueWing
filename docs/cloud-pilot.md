@@ -142,7 +142,41 @@ For a long list of areas, start a named `queue` with `work_start` and use the `a
 
 Pass `review: true` to `work_edit` to include a fresh comparison against live in the save response. A `reviewError` leaves the save intact. Read the saved revision before further edits. The comparison runs again on a retry and may change if the live project changed. For full material impact, use `work_review` with `quantities: true`. Keep the coordinator's approval separate.
 
-In a local 12-worker comparison, the combined flow required **40 MCP tool calls** for the same job that took 64 separate calls. Each worker claimed and inspected its region, saved and checked a count, then reported ready. The coordinator started the queue, submitted the drafts and checked the result. All twelve crops, inspections and committed records matched. This reduced client requests. The actual reads, authority checks and renders still ran. The test used deterministic commands and no model.
+**Finish one task and get the next in one call.** Use `report.status: "finish"` on `work_next` and put the last batch of commands in the report. Supply the draft revision from **before** that batch. Add `inspect` for the next region. Omit `inspect` and set `takeNext: false` for the last job.
+
+```json
+{
+  "projectId": "…",
+  "worker": "Partition A",
+  "operationId": "unique-operation-id",
+  "queue": "Doors",
+  "report": {
+    "workId": "…",
+    "attempt": 1,
+    "expectedRevision": 0,
+    "status": "finish",
+    "commands": [
+      {
+        "name": "geometry.put",
+        "payload": {
+          "id": "door-01",
+          "name": "Door",
+          "sheetId": "…",
+          "kind": "count",
+          "points": [{ "x": 120, "y": 144 }]
+        }
+      }
+    ]
+  },
+  "inspect": { "maxDimension": 768, "limit": 6 }
+}
+```
+
+Always read both `saved` and `assignment`. A successful final batch advances the private draft. The live project still needs approval. A conflict, possible duplicate or failed check sets `saved.status` to `blocked`. Check `saved.review` or `saved.reviewError` and report this to the coordinator even if the worker has another assignment. The coordinator can release the blocked draft for correction. Submission rechecks against live.
+
+The draft save and queue handoff have separate durable receipts for the same request. Retry a lost response with identical arguments. If the draft was saved and the worker lost its claim before the handoff, read the current assignment and revision before acting. Replaying a completed handoff returns its original review. Use `work_review` for a fresh check.
+
+In a local 12-worker comparison, separate calls required 64 requests. Combining the initial inspection and save review took 40. Adding the final batch to the handoff took **28 calls**. Each worker inspected one region, saved and checked one count, then reported ready. The coordinator started the queue, submitted the drafts and checked the result. All twelve crops, inspections and committed records matched. The underlying reads, authority checks and renders still ran. This test used deterministic commands and no model.
 
 **Optional timed recovery.** Include `leaseSeconds` on a claim (15 to 86,400 seconds) if agents might stop without reporting. Pick a window longer than a normal model turn, such as 600 seconds. Before `assignment.ticket.leaseUntil`, use a `renew` report with the current revision and attempt, a new operation ID, `leaseSeconds` and `takeNext: false` to extend it. Renewal keeps the attempt. Live edits and calculations do not extend it.
 

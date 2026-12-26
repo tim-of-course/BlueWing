@@ -39,7 +39,15 @@ import {
   type Operation,
 } from './ledger';
 import { planView, prepare, query } from './queries';
-import { advanceWork, pull, workCursor, workPage, type Next } from './queue';
+import {
+  advanceWork,
+  pull,
+  workCursor,
+  workPage,
+  type Next,
+  type Finished,
+  type NextReceipt,
+} from './queue';
 import {
   active,
   allocate,
@@ -479,6 +487,7 @@ export class ProjectRoom extends DurableObject<Env> {
     input: Next,
     draftRevision?: number,
     handoff?: string,
+    finish?: { op: Operation; saved: Finished },
   ) {
     return this.ledger.run(async () => {
       this.checkPause(actor);
@@ -488,7 +497,8 @@ export class ProjectRoom extends DurableObject<Env> {
         this.ledger.session.observation.projectId,
         'draft',
       );
-      const op = await operation(actor, operationId, { next: input });
+      const op =
+        finish?.op ?? (await operation(actor, operationId, { next: input }));
       const { value, changed } = pull(
         this.ledger,
         actor,
@@ -496,6 +506,7 @@ export class ProjectRoom extends DurableObject<Env> {
         input,
         draftRevision,
         handoff,
+        finish?.saved,
       );
       if (changed) this.wake('work', actor.id);
       return value;
@@ -507,6 +518,7 @@ export class ProjectRoom extends DurableObject<Env> {
     workId: string,
     includeProject: boolean,
     submit?: Operation,
+    finish?: Operation,
   ) {
     return this.ledger.run(() => {
       this.checkPause(actor);
@@ -516,6 +528,10 @@ export class ProjectRoom extends DurableObject<Env> {
         ? (this.ledger.replay(submit) as Submitted | undefined)
         : undefined;
       if (submitted) return { submitted };
+      const completed = finish
+        ? (this.ledger.replay(finish) as NextReceipt | undefined)
+        : undefined;
+      if (completed) return { completed };
       const work = requireWork(this.ledger, actor, workId);
       const base = includeProject
         ? this.ledger.snapshot(work.baseRevision)
@@ -712,13 +728,19 @@ export class WorkRoom extends DurableObject<Env> {
     this.ctx.storage,
     this.env.MEMBERSHIP_JOURNAL === 'compact',
   );
-  private async open(actor: Actor, address: Address, submit?: Operation) {
+  private async open(
+    actor: Actor,
+    address: Address,
+    submit?: Operation,
+    finish?: Operation,
+  ) {
     const state = unwrap(
       await room(this.env, actor, address.projectId).base(
         actor,
         address.workId,
         this.ledger.needsBase,
         submit,
+        finish,
       ),
     );
     if (state.base)
@@ -770,6 +792,8 @@ export class WorkRoom extends DurableObject<Env> {
     handoff?: string,
   ) {
     return this.ledger.run(async () => {
+      if (input.report?.commands || input.report?.status === 'finish')
+        return this.finish(actor, projectId, operationId, input);
       return unwrap(
         await room(this.env, actor, projectId).next(
           actor,
@@ -781,43 +805,166 @@ export class WorkRoom extends DurableObject<Env> {
       );
     });
   }
+  // Keep the draft queue locked through the final edit and ticket change.
+  // Two durable receipts use the same digest. If only the first commits, a
+  // retry can finish the handoff without editing twice. The project receipt
+  // takes precedence even after the old workspace has been cleaned up.
+  private async finish(
+    actor: Actor,
+    projectId: string,
+    operationId: string,
+    input: Next,
+  ) {
+    const report = input.report;
+    requireThat(
+      report?.commands && report.status === 'finish',
+      400,
+      'Use report.commands and status finish together.',
+    );
+    requireThat(
+      input.takeNext || !input.leaseSeconds,
+      400,
+      'Only set leaseSeconds for a new assignment.',
+    );
+    const { workId, expectedRevision, attempt: ticket, commands } = report;
+    const address = { projectId, workId };
+    const op = await operation(actor, operationId, { finish: input });
+    const { work, completed } = await this.open(actor, address, undefined, op);
+    if (completed) return completed;
+    requireThat(
+      work?.ticket &&
+        work.ticket.queue === input.queue &&
+        work.ticket.worker === input.worker,
+      409,
+      'Only the assigned worker can finish this task.',
+    );
+    const edit = await this.save(
+      actor,
+      address,
+      work,
+      {
+        name: 'batch',
+        payload: { commands },
+        expectedRevision,
+        operationId,
+      },
+      ticket,
+      op,
+    );
+    requireThat(
+      this.ledger.revision === edit.revision,
+      409,
+      'The draft advanced after the save. Read its latest revision before reporting it.',
+    );
+    const saved: Finished = {
+      workId,
+      attempt: ticket,
+      revision: edit.revision,
+      changed: edit.result.changed,
+      status: 'blocked',
+    };
+    const checked = await attempt(async () => {
+      const proposal = await submission(
+        address,
+        work,
+        'review',
+        this.ledger.snapshot(0),
+        this.ledger.session.project,
+      );
+      return unwrap(
+        await room(this.env, actor, projectId).review(actor, proposal),
+      ).summary;
+    });
+    if (checked.ok) {
+      const { liveRevision, changedRecords, warnings } = checked.value;
+      saved.review = {
+        liveRevision,
+        changedRecords,
+        warnings: warnings.slice(0, 8).map((w) => w.slice(0, 512)),
+      };
+      if (!warnings.length) saved.status = 'ready';
+    } else {
+      if (checked.status === 401 || checked.status === 403) unwrap(checked);
+      saved.reviewError = {
+        status: checked.status,
+        message: checked.message.slice(0, 512),
+      };
+    }
+    const next: Next = {
+      ...input,
+      report: {
+        workId,
+        attempt: ticket,
+        expectedRevision: saved.revision,
+        status: saved.status,
+        ...(saved.status === 'blocked'
+          ? {
+              note: 'Final changes saved. Review conflicts or possible duplicate traces.',
+            }
+          : report.note
+            ? { note: report.note }
+            : {}),
+      },
+    };
+    return unwrap(
+      await room(this.env, actor, projectId).next(
+        actor,
+        operationId,
+        next,
+        edit.revision,
+        undefined,
+        { op, saved },
+      ),
+    );
+  }
   edit(actor: Actor, address: Address, edit: Edit, attempt?: number) {
     return this.ledger.run(async () => {
       const work = await this.ensure(actor, address);
-      await checkWriter(this.env, actor, address.projectId, 'draft');
-      requireThat(
-        !actor.draftOnly || work.proposal,
-        403,
-        'This connection can edit proposed workspaces only.',
-      );
-      requireThat(
-        !work.ticket ||
-          (work.ticket.state === 'claimed' && attempt === work.ticket.attempt),
-        409,
-        'Only the current queue assignment can edit. Pass the attempt from work_next.',
-      );
-      requireThat(
-        this.ledger.session.observation.expectedRevision ===
-          edit.expectedRevision ||
-          !!this.ledger.kv.get('op:' + actor.id + ':' + edit.operationId),
-        409,
-        'Workspace revision changed. Read the workspace before editing.',
-      );
-      const sheet =
-        work.bounds && work.sheetId
-          ? this.ledger.session.sheetInfo(work.sheetId)
-          : undefined;
-      return this.ledger.edit(
-        actor,
-        { ...edit, takeoffId: work.takeoffId },
-        work.bounds
-          ? (change) => {
-              checkWorkArea(work, sheet, change.changes);
-            }
-          : undefined,
-        'draft',
-      );
+      return this.save(actor, address, work, edit, attempt);
     });
+  }
+  private async save(
+    actor: Actor,
+    address: Address,
+    work: Work,
+    edit: Edit,
+    attempt?: number,
+    op?: Operation,
+  ) {
+    await checkWriter(this.env, actor, address.projectId, 'draft');
+    requireThat(
+      !actor.draftOnly || work.proposal,
+      403,
+      'This connection can edit proposed workspaces only.',
+    );
+    requireThat(
+      !work.ticket ||
+        (work.ticket.state === 'claimed' && attempt === work.ticket.attempt),
+      409,
+      'Only the current queue assignment can edit. Pass the attempt from work_next.',
+    );
+    requireThat(
+      this.ledger.session.observation.expectedRevision ===
+        edit.expectedRevision ||
+        !!this.ledger.kv.get('op:' + actor.id + ':' + edit.operationId),
+      409,
+      'Workspace revision changed. Read the workspace before editing.',
+    );
+    const sheet =
+      work.bounds && work.sheetId
+        ? this.ledger.session.sheetInfo(work.sheetId)
+        : undefined;
+    return this.ledger.edit(
+      actor,
+      { ...edit, takeoffId: work.takeoffId },
+      work.bounds
+        ? (change) => {
+            checkWorkArea(work, sheet, change.changes);
+          }
+        : undefined,
+      'draft',
+      op,
+    );
   }
   review(
     actor: Actor,
@@ -910,6 +1057,7 @@ export class WorkRoom extends DurableObject<Env> {
           await this.ctx.storage.setAlarm(Date.now() + 60_000);
         return submitted;
       }
+      requireThat(work, 404, 'Unknown or closed workspace');
       const session = this.ledger.session;
       requireThat(
         expectedRevision === session.observation.expectedRevision,
