@@ -30,6 +30,26 @@ const plans = Array.from({ length: count }, (_, i) => ({
     height: height / 3,
   },
 }));
+function position(bounds, round) {
+  const x = bounds.x + 45 + (round % 24) * 23;
+  const y = bounds.y + 40 + Math.floor(round / 24) * 132;
+  return { x, y, detail: { x: x - 12, y: y - 12, width: 54, height: 135 } };
+}
+// Any agent can receive any of the twelve areas. Check the largest run
+// before signing in, even if today's smoke test only exercises a few rounds.
+for (const { bounds } of plans) {
+  for (let i = 0; i < 96; i++) {
+    const { detail } = position(bounds, i);
+    assert.ok(
+      detail.x >= bounds.x &&
+        detail.x + detail.width <= bounds.x + bounds.width,
+    );
+    assert.ok(
+      detail.y >= bounds.y &&
+        detail.y + detail.height <= bounds.y + bounds.height,
+    );
+  }
+}
 const owner = new Pilot();
 await owner.login(
   readFileSync(
@@ -139,13 +159,11 @@ try {
     const submissions = await all(async (i) => {
       const work = assigned[i];
       const { workId, bounds } = work;
-      const x = bounds.x + 45 + (r % 24) * 23,
-        y = bounds.y + 40 + Math.floor(r / 24) * 142;
+      const { x, y, detail } = position(bounds, r);
       const id = 'trace-' + r + '-' + work.agent.split(' ')[1];
       assert.ok(!expected.has(id));
       expected.add(id);
-      const crop =
-        i % 3 === 0 ? bounds : { x: x - 12, y: y - 12, width: 54, height: 135 };
+      const crop = i % 3 === 0 ? bounds : detail;
       const region = await run(i, 'sheet_render', {
         workId,
         revision: 0,
