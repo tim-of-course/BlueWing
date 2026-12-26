@@ -1,5 +1,6 @@
 import { provide, type Range } from '../../../src/pdf/random-file';
 import { Worker } from 'node:worker_threads';
+import { SourceReads } from './reads';
 import { smallFile } from '../../../src/pdf/seek-index';
 import type { ComputeTask } from '../../../src/cloud/jobs';
 
@@ -25,6 +26,7 @@ export type Reply =
   { range: Range } | { bytes: Uint8Array } | { error: string };
 
 export class Pool {
+  private readonly reads = new SourceReads();
   private slots: Slot[] = [];
   private queue: Item[] = [];
   constructor(private readonly capacity: number) {}
@@ -121,14 +123,21 @@ export class Pool {
     const receive = (message: Reply) => {
       if ('range' in message) {
         const { range } = message;
-        void item.read(range.begin, range.end).then(
-          (bytes) => {
-            provide(range, bytes);
-          },
-          () => {
-            provide(range);
-          },
-        );
+        const { begin, end } = range;
+        void this.reads
+          .get(
+            `${item.key}:${String(begin)}:${String(end)}`,
+            () => item.read(begin, end),
+            end - begin,
+          )
+          .then(
+            (bytes) => {
+              provide(range, bytes);
+            },
+            () => {
+              provide(range);
+            },
+          );
       } else if ('error' in message) finish(new Error(message.error));
       else finish(undefined, message.bytes);
     };
@@ -151,9 +160,11 @@ export class Pool {
         worker.postMessage({ task: item.task, size: item.size, directory });
     };
     if (!slot.last && item.size > smallFile && item.directory)
-      void item.directory().then(start, () => {
-        start();
-      });
+      void this.reads
+        .get(item.key + ':directory', item.directory)
+        .then(start, () => {
+          start();
+        });
     else start();
   }
 }

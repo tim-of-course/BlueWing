@@ -5,6 +5,7 @@ import {
   type ServerResponse,
 } from 'node:http';
 import type { DeviceRequest } from '../../../src/cloud/jobs';
+import { cacheable } from '../../../src/cloud/pdf-task';
 import { isToolProfile } from '../../../src/cloud/tool-profiles';
 import {
   formatJobs,
@@ -61,9 +62,9 @@ async function complete(
   try {
     const prepared = models.resolve(wire, base);
     const result = await formatJobs(prepared, async (job) => {
-      const fingerprint = createHash('sha256')
-        .update(JSON.stringify(job.task))
-        .digest('hex');
+      const fingerprint = cacheable(job.task)
+        ? ''
+        : createHash('sha256').update(JSON.stringify(job.task)).digest('hex');
       const output = await compute({
         kind: 'compute',
         jobId: crypto.randomUUID(),

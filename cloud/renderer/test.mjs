@@ -5,6 +5,71 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { Buffer } from 'node:buffer';
 import { URL } from 'node:url';
+import { SourceReads } from './src/reads.ts';
+
+test('source reads isolate equal-sized PDFs, join in-flight reads and recover from incomplete results', async () => {
+  const cache = new SourceReads();
+  let loads = 0;
+  const read = (id, value) =>
+    cache.get(
+      id + ':0:3',
+      () => {
+        ++loads;
+        return Promise.resolve(Buffer.from(value));
+      },
+      3,
+    );
+  const attempts = await Promise.allSettled([
+    read('one', 'x'),
+    read('one', 'abc'),
+  ]);
+  assert.deepEqual(
+    attempts.map((r) => r.status),
+    ['rejected', 'rejected'],
+  );
+  assert.equal(loads, 1);
+  const [one, duplicate, other] = await Promise.all([
+    read('one', 'abc'),
+    read('one', 'xxx'),
+    read('two', 'def'),
+  ]);
+  assert.equal(one.toString(), 'abc');
+  assert.equal(one, duplicate);
+  assert.equal(other.toString(), 'def');
+  assert.equal(await read('one', 'xxx'), one);
+  assert.equal(loads, 3);
+  await assert.rejects(
+    cache.get('index', () => Promise.reject(new Error('retry'))),
+    /retry/,
+  );
+  assert.equal(
+    (await cache.get('index', () => Promise.resolve(Buffer.alloc(0)))).length,
+    0,
+  );
+  assert.equal(
+    (
+      await cache.get('index', () => Promise.resolve(Buffer.from('fresh')))
+    ).toString(),
+    'fresh',
+  );
+  for (let i = 0; i < 64; i++) await read(String(i), 'abc');
+  assert.notEqual(await read('one', 'abc'), one);
+});
+
+test('the source read cache retains at most 16 MiB of completed bytes', async () => {
+  const cache = new SourceReads();
+  const read = (n) =>
+    cache.get(String(n), () => Promise.resolve(Buffer.alloc(4 * 1024 * 1024)));
+  const oldest = await read(0);
+  for (let i = 1; i < 4; i++) await read(i);
+  assert.equal(await read(0), oldest);
+  const second = await read(1);
+  await read(2);
+  await read(3);
+  await read(4);
+  assert.notEqual(await read(0), oldest);
+  assert.notEqual(await read(1), second);
+});
 
 export function provide(range, bytes) {
   const ready = new Int32Array(range.buffer, 0, 1);

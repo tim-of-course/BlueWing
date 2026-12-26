@@ -82,6 +82,12 @@ If your computer already has the original, append `"--pdf=C:\Plans\Alder Yard.pd
 
 For new uploads, the Worker calculates a SHA-256 checksum for each 8 MiB part and associates it with the part R2 acknowledged. On completion it records the checksums as private directory metadata. The [streaming digest](https://developers.cloudflare.com/workers/runtime-apis/web-crypto/) handles parts without directory hints. At 768 MiB per file, the maximum 96 checksums occupy 6,144 ASCII bytes, within [R2 metadata limits](https://developers.cloudflare.com/r2/platform/limits/). The helper checks a whole part before using any of it, with up to four recent verified parts cached in memory. Older uploads without these checksums use the normal range reader.
 
+### Share PDF reads between subagents
+
+A single helper serves both remote and loopback agents. Their cache keys for plan-only crops, contact sheets, probes and text include the source, page transform and request options. A renamed sheet can reuse source pixels. The caller still gets the current name and calibration. A view with overlays uses a separate key. Cloud and device renders never populate each other's result cache.
+
+In a cold-start test with a synthetic 2,141,597-byte PDF and four local slots, four agents requested different image sizes. The previous helper issued four PDF reads totaling 8,566,388 bytes. The updated helper read 2,141,597 bytes once. A fifth client on the remote endpoint received a repeat crop from that helper's memory. Changing the sheet or including overlays produced different pixels. This measures downloaded source bytes on this fixture, not all traffic. Large files use ranges. Overlap varies with the plan and the area requested.
+
 ### Reuse one original across estimates
 
 Before uploading a PDF or importing a desktop estimate, the browser hashes the original in 8 MiB parts. A verified match in another published project in the same organization can skip the entire transfer. The new reference keeps its own name and asset ID. Only a previous upload confirmed by the server can supply the bytes. A filename, file size or client-supplied identifier alone cannot establish a match. Identical files in another organization are separate. Files uploaded before verification was enabled, two uploads that finish at the same time or a missing checksum may still create two originals.

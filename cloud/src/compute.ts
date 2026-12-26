@@ -4,8 +4,8 @@ import {
   type ComputeTask,
   type Job,
   type ModelUpdate,
-  type SheetTask,
 } from '../../src/cloud/jobs';
+import { cacheable, renderIdentity } from '../../src/cloud/pdf-task';
 import { readModelImage } from '../../src/cloud/model-packet';
 import {
   hash,
@@ -145,22 +145,6 @@ function valid(bytes: ArrayBuffer, task: ComputeTask | ModelUpdate['task']) {
     return false;
   }
 }
-function sourcePage({
-  pageIndex,
-  width,
-  height,
-  rotation,
-  pdfToPage,
-}: SheetTask['sheet']) {
-  return { pageIndex, width, height, rotation, pdfToPage };
-}
-function cacheable(task: ComputeTask) {
-  return (
-    task.kind === 'lines' ||
-    task.kind === 'text' ||
-    (task.kind === 'image' && task.mode === 'plan' && !task.overlay)
-  );
-}
 /** Combine the network trip, never the trust boundary. A helper can serve
  * one or two batches while other agents use the rest of its capacity.
  * A declined batch falls back to ordinary routing for the same revision. */
@@ -287,25 +271,7 @@ export async function compute(
   const namespace = source ?? actor.orgId + ':' + projectId;
   // A source crop remains valid after unrelated drawing edits. Actor-provided
   // results are never written to a shared cache.
-  const identity =
-    task.kind !== 'calculate' && cacheable(task)
-      ? {
-          ...task,
-          sheet: sourcePage(task.sheet),
-          ...(task.survey
-            ? {
-                survey: {
-                  ...task.survey,
-                  tiles: task.survey.tiles.map((t) => ({
-                    ...t,
-                    sheet: sourcePage(t.sheet),
-                  })),
-                },
-              }
-            : {}),
-        }
-      : task;
-  const serialized = JSON.stringify(identity);
+  const serialized = JSON.stringify(renderIdentity(task));
   const fingerprint = await hash(
     engineVersion + ':' + namespace + ':' + serialized,
   );
@@ -388,20 +354,25 @@ export class RenderHost extends DurableObject<Env> {
     this.recent.set(key, { bytes, until: Date.now() + 4000 });
     this.recentBytes += bytes.byteLength;
   }
-  private sizes = new Map<string, number>();
+  private sizes = new Map<string, Promise<number | undefined>>();
   // Uploaded originals are immutable. Avoid HEAD on every crop or search.
   private async sizeOf(source: string) {
     const saved = this.sizes.get(source);
-    if (saved !== undefined) return saved;
-    const size = (await this.env.FILES.head(source))?.size;
-    if (size !== undefined) {
-      if (this.sizes.size >= 256) {
-        const first = this.sizes.keys().next().value;
-        if (first) this.sizes.delete(first);
-      }
-      this.sizes.set(source, size);
+    if (saved) return saved;
+    if (this.sizes.size >= 256) {
+      const first = this.sizes.keys().next().value;
+      if (first) this.sizes.delete(first);
     }
-    return size;
+    const reading = this.env.FILES.head(source).then((file) => file?.size);
+    this.sizes.set(source, reading);
+    let size;
+    try {
+      size = await reading;
+      return size;
+    } finally {
+      if (size === undefined && this.sizes.get(source) === reading)
+        this.sizes.delete(source);
+    }
   }
   private async openRenderer() {
     const container = this.ctx.container;

@@ -1,6 +1,7 @@
 import process from 'node:process';
 import { readFileSync } from 'node:fs';
 import { WebSocket } from 'ws';
+import { cacheable, renderIdentity } from '../../../src/cloud/pdf-task';
 import { heartbeat } from '../../../src/cloud/heartbeat';
 import {
   reuseModel,
@@ -47,7 +48,33 @@ const concurrency = Math.min(
 const pool = new Pool(concurrency);
 const originals = new Originals(args);
 const stats = args.includes('--stats');
-const sizes = new Map<string, number>();
+const sizes = new Map<string, Promise<number>>();
+async function sizeOf(path: string) {
+  const saved = sizes.get(path);
+  if (saved) return saved;
+  const reading = fetch(path, {
+    method: 'HEAD',
+    headers,
+    redirect: 'error',
+    signal: AbortSignal.timeout(12000),
+  }).then((reply) => {
+    const size = Number(reply.headers.get('content-length'));
+    if (!reply.ok || !Number.isSafeInteger(size) || size <= 0)
+      throw new Error('Unable to open PDF');
+    return size;
+  });
+  if (sizes.size >= 256) {
+    const first = sizes.keys().next().value;
+    if (first) sizes.delete(first);
+  }
+  sizes.set(path, reading);
+  try {
+    return await reading;
+  } catch (error) {
+    if (sizes.get(path) === reading) sizes.delete(path);
+    throw error;
+  }
+}
 // Cache only inside this user's project helper. Edits change the fingerprint
 // of dependent work without invalidating a crop of an immutable PDF.
 const cached = new Map<string, Uint8Array>();
@@ -59,23 +86,13 @@ async function local(request: DeviceRequest) {
   // Personal remote and loopback clients share one immutable PDF. A rename,
   // calibration or new search phrase does not change those source bytes.
   const key =
-    task.kind === 'text'
-      ? 'text:' +
-        JSON.stringify([
-          task.sheet.assetId,
-          task.sheet.pageIndex,
-          task.sheet.width,
-          task.sheet.height,
-          task.sheet.rotation,
-          task.sheet.pdfToPage,
-          task.bounds,
-          task.needle,
-          task.titleBlock,
-        ])
+    task.kind !== 'calculate' && cacheable(task)
+      ? JSON.stringify([task.sheet.assetId, renderIdentity(task)])
       : request.fingerprint;
   if (!key) return processJob(request);
   const hit = cached.get(key);
   if (hit) {
+    if (stats) console.log('Device cache hit', task.kind);
     cached.delete(key);
     cached.set(key, hit);
     return hit;
@@ -132,21 +149,7 @@ async function processJob({ job }: DeviceRequest) {
   if (asset && !/^[a-z0-9][\w.-]*$/i.test(asset))
     throw new Error('Invalid PDF ID');
   const path = base + '/assets/' + encodeURIComponent(asset ?? '');
-  let size = 0;
-  if (asset) {
-    size = sizes.get(asset) ?? 0;
-    if (!size) {
-      const reply = await fetch(path, {
-        method: 'HEAD',
-        headers,
-        redirect: 'error',
-        signal: AbortSignal.timeout(12000),
-      });
-      if (!reply.ok) throw new Error('Unable to open PDF');
-      size = Number(reply.headers.get('content-length'));
-      sizes.set(asset, size);
-    }
-  }
+  const size = asset ? await sizeOf(path) : 0;
   return pool.run(
     asset ?? 'model',
     size,
