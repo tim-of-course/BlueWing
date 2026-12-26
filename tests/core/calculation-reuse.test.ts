@@ -330,6 +330,54 @@ async function countAreaParses<T>(
   }
 }
 
+void test('importing reference sheets keeps the existing model until measured work changes', async () => {
+  const { session } = fixture(modeledProject());
+  const before = session.calculation;
+  const add = (id: string, pageIndex: number) => ({
+    name: 'sheet.put',
+    payload: {
+      ...session.project.sheets.plan,
+      id,
+      pageIndex,
+      order: pageIndex,
+    },
+  });
+  await dispatch(session, add('reference', 1));
+  assert.equal(session.calculation, before);
+  await dispatch(session, {
+    name: 'batch',
+    payload: { commands: [add('second', 2), add('third', 3)] },
+  });
+  assert.equal(session.calculation, before);
+  assert.deepEqual(session.calculation, calculateProject(session.project));
+  await dispatch(session, { name: 'history.undo' });
+  assert.equal(session.calculation, before);
+  assert.equal(session.project.sheets.second, undefined);
+  await dispatch(session, { name: 'history.redo' });
+  assert.equal(session.calculation, before);
+  assert.deepEqual(session.calculation, calculateProject(session.project));
+  // New work and the first sheet it references can arrive together.
+  await change(session, {
+    name: 'batch',
+    payload: {
+      commands: [
+        add('detail', 4),
+        {
+          name: 'geometry.put',
+          payload: { ...session.project.geometries.wall, sheetId: 'detail' },
+        },
+      ],
+    },
+  });
+  await change(session, {
+    name: 'sheet.put',
+    payload: {
+      ...session.project.sheets.detail,
+      calibration: { feetPerUnit: 0.5 },
+    },
+  });
+});
+
 void test('session snapshots share deeply frozen modeled pieces and formula sources', () => {
   for (const project of [modeledProject(), formulaProject()]) {
     const { session } = fixture(project);

@@ -1126,7 +1126,7 @@ export class ProjectSession {
       if (
         (!calculationChanged || calculation) &&
         validateCommand(call).mutates &&
-        changesCalculation(next, call)
+        changesCalculation(next, call, calculationChanged)
       ) {
         calculationChanged = true;
         calculation = undefined;
