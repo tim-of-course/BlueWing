@@ -94,18 +94,33 @@ interface SlotReply {
   authorized: boolean;
   owner: Owner;
 }
+class BusySlotError extends Error {}
+
 export function inspectSlot(
   token = '',
   port = resourcePort,
+  deadline = Infinity,
 ): Promise<SlotReply> {
   return new Promise((resolve, reject) => {
     const socket = createConnection({ port, host: '127.0.0.1' });
     let buffer = '';
     socket.setEncoding('utf8');
-    socket.setTimeout(2000, () =>
-      socket.destroy(new Error('Resource guard did not respond.')),
+    const timer = setTimeout(
+      () =>
+        socket.destroy(new BusySlotError('Resource guard did not respond.')),
+      Math.max(1, Math.min(2000, deadline - performance.now())),
     );
-    socket.on('error', reject);
+    socket.once('close', () => clearTimeout(timer));
+    socket.on('error', (error: NodeJS.ErrnoException) => {
+      // The previous owner can exit between our failed listen and its reply.
+      if (
+        ['ECONNREFUSED', 'ECONNRESET', 'EPIPE', 'ETIMEDOUT'].includes(
+          error.code ?? '',
+        )
+      )
+        reject(new BusySlotError('Resource guard connection interrupted.'));
+      else reject(error);
+    });
     socket.on('connect', () => socket.write(`${token}\n`));
     socket.on('data', (chunk: string) => {
       buffer += chunk;
@@ -113,13 +128,25 @@ export function inspectSlot(
         socket.destroy(new Error('Invalid resource guard response.'));
     });
     socket.on('end', () => {
-      try {
-        resolve(JSON.parse(buffer) as SlotReply);
-      } catch {
-        reject(
-          new Error('Resource guard port is occupied by another service.'),
-        );
+      if (!buffer) {
+        reject(new BusySlotError('Resource guard closed without replying.'));
+        return;
       }
+      try {
+        const reply = JSON.parse(buffer) as SlotReply;
+        if (
+          typeof reply.authorized === 'boolean' &&
+          typeof reply.owner?.pid === 'number' &&
+          typeof reply.owner.command === 'string' &&
+          typeof reply.owner.directory === 'string'
+        ) {
+          resolve(reply);
+          return;
+        }
+      } catch {
+        // A non-JSON reply also identifies an unrelated service.
+      }
+      reject(new Error('Resource guard port is occupied by another service.'));
     });
   });
 }
@@ -135,9 +162,11 @@ export async function requireResourceGuard(port = resourcePort): Promise<void> {
       'The parent resource guard is no longer valid. Restart using the guarded command.',
     );
 }
-class BusySlotError extends Error {}
-
-export async function acquireSlot(command: string, port = resourcePort) {
+export async function acquireSlot(
+  command: string,
+  port = resourcePort,
+  deadline = Infinity,
+) {
   const token = randomUUID();
   const owner: Owner = { pid: process.pid, command, directory: process.cwd() };
   const server = createServer((socket) => {
@@ -154,12 +183,9 @@ export async function acquireSlot(command: string, port = resourcePort) {
       server.once('error', reject);
       server.listen({ port, host: '127.0.0.1', exclusive: true }, resolve);
     });
-  } catch {
-    const other = await inspectSlot('', port).catch(() => null);
-    if (!other?.owner)
-      throw new Error(
-        `Bluewing's shared resource port ${String(port)} is occupied. Heavy work was not started.`,
-      );
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'EADDRINUSE') throw error;
+    const other = await inspectSlot('', port, deadline);
     throw new BusySlotError(
       `Another Bluewing heavy job is running: ${other.owner.command} (PID ${String(other.owner.pid)}, ${other.owner.directory}). Wait for it to finish.`,
     );
@@ -203,7 +229,11 @@ async function waitForSlot(
   let announced = false;
   for (;;) {
     try {
-      return await acquireSlot(command, port);
+      return await acquireSlot(
+        command,
+        port,
+        waitSeconds ? deadline : Infinity,
+      );
     } catch (error) {
       if (!(error instanceof BusySlotError) || !waitSeconds) throw error;
       if (!announced) {

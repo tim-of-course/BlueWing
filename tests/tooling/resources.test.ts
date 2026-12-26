@@ -3,6 +3,7 @@ import { execFile, spawn } from 'node:child_process';
 import { promisify } from 'node:util';
 import { existsSync } from 'node:fs';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -182,6 +183,47 @@ void test('timing out leaves the existing owner in control', async () => {
     await slot.close();
   }
 });
+
+for (const mode of ['release', 'slow', 'foreign', 'silent']) {
+  void test(`the guard handles a ${mode} slot during identification`, async () => {
+    const port = await unusedPort();
+    let release: ReturnType<typeof setTimeout> | undefined;
+    const server = createServer((socket) => {
+      socket.on('error', () => socket.destroy());
+      socket.once('data', () => {
+        if (mode === 'foreign') socket.end('{"owner":"another service"}');
+        if (mode === 'release') {
+          server.close();
+          socket.end();
+        }
+        if (mode === 'slow' && !release)
+          release = setTimeout(() => server.close(), 3000);
+      });
+    });
+    try {
+      await new Promise<void>((resolve, reject) => {
+        server.once('error', reject);
+        server.listen(port, '127.0.0.1', resolve);
+      });
+      const waiting = job(mode === 'silent' ? 'timeout' : 'wait', port);
+      const code = await waiting.exited;
+      if (mode === 'foreign') {
+        assert.equal(code, 75, waiting.output());
+        assert.match(waiting.output(), /another service/);
+        assert.doesNotMatch(waiting.output(), /Waiting up to/);
+      } else if (mode === 'silent') {
+        assert.equal(code, 75, waiting.output());
+        assert.match(waiting.output(), /Timed out waiting/);
+      } else {
+        assert.equal(code, 7, waiting.output());
+        assert.match(waiting.output(), /Waiting up to/);
+      }
+    } finally {
+      clearTimeout(release);
+      if (server.listening) server.close();
+    }
+  });
+}
 
 void test('memory refusal never starts the child and releases the slot', async () => {
   const directory = await mkdtemp(join(tmpdir(), 'bluewing-guard-'));
