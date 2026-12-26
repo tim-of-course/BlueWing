@@ -81,7 +81,8 @@ async function authorize(env: Env, req: Request) {
       ${details.redirectIsLoopback ? 'Continue only if you just started sign-in from an app on this computer.' : ''}</p>
       <p>Signed in as ${escape(actor.name)} · ${escape(actor.orgName)}</p>
       <form method="post" action="/authorize"><input type="hidden" name="handle" value="${escape(consent.handle)}">
-        <label>Share<select name="projectId">${options}<option value="">All organization projects</option></select></label>
+        <input type="hidden" name="member" value="${escape(actor.id)}">
+        <label>Share<select name="projectId" required>${options || '<option value="" selected disabled>Select access</option>'}<option value="*">All current and future organization projects</option></select></label>
         <p>The app can read estimates, plan images and text, your Wingman messages and attachments in these projects, and the organization’s assembly library. It can request calculations on connected devices or in the cloud.</p>
         ${canWrite(actor) ? '<label>Access<select name="write"><option value="no">Read only</option><option value="draft">Propose changes</option><option value="yes">Edit live projects</option></select></label><p>Propose changes lets agents save private drafts and send Wingman messages. Review drafts in Bluewing before applying them.</p>' : ''}
         <p><small>Requested scopes · ${escape(details.scope.join(', ') || 'Bluewing')}<br>Revoke this connection in Bluewing at any time.</small></p>
@@ -117,6 +118,14 @@ async function authorize(env: Env, req: Request) {
     const denial = await oauth.denyConsent(req, handle);
     return new Response(null, { status: 302, headers: denial.headers });
   }
+  // The provider binds the request to this browser. The organization can
+  // change in another tab while the consent form is open in that browser.
+  if (form.get('member') !== actor.id)
+    return page(
+      '<h1>Account changed</h1><p>Restart the connection from the app and check the account before allowing access.</p>',
+      undefined,
+      409,
+    );
   const approved = await oauth.approveConsent(req, handle);
   const auth = approved.request;
   const details = await oauth.describeConsent(auth);
@@ -129,7 +138,7 @@ async function authorize(env: Env, req: Request) {
     actor,
     'grant',
     label,
-    project ? id(project) : null,
+    project === '*' ? null : id(project),
     writable,
     false,
     form.get('write') === 'draft',

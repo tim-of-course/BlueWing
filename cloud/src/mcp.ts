@@ -1303,7 +1303,7 @@ function createServer(
   );
   tool(
     'work_discard',
-    'Remove an unneeded workspace. For your queued task pass the current attempt and expectedRevision. To keep the draft for another worker use work_next with release instead.',
+    'Remove your unneeded workspace. For a queued task pass the current attempt and expectedRevision. To keep the draft for another worker use work_next with release. An organization owner can also clear an abandoned scope after removing its member.',
     {
       ...project,
       workId: key,

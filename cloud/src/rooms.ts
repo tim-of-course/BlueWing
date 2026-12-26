@@ -704,6 +704,18 @@ export class ProjectRoom extends DurableObject<Env> {
       const prior = this.ledger.replay(op) as { discarded: string } | undefined;
       if (prior) return prior;
       const work = requireWork(this.ledger, actor, workId, true);
+      if (work.owner !== actor.id) {
+        const removed = await this.env.DIRECTORY.prepare(
+          'SELECT 1 FROM members WHERE id=? AND org_id=? AND disabled=1',
+        )
+          .bind(work.owner, actor.orgId)
+          .first();
+        requireThat(
+          removed,
+          403,
+          'Only the active member who owns this workspace can discard it.',
+        );
+      }
       requireThat(
         !work.ticket ||
           work.owner !== actor.id ||

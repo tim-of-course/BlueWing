@@ -149,8 +149,57 @@ try {
   assert.equal(view.revision, 3);
   assert.equal(Object.keys(view.snapshot.geometries).length, 0);
   assert.equal(view.history.redo.length, 0);
+  const assignment = (
+    await call(colleague, 'work_start', {
+      projectId,
+      operationId: uuid(),
+      queue: 'Private',
+      agents: [{ agent: 'Editor', takeoffId: 'main', scope: 'Editor task' }],
+    })
+  ).work[0];
+  const cancel = { projectId, workId: assignment.workId, operationId: uuid() };
+  assert.equal((await call(admin, 'work_discard', cancel, true)).status, 403);
+  assert.equal(
+    (
+      await call(
+        admin,
+        'project_read',
+        { projectId, workId: assignment.workId },
+        true,
+      )
+    ).status,
+    403,
+  );
+  assert.equal(
+    (
+      await call(colleague, 'project_read', {
+        projectId,
+        workId: assignment.workId,
+      })
+    ).revision,
+    0,
+  );
   await owner.api('/api/members/' + member.id, 'DELETE');
   await editor.api(base, 'GET', undefined, 401);
+  assert.equal(
+    (
+      await call(
+        admin,
+        'project_read',
+        { projectId, workId: assignment.workId },
+        true,
+      )
+    ).status,
+    403,
+  );
+  assert.equal(
+    (await call(admin, 'work_discard', cancel)).discarded,
+    assignment.workId,
+  );
+  assert.equal(
+    (await call(admin, 'work_discard', cancel)).discarded,
+    assignment.workId,
+  );
   console.log(
     'Cross-organization storage, cached render, private draft, message, key scope, undo ownership and removal verified.',
   );

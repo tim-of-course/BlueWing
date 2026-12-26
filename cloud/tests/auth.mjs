@@ -69,12 +69,31 @@ const page = await req(oauth.authorization_endpoint + '?' + String(params), {
 const form = await page.text();
 const handle = form.match(/name="handle" value="([^"]+)"/)?.[1];
 if (!handle) throw new Error('No consent handle on page');
+const member = form.match(/name="member" value="([^"]+)"/)?.[1];
+assert.equal(member, before.user.id);
+assert.ok(form.includes('All current and future organization projects'));
 assert.ok(!form.includes('<consent>'));
 assert.ok(form.includes('value="draft"'));
 const cookies = page.headers
   .getSetCookie()
   .map((h) => h.split(';')[0])
   .join('; ');
+const changed = await req(
+  oauth.authorization_endpoint,
+  {
+    method: 'POST',
+    headers: { origin, cookie: user.cookie + '; ' + cookies },
+    body: new URLSearchParams({
+      handle,
+      member: uuid(),
+      decision: 'approve',
+      projectId: '*',
+      write: 'yes',
+    }),
+  },
+  409,
+);
+assert.match(await changed.text(), /Account changed/);
 const consent = await req(
   oauth.authorization_endpoint,
   {
@@ -82,6 +101,7 @@ const consent = await req(
     headers: { origin, cookie: user.cookie + '; ' + cookies },
     body: new URLSearchParams({
       handle,
+      member,
       decision: 'approve',
       projectId: project.id,
       write: draft ? 'draft' : 'yes',
