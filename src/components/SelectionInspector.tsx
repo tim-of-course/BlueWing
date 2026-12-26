@@ -57,7 +57,7 @@ export default function SelectionInspector(props: Props) {
   });
   const objectIndex = createMemo(
     () => indexOutputsByGeometry(props.controller.quantities()),
-    { name: 'selectionInspector.objectIndex' },
+    { lazy: true, name: 'selectionInspector.objectIndex' },
   );
   const summary = createMemo(
     () => {
