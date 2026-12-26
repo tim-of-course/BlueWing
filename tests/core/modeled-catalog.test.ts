@@ -8,7 +8,9 @@ import {
 } from '../../src/core/commands';
 import {
   calculateProject,
+  exportPieces,
   pieceSchedule,
+  pieceSchedulePreview,
   exportQuantities,
 } from '../../src/core/calculations';
 import { estiMakerTakeoff } from '../../src/core/quantity-presentation';
@@ -256,6 +258,56 @@ function twoWallTypes() {
   assert.ok(second.wallTemplate);
   return { project, second, track: second.wallTemplate.track };
 }
+
+void test('piece previews stop at the visible rows while exports retain all rows and orders', () => {
+  const { project } = twoWallTypes();
+  const result = calculateProject(project);
+  const order = result.outputs.find(
+    (output) => output.role && output.packedCount,
+  );
+  const source = order?.sources[0];
+  assert.ok(order && source);
+  const extra = Array.from({ length: 301 }, (_, i) => ({
+    ...source,
+    pieceId: `extra-${String(i)}`,
+  }));
+  const withoutRole = { ...order };
+  delete withoutRole.role;
+  result.outputs = [
+    withoutRole,
+    { ...order, sources: [{ ...source, diagnostic: 'Check "A", then B' }] },
+    { ...order, outputId: 'second', sources: extra },
+  ];
+  const all = pieceSchedule(project, result);
+  const installed = all.filter((row) => row.recordType !== 'stock-purchase');
+  assert.equal(installed.length, 302);
+  assert.equal(all.length, 304);
+  assert.deepEqual(pieceSchedulePreview(project, result, 300), {
+    total: 302,
+    rows: installed.slice(0, 300),
+  });
+  assert.deepEqual(pieceSchedulePreview(project, result, 0), {
+    total: 302,
+    rows: [],
+  });
+  const json = JSON.parse(exportPieces(project, 'json', result)) as {
+    rows: unknown[];
+  };
+  assert.deepEqual(json.rows, all);
+  const lines = exportPieces(project, 'csv', result).split('\n');
+  assert.equal(lines.length, all.length + 1);
+  assert.match(lines[1] ?? '', /"Check ""A"", then B"$/);
+  assert.match(lines[2] ?? '', /"stock-purchase"/);
+  assert.match(lines.at(-2) ?? '', /"extra-300"/);
+  assert.match(lines.at(-1) ?? '', /"stock-purchase"/);
+  // An offscreen source should not be visited just to count it.
+  Object.defineProperty(extra, 299, {
+    get() {
+      throw new Error('read hidden piece');
+    },
+  });
+  assert.equal(pieceSchedulePreview(project, result, 300).total, 302);
+});
 
 void test('first-fit descending reuses offcuts independent of cut order', () => {
   // 6+4, 6+4, 3. Total footage alone cannot handle the three 6-foot cuts below.

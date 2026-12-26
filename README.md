@@ -108,6 +108,8 @@ bun scripts/heavy.ts -- bun x --no-install playwright install chromium firefox w
 bun run verify
 ```
 
+For repeat checks, `bun run typecheck` reuses TypeScript's incremental project state and `bun run format:check` uses Prettier's content cache. A format check updates the cache only after every file passes. Both caches are local to this checkout. Delete `tmp/typecheck.tsbuildinfo` and `tmp/prettier-checked.cache` to force a cold run. The type-aware lint pass still checks the full project because a change in one file can affect diagnostics in another.
+
 Chromium and Firefox run the complete development and production suites on every OS. WebKit also runs those suites on macOS and Linux. The pinned Windows WebKit build lacks worker OffscreenCanvas, so it cannot exercise the PDF renderer; Windows still runs its PDF-independent IndexedDB platform test. This limitation is not a skipped PDF pass. PDF fidelity tests compare PDFium with an independent PDF.js DOM reference, verify physical units and rotations, and check annotation/widget colors and lossless PNG round trips. Documented engine differences have explicit pixel probes.
 
 For WebKit PDF verification from Windows, run the checkout inside a supported Ubuntu WSL environment. Install Bun, the Node version in `.node-version`, and dependencies there, then run:
@@ -125,6 +127,10 @@ Keep the Linux checkout, its `node_modules`, and test output in the Linux filesy
 If another app uses the default test ports, set `BLUEWING_TEST_DEV_PORT` and `BLUEWING_TEST_PRODUCTION_PORT` to available ports before running the same commands. For example, in PowerShell: `$env:BLUEWING_TEST_DEV_PORT = '4175'` and `$env:BLUEWING_TEST_PRODUCTION_PORT = '4176'`. Tests start their own server and refuse to reuse an existing one. Run heavy work serially across Windows and WSL/container environments; their loopback resource locks are separate.
 
 Heavy commands use a shared resource guard across Bluewing checkouts on the same computer. Browser tests run with one worker; native builds default to one Cargo job. A second heavy command exits immediately with the active command and PID. Nested build steps share the parent's guard, so `desktop:build` can build its web assets without blocking itself.
+
+When other checkouts are active, set `BLUEWING_HEAVY_WAIT_SECONDS` to a whole number from 1 to 3600 in the command's environment. Each guarded step can then wait for a busy slot in the same process, avoiding repeated `resources:check` invocations or restarting `verify` from the beginning. The default is 0 (fail immediately). A timeout exits with code 75. The guard still checks memory and load after it gets the slot. It never retries a resource refusal or failed command.
+
+Allow about 120 seconds for a short step or 300–600 seconds for a build in another checkout. The wait covers an owner that disconnects or stops answering during handoff. A reply from an unrelated service fails immediately.
 
 Before starting, the guard requires a memory reading of at least 2 GiB, macOS memory pressure below critical, and system load no higher than twice the CPU count. Every three seconds it checks memory again and stops its process tree if macOS reports critical pressure or the memory reading falls below 1 GiB. macOS warning pressure logs a warning and allows work to continue. A resource refusal or stop exits with code 75, not a test pass. Run `bun run resources:check` for the current readings, memory metric, warnings, and active job. Continue lightweight checks while resources recover; keep the guard enabled when retrying.
 

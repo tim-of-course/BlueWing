@@ -12,7 +12,7 @@
     "build": "bun scripts/heavy.ts -- bun x --no-install vite build",
     "preview": "vite preview --host 127.0.0.1",
     "icons:generate": "bun scripts/export-icons.ts",
-    "typecheck": "tsc --noEmit",
+    "typecheck": "tsc --noEmit --incremental --tsBuildInfoFile tmp/typecheck.tsbuildinfo",
     "lint": "eslint . --max-warnings 0",
     "format": "prettier . --write",
     "format:check": "bun scripts/format-check.ts",

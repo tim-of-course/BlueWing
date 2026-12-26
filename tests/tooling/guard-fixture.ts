@@ -54,6 +54,7 @@ try {
     let samples = 0;
     const code = await runGuarded(command, {
       port,
+      waitSeconds: mode === 'wait' ? 6 : mode === 'timeout' ? 1 : 0,
       intervalMs: 30,
       sample: () => {
         samples++;
