@@ -1,6 +1,9 @@
+import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { readFile } from 'node:fs/promises';
+import { readFile, readdir } from 'node:fs/promises';
+import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { promisify } from 'node:util';
 import { expect, test, type Page } from '@playwright/test';
 import { createProject } from '../../src/core/geometry';
 import {
@@ -42,7 +45,8 @@ test('signed-in editor, browser device, MCP, live sync and reopen share the same
   page,
   baseURL,
   request,
-}) => {
+  browserName,
+}, info) => {
   const origin = String(baseURL);
   const path = origin.startsWith('https:')
     ? 'output/test-owner.txt'
@@ -368,10 +372,35 @@ test('signed-in editor, browser device, MCP, live sync and reopen share the same
     historic.close();
   }
   await expect(page.locator('.project-title')).toHaveText(name);
+  let recoveryFile = saved;
+  if (process.env.BLUEWING_ARCHIVE_CHECK && browserName === 'chromium') {
+    // Exercise both download paths in one run. Firefox imports the browser export.
+    const target = info.outputPath('independent');
+    await promisify(execFile)(
+      'python',
+      [
+        'cloud/scripts/archive.py',
+        'export',
+        target,
+        '--origin',
+        origin,
+        '--key-file',
+        path,
+        '--project',
+        projectId,
+      ],
+      { windowsHide: true, timeout: 60000 },
+    );
+    const projectFiles = (await readdir(target)).filter((file) =>
+      file.endsWith('.bluewing'),
+    );
+    expect(projectFiles).toHaveLength(1);
+    recoveryFile = join(target, String(projectFiles[0]));
+  }
   await modal.getByLabel('Desktop project file').setInputFiles({
     name: download.suggestedFilename(),
     mimeType: 'application/octet-stream',
-    buffer: await readFile(saved),
+    buffer: await readFile(recoveryFile),
   });
   await expect(modal.getByRole('status')).toContainText('is ready to open');
   await modal.getByLabel('Find a project').fill(name);

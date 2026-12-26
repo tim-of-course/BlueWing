@@ -86,6 +86,31 @@ For the large modeled run set `BLUEWING_LENGTH=484`, `BLUEWING_AGENTS=12` and `B
 
 For a large sparse-read check, use `bun scripts/heavy.ts -- node cloud/renderer/scale.mjs --index` after building the renderer. Omit `--index` to compare the same reader without hints. Add `--pilot` to upload a **348,822,562-byte** synthetic PDF to the selected QA organization, compare the retrieved directory, run the actual helper and verify cloud pixels. With `--pilot --resume` the last uploaded project for that target is reused. Test only in QA. The pilot smoke test retains its project.
 
+### Keep an independent organization copy
+
+From the repository root use Bun and Python 3.11 or later with SQLite support. Choose a private, encrypted destination outside the checkout. Replace the directory and owner key file paths below. The key goes only to the origin supplied on the command line. Check it before signing in.
+
+```sh
+python cloud/scripts/archive.py export "/backup/2026-12-26" --origin https://bluewing-pilot.tjceight.workers.dev --key-file "/private/owner.txt"
+python cloud/scripts/archive.py verify "/backup/2026-12-26"
+```
+
+The first command creates a **new** directory. Add `--project UUID` once per project for a smaller export. Each saved estimate is a native SQLite `.bluewing` file with its referenced PDFs. The library is saved as `library.json`. The manifest records revisions and SHA-256 digests. Verification is offline. Keep the manifest protected with the files. Checksums detect accidental damage but cannot authenticate an untrusted copy.
+
+The export lists visible projects at start, then takes one saved revision per project. Allow space for all PDF copies, even if several estimates share one source in the cloud. A missing manifest or `.partial` file means the run did not finish. Rerun to a fresh directory. Save regularly and before deployment. Keep older verified exports. This is not an atomic snapshot of the service. Unsaved edits, earlier revisions, workspaces, memberships, keys and messages stay on the service.
+
+Verify a trusted export, then use **Cloud → Projects → Import .bluewing** to restore each estimate as a new project. Spot-check the PDF, scale, quantities and assembly selections. Existing project IDs and agent keys are unchanged. Reconnect agents to the recovered copy if needed.
+
+To compare the shared assembly library, run the following read-only check.
+
+```sh
+python cloud/scripts/archive.py restore-library "/backup/2026-12-26" --origin https://bluewing-pilot.tjceight.workers.dev --key-file "/private/owner.txt"
+```
+
+To replace the library for the whole organization, first export the current state. Then repeat the check with `--expect-revision N` using the current revision shown. Only the original organization is accepted. The tool saves the previous library alongside the export, writes a new revision if the live revision still matches and reads it back. After a timeout, check the live revision before retrying.
+
+The QA check `node cloud/tests/archive.mjs` saves two tiny estimates and writes the identical shared library at the next revision. Run it separately from other library edits. With `BLUEWING_ARCHIVE_CHECK=1`, `bun run test:cloud` also exercises import of a command-line export in Chromium and a web export in Firefox.
+
 ## Measure usage
 
 With Wrangler authenticated, set `CLOUDFLARE_ACCOUNT_ID` to the account holding this deployment. From the root, run the following, replacing the two UTC timestamps with a test interval up to 24 hours long. The end is exclusive.
