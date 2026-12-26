@@ -145,7 +145,7 @@ export async function tryTextPages(
     const fingerprint = await hash('pages:' + JSON.stringify(job));
     const reply = await room(env, actor, first.projectId)
       .device(actor, job, fingerprint, {
-        deviceOnly: placement === 'device' || team,
+        deviceOnly: placement === 'device' || team || actor.noCloudJobs === 1,
         team,
         small: true,
       })
@@ -189,7 +189,7 @@ export async function tryUpdate(
   );
   const reply = await room(env, actor, update.projectId)
     .device(actor, update, fingerprint, {
-      deviceOnly: placement === 'device' || team,
+      deviceOnly: placement === 'device' || team || actor.noCloudJobs === 1,
       team,
       small: serialized.length <= 100_000,
     })
@@ -263,7 +263,7 @@ export async function compute(
   if (placement !== 'cloud') {
     const reply = await room(env, actor, projectId)
       .device(actor, job, fingerprint, {
-        deviceOnly: placement === 'device' || team,
+        deviceOnly: placement === 'device' || team || actor.noCloudJobs === 1,
         team,
         small: serialized.length <= 100_000,
       })
@@ -280,6 +280,14 @@ export async function compute(
       'No ready device accepted this job. Open Bluewing with device compute enabled or start the helper.',
     );
   }
+  // A restricted key can reuse an authorized cached result. It must not
+  // start paid work, including explicit cloud requests and helper retries.
+  requireThat(
+    actor.noCloudJobs === 0,
+    403,
+    'This connection permits devices and cached results only. Connect a helper or use an eligible browser tab.',
+    { code: 'DEVICE_REQUIRED' },
+  );
   // Meter only misses that would use a container. A busy organization can
   // still read, edit and run private device jobs during a cloud burst.
   requireThat(

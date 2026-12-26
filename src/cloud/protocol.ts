@@ -69,6 +69,7 @@ export interface Connection {
   projectId: string | null;
   writable: 0 | 1 | 2;
   computeOnly: number;
+  noCloudJobs: number;
   expires: number;
 }
 export interface Allowance {

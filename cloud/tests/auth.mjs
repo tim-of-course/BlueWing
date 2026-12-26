@@ -74,6 +74,7 @@ assert.equal(member, before.user.id);
 assert.ok(form.includes('All current and future organization projects'));
 assert.ok(!form.includes('<consent>'));
 assert.ok(form.includes('value="draft"'));
+assert.ok(form.includes('name="noCloudJobs"'));
 const cookies = page.headers
   .getSetCookie()
   .map((h) => h.split(';')[0])
@@ -105,6 +106,7 @@ const consent = await req(
       decision: 'approve',
       projectId: project.id,
       write: draft ? 'draft' : 'yes',
+      ...(draft ? { noCloudJobs: 'yes' } : {}),
     }),
   },
   302,
@@ -147,6 +149,7 @@ const visible = await call(client, 'project_list');
 assert.equal(visible.projects.length, 1);
 assert.equal(visible.projects[0].id, project.id);
 assert.equal(visible.canEdit, !draft);
+assert.equal(visible.cloudJobsAllowed, !draft);
 assert.ok(visible.canPropose);
 assert.equal(
   descriptors.some((t) => t.name === 'project_edit'),
@@ -186,6 +189,7 @@ const grant = (await user.api(path)).connections.find(
   (c) => c.kind === 'grant' && !before.connections.some((k) => c.id === k.id),
 );
 assert.ok(grant);
+assert.equal(grant.noCloudJobs, Number(draft));
 const reconnected = await connect(refreshed.access_token);
 assert.deepEqual(
   await call(reconnected, 'get_profile'),
@@ -195,6 +199,7 @@ const resumed = await call(reconnected, 'project_list');
 assert.equal(resumed.projects.length, 1);
 assert.equal(resumed.projects[0].id, project.id);
 assert.equal(resumed.canEdit, !draft);
+assert.equal(resumed.cloudJobsAllowed, !draft);
 assert.ok(resumed.canPropose);
 await reconnected.close();
 await user.revoke(grant.id);

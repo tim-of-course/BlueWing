@@ -51,6 +51,7 @@ export async function authenticate(
   const result = await env.DIRECTORY.prepare(
     `SELECT m.id, m.name, m.role, o.id AS orgId, o.name AS orgName,
     c.id AS key, c.kind, c.project_id AS projectId, c.writable,c.compute_only AS computeOnly,
+    c.no_cloud_jobs AS noCloudJobs,
     CASE WHEN p.id IS NOT NULL THEN EXISTS (
       SELECT 1 FROM assets WHERE project_id=p.id AND source_project_id IS NOT NULL
     ) END AS scopedLinks
@@ -214,7 +215,7 @@ async function directory(env: Env, actor: Actor): Promise<Directory> {
       .bind(actor.orgId)
       .all<Member>(),
     env.DIRECTORY.prepare(
-      "SELECT id,kind,label,project_id AS projectId,writable,compute_only AS computeOnly,expires FROM credentials WHERE member_id=? AND kind IN ('token','grant') AND expires>unixepoch() ORDER BY created DESC",
+      "SELECT id,kind,label,project_id AS projectId,writable,compute_only AS computeOnly,no_cloud_jobs AS noCloudJobs,expires FROM credentials WHERE member_id=? AND kind IN ('token','grant') AND expires>unixepoch() ORDER BY created DESC",
     )
       .bind(actor.id)
       .all<Connection>(),
@@ -244,7 +245,13 @@ export async function issueAccess(
   writable: boolean,
   computeOnly = false,
   draftOnly = false,
+  noCloudJobs = false,
 ) {
+  requireThat(
+    !computeOnly || !noCloudJobs,
+    400,
+    'Team helpers already run on a device.',
+  );
   requireThat(
     !draftOnly || (!computeOnly && !writable),
     400,
@@ -261,8 +268,8 @@ export async function issueAccess(
   const credential = uid();
   const token = kind === 'token' ? secret(computeOnly ? 'bwc_' : 'bwm_') : null;
   const issued = await env.DIRECTORY.prepare(
-    `INSERT INTO credentials(id,member_id,kind,digest,label,project_id,writable,expires,compute_only)
-     SELECT ?,member_id,?,?,?,?,?,?,? FROM credentials
+    `INSERT INTO credentials(id,member_id,kind,digest,label,project_id,writable,expires,compute_only,no_cloud_jobs)
+     SELECT ?,member_id,?,?,?,?,?,?,?,? FROM credentials
      WHERE id=? AND member_id=? AND kind='session' AND expires>unixepoch()`,
   )
     .bind(
@@ -274,6 +281,7 @@ export async function issueAccess(
       draftOnly ? 2 : writable ? 1 : 0,
       now() + 3 * month,
       computeOnly ? 1 : 0,
+      noCloudJobs ? 1 : 0,
       actor.key,
       actor.id,
     )
@@ -283,7 +291,7 @@ export async function issueAccess(
     401,
     'Sign in again to issue a connection.',
   );
-  return { credential, token };
+  return { credential, token, noCloudJobs };
 }
 export async function library(env: Env, actor: Actor) {
   const row = await env.DIRECTORY.prepare(
@@ -316,6 +324,11 @@ export async function accountApi(
   }
   if (method === 'POST' && path === '/api/connections') {
     const value = await body(request, 2048);
+    requireThat(
+      value.noCloudJobs === undefined || typeof value.noCloudJobs === 'boolean',
+      400,
+      'Choose whether to block hosted render and calculation jobs.',
+    );
     const result = await issueAccess(
       env,
       actor,
@@ -325,6 +338,7 @@ export async function accountApi(
       value.writable === true,
       value.computeOnly === true,
       value.draftOnly === true,
+      value.noCloudJobs === true,
     );
     return json(result, 201);
   }

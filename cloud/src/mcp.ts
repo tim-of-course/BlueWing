@@ -143,6 +143,11 @@ function createServer(
     {
       instructions: [
         'Bluewing takeoff.',
+        ...(actor.noCloudJobs
+          ? [
+              'Only devices and cached results are available on this connection. Use auto and avoid retry loops.',
+            ]
+          : []),
         binding
           ? 'This connection selects one project. You can omit projectId.'
           : 'Select a project with project_list and pass its projectId.',
@@ -385,7 +390,7 @@ function createServer(
           {
             version: 1,
             jobs: [update],
-            deviceOnly: args.compute === 'device',
+            deviceOnly: args.compute === 'device' || actor.noCloudJobs === 1,
             ...(workId ? { workId } : {}),
           },
           () => Promise.resolve(reply),
@@ -404,7 +409,7 @@ function createServer(
             version: 1,
             jobs: [],
             update: jobs,
-            deviceOnly: args.compute === 'device',
+            deviceOnly: args.compute === 'device' || actor.noCloudJobs === 1,
             ...(workId ? { workId } : {}),
           },
         },
@@ -422,7 +427,7 @@ function createServer(
             },
           }
         : {}),
-      deviceOnly: args.compute === 'device',
+      deviceOnly: args.compute === 'device' || actor.noCloudJobs === 1,
       ...(review ? { review: review.summary } : workId ? { workId } : {}),
     };
     const routes: JobSource[] = [];
@@ -535,6 +540,7 @@ function createServer(
       return result({
         organization: actor.orgName,
         canEdit: canWrite(actor),
+        cloudJobsAllowed: actor.noCloudJobs === 0,
         canPropose: canPropose(actor),
         ...(actor.draftOnly
           ? {
@@ -1146,9 +1152,13 @@ function createServer(
         // A revoked caller must receive no further project data.
         if (
           error instanceof Problem &&
-          (error.status === 403 || error.status === 401)
-        )
-          throw error;
+          (error.status === 401 || error.status === 403)
+        ) {
+          const code = (error.details as { code?: string } | undefined)?.code;
+          if (code !== 'DEVICE_REQUIRED' && code !== 'CLOUD_JOB_LIMIT')
+            throw error;
+          await checkReader(env, actor, projectId);
+        }
         committed.content.push(
           ...result({
             inspectionError:
@@ -1156,6 +1166,7 @@ function createServer(
                 ? error.message
                 : 'Inspection unavailable. Use sheet_inspect on the assigned workId.',
             status: error instanceof Problem ? error.status : 503,
+            ...(error instanceof Problem ? { details: error.details } : {}),
           }).content,
         );
         return committed;

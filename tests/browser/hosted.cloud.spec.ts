@@ -92,8 +92,15 @@ test('signed-in editor, browser device, MCP, live sync and reopen share the same
   expect(projectId).toMatch(/^[a-f0-9-]{36}$/);
   await modal.getByLabel('Key name').fill(name);
   await modal.getByLabel('Key permission').selectOption('draft');
+  await modal.getByLabel('Devices and cached results only').check();
   await modal.getByRole('button', { name: 'Create key' }).click();
   let token = await modal.getByLabel(/Copy this private key/).inputValue();
+  await expect(
+    modal
+      .locator('.cloud-row')
+      .filter({ hasText: name })
+      .filter({ hasText: 'Devices and cache only' }),
+  ).toHaveCount(1);
   await modal.getByRole('button', { name: 'Close', exact: true }).click();
   const mcp = async (tool: string, args: Record<string, unknown>) => {
     const response = await request.post('/mcp', {
@@ -108,7 +115,10 @@ test('signed-in editor, browser device, MCP, live sync and reopen share the same
         method: 'tools/call',
         params: {
           name: tool,
-          arguments: tool === 'library_read' ? args : { projectId, ...args },
+          arguments:
+            tool === 'library_read' || tool === 'project_list'
+              ? args
+              : { projectId, ...args },
         },
       },
     });
@@ -134,6 +144,7 @@ test('signed-in editor, browser device, MCP, live sync and reopen share the same
   await expect(
     page.getByRole('button', { name: 'Cloud · Live' }),
   ).toBeVisible();
+  expect((await mcp('project_list', {})).cloudJobsAllowed).toBe(false);
   await openPanel(page, 'Wingman');
   const region = {
     sheetId,
@@ -394,9 +405,13 @@ test('signed-in editor, browser device, MCP, live sync and reopen share the same
   ).toBeVisible();
   const label = 'Full access ' + crypto.randomUUID().slice(0, 8);
   await modal.getByLabel('Key name').fill(label);
+  await expect(
+    modal.getByLabel('Devices and cached results only'),
+  ).not.toBeChecked();
   await modal.getByLabel('Key permission').selectOption('edit');
   await modal.getByRole('button', { name: 'Create key' }).click();
   token = await modal.getByLabel(/Copy this private key/).inputValue();
+  expect((await mcp('project_list', {})).cloudJobsAllowed).toBe(true);
   await modal.getByRole('button', { name: 'Close', exact: true }).click();
   const result = await mcp('project_edit', {
     takeoffId: 'main',

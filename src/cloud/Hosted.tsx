@@ -716,6 +716,7 @@ function CloudMenu(props: {
                           writable: data.get('access') === 'edit',
                           draftOnly: data.get('access') === 'draft',
                           computeOnly: teamKey(),
+                          noCloudJobs: !teamKey() && data.has('noCloudJobs'),
                         },
                       );
                       setSecret(issued.token);
@@ -769,6 +770,12 @@ function CloudMenu(props: {
                       Create key
                     </button>
                   </div>
+                  <Show when={!teamKey()}>
+                    <label title="Block new hosted rendering and calculation jobs for this key. Storage and other online services still apply.">
+                      <input type="checkbox" name="noCloudJobs" />
+                      Devices and cached results only
+                    </label>
+                  </Show>
                   <Show when={teamKey()}>
                     <small>
                       Use on a trusted team computer only. This key reads PDFs
@@ -798,7 +805,8 @@ function CloudMenu(props: {
                                 : c.writable === 1
                                   ? 'Edit live'
                                   : 'Read only'}{' '}
-                            · Expires{' '}
+                            {c.noCloudJobs ? '· Devices and cache only ' : ''}·
+                            Expires{' '}
                             {new Date(c.expires * 1000).toLocaleDateString()}
                           </small>
                         </div>

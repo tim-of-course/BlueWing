@@ -312,6 +312,14 @@ The early trials used Cloudflare’s standard-1 with 0.5 vCPU, 4 GiB and 8 GB di
 
 In a local Linux container with one CPU and two rendering threads, three rounds of paired 4,096-pixel crops, 84,000-piece calculations and quantity previews peaked at 1,457 MiB with a 2 GiB limit. A deliberately over-budget fixture with 3,500 walls and a 2.5 GiB limit peaked at 1,643 MiB. The latter returned an **incomplete** 93,324-piece model with diagnostics. Check completeness before using counts. The sizing leaves room above this test, though more complex PDFs and models can still exceed the limit.
 
+### Keep one agent pool on devices
+
+Choose **Devices and cached results only** while creating an MCP key in **Cloud → Agents** or approving an OAuth connection. The choice applies to all subagents using the connection and survives OAuth refresh. It is independent of read, proposal and edit permission. Revoke and reissue a connection to change this policy.
+
+Leave `compute` on `auto`. A matching authorized cache entry is usable, followed by the member's available helper or visible tab. A team helper still requires `team`. Even an explicit `cloud` call cannot start a new hosted job using a restricted connection. On a miss without a usable device the tool reports `DEVICE_REQUIRED`. A queued assignment remains claimed if its optional inspection is declined. Read the receipt before retrying the inspection separately.
+
+The `project_list` result's `cloudJobsAllowed` describes the connection. The organization allowance can independently block new jobs. This control covers hosted rendering, text and vector extraction, model images and quantity calculations. Authentication, requests, storage, project reads, draft saves and merges continue to use the cloud.
+
 ### Cap cloud jobs across an organization
 
 An owner can open **Cloud → Team → Cloud jobs today** to view the count and set a daily allowance. Leave the field empty for no extra limit. Set **0** for device or cache only. A job can be a crop, text operation, vector query, calculation or model render. One tool call can create more than one job. The limit covers new work admitted to the hosted renderers across all projects. It includes failed attempts. In-flight jobs continue after the owner changes the limit. Usage resets at midnight UTC.

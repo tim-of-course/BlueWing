@@ -29,6 +29,7 @@ export interface Actor extends Account {
   writable: boolean;
   draftOnly: boolean;
   computeOnly: number;
+  noCloudJobs: number;
 }
 export type Fields = Record<string, unknown>;
 
