@@ -1,6 +1,7 @@
 import process from 'node:process';
 import { readFileSync } from 'node:fs';
 import { WebSocket } from 'ws';
+import { heartbeat } from '../../../src/cloud/heartbeat';
 import {
   reuseModel,
   type DeviceRequest,
@@ -203,13 +204,21 @@ const models = new LocalModels(projectId, advertise);
 function connect() {
   const socket = new WebSocket(base.replace(/^http/, 'ws') + '/device', {
     headers,
+    handshakeTimeout: 15_000,
     maxPayload: 16 * 1024 * 1024,
     perMessageDeflate: false,
   });
-  const heartbeat = setInterval(() => {
-    if (socket.readyState === 1) socket.send('ping');
-  }, 25000);
+  let monitor: ReturnType<typeof heartbeat> | undefined;
   socket.on('open', () => {
+    monitor = heartbeat(
+      () => {
+        socket.send('ping');
+      },
+      () => {
+        console.warn('No response from Bluewing. Reconnecting…');
+        socket.terminate();
+      },
+    );
     attempts = 0;
     currentSocket = socket;
     advertise();
@@ -224,6 +233,7 @@ function connect() {
     );
   });
   socket.on('message', (raw) => {
+    monitor?.received();
     if (!Buffer.isBuffer(raw) || raw.toString('utf8', 0, 4) === 'pong') return;
     let message = JSON.parse(raw.toString('utf8')) as
       DeviceRequest | ReuseRequest | UpdateRequest | { kind: 'notice' };
@@ -295,8 +305,12 @@ function connect() {
     console.warn('Disconnected. Retrying…');
   });
   socket.on('close', () => {
-    clearInterval(heartbeat);
-    setTimeout(connect, Math.min(30000, 500 * 2 ** attempts++));
+    monitor?.stop();
+    if (currentSocket === socket) currentSocket = undefined;
+    setTimeout(
+      connect,
+      Math.min(30000, 500 * 2 ** attempts++) + Math.random() * 500,
+    );
   });
 }
 if (listenArg)

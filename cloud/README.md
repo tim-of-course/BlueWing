@@ -55,7 +55,7 @@ bun run test:platform
 bun x --no-install tsc --noEmit -p cloud
 bun x --no-install tsc --noEmit -p cloud/client
 bun x --no-install tsc --noEmit -p cloud/renderer
-node --test cloud/renderer/test.mjs
+node --test cloud/renderer/test.mjs cloud/renderer/heartbeat.test.mjs
 bun run test:cloud
 ```
 

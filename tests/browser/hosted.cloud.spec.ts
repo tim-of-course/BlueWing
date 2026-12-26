@@ -730,3 +730,78 @@ test('the web uploader indexes only original bytes and reuses them across import
   await page.getByRole('button', { name: 'Cloud · Live' }).click();
   await page.getByRole('button', { name: 'Sign out' }).click();
 });
+
+test('a silent project socket reconnects and catches up without reopening the editor', async ({
+  page,
+  baseURL,
+}) => {
+  const path = String(baseURL).startsWith('https:')
+    ? 'output/test-owner.txt'
+    : 'output/local-owner.txt';
+  const name = 'Reconnect ' + crypto.randomUUID().slice(0, 6);
+  let connects = 0,
+    dropped = 0,
+    received = 0;
+  await page.clock.install();
+  await page.routeWebSocket(/\/api\/projects\/[^/]+\/live\?/, (socket) => {
+    const first = ++connects === 1;
+    const remote = socket.connectToServer();
+    remote.onMessage((data) => {
+      if (first) {
+        if (data === 'pong') dropped++;
+        return;
+      }
+      if (data === 'pong') received++;
+      socket.send(data);
+    });
+  });
+  await page.goto('/');
+  await page
+    .getByLabel('Personal access key')
+    .fill((await readFile(path, 'utf8')).trim());
+  await page.getByRole('button', { name: 'Sign in' }).click();
+  await page
+    .getByRole('button', { name: 'Create project', exact: true })
+    .click();
+  await page.getByLabel('Project name', { exact: true }).fill(name);
+  await page.getByRole('button', { name: 'Save', exact: true }).click();
+  const live = page.getByRole('button', { name: 'Cloud · Live' });
+  await expect(live).toBeVisible();
+  await expect(page.locator('.project-title')).toHaveText(name);
+  await page.clock.fastForward(25_100);
+  await expect.poll(() => dropped).toBe(1);
+  const id = new URL(page.url()).searchParams.get('project');
+  const updated = name + ' restored';
+  const saved = await page.evaluate(
+    async ({ id, updated }) =>
+      (
+        await fetch('/api/projects/' + String(id) + '/edit', {
+          method: 'POST',
+          headers: {
+            'x-bluewing-api': '1',
+            'content-type': 'application/json',
+          },
+          body: JSON.stringify({
+            expectedRevision: 0,
+            operationId: crypto.randomUUID(),
+            name: 'project.rename',
+            payload: { name: updated },
+          }),
+        })
+      ).status,
+    { id, updated },
+  );
+  expect(saved).toBe(200);
+  await expect(page.locator('.project-title')).toHaveText(name);
+  await page.clock.fastForward(25_100);
+  await expect.poll(() => connects).toBe(2);
+  await expect(live).toBeVisible();
+  await expect(page.locator('.project-title')).toHaveText(updated);
+  for (let n = 1; n <= 2; n++) {
+    await page.clock.fastForward(25_100);
+    await expect.poll(() => received).toBe(n);
+  }
+  expect(connects).toBe(2);
+  await live.click();
+  await page.getByRole('button', { name: 'Sign out' }).click();
+});

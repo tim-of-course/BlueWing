@@ -10,6 +10,7 @@ import type {
 import type { PdfDocuments } from '../pdf/documents';
 import { api, CloudError, request, retry } from './api';
 import { uploadSource } from './upload';
+import { heartbeat } from './heartbeat';
 import { smallFile } from '../pdf/seek-index';
 import { assist } from './browser-compute';
 import { Conversation } from './conversation';
@@ -151,6 +152,7 @@ export class CloudStorage implements ProjectStorage {
   private staged = new Map<string, Asset & { blocks?: number[] }>();
   private current: HostedSession | undefined;
   private socket: WebSocket | undefined;
+  private monitor: ReturnType<typeof heartbeat> | undefined;
   private retryTimer: number | undefined;
   private failures = 0;
   private pdf: PdfDocuments | undefined;
@@ -302,6 +304,8 @@ export class CloudStorage implements ProjectStorage {
     }
   };
   private disconnect() {
+    this.monitor?.stop();
+    this.monitor = undefined;
     if (this.retryTimer !== undefined) window.clearTimeout(this.retryTimer);
     this.retryTimer = undefined;
     this.ready = false;
@@ -332,8 +336,22 @@ export class CloudStorage implements ProjectStorage {
     this.publish();
     const socket = new WebSocket(url);
     this.socket = socket;
+    this.retryTimer = window.setTimeout(() => {
+      if (this.socket === socket && socket.readyState === WebSocket.CONNECTING)
+        this.connect();
+    }, 15_000);
     socket.onopen = () => {
       if (this.socket !== socket) return;
+      window.clearTimeout(this.retryTimer);
+      this.retryTimer = undefined;
+      this.monitor = heartbeat(
+        () => {
+          socket.send('ping');
+        },
+        () => {
+          if (this.socket === socket) this.connect();
+        },
+      );
       this.failures = 0;
       this.ready = true;
       this.status = 'Live';
@@ -344,12 +362,9 @@ export class CloudStorage implements ProjectStorage {
       void this.chat.refresh();
     };
     socket.onmessage = (event) => {
-      if (
-        socket !== this.socket ||
-        typeof event.data !== 'string' ||
-        event.data === 'pong'
-      )
-        return;
+      if (socket !== this.socket) return;
+      this.monitor?.received();
+      if (typeof event.data !== 'string' || event.data === 'pong') return;
       let message = JSON.parse(event.data) as
         LiveNotice | DeviceRequest | ReuseRequest;
       if (message.kind === 'model') {
@@ -383,6 +398,9 @@ export class CloudStorage implements ProjectStorage {
     };
     socket.onclose = () => {
       if (this.socket !== socket) return;
+      window.clearTimeout(this.retryTimer);
+      this.monitor?.stop();
+      this.monitor = undefined;
       this.ready = false;
       this.status = 'Reconnecting';
       this.publish();
