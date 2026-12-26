@@ -1,12 +1,24 @@
-// Remote-only MCP traffic against synthetic plans. The test client does no
-// rendering or local calculations. It uses the separate peer QA organization.
+// Synthetic work in the separate peer QA organization. Omit --loopback
+// for hosted-only compute. Both paths use the same geometry and checks.
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import process from 'node:process';
 import { setTimeout as delay } from 'node:timers/promises';
-import { Pilot, call, connect, uuid, edit, remote } from './pilot.mjs';
+import {
+  Pilot,
+  call,
+  connect,
+  uuid,
+  edit,
+  remote,
+  openLoopback,
+} from './pilot.mjs';
 import { studioPdf, sampleCommands, width, height } from './studio-plan.mjs';
 
+const loopback = process.argv.includes('--loopback');
+const compact = process.argv.includes('--finish');
+const placement = loopback ? 'device' : 'cloud';
+let helper;
 const rounds = Number(process.env.BLUEWING_ROUNDS ?? 3);
 const cadence = Number(process.env.BLUEWING_CADENCE_MS ?? (remote ? 20000 : 0));
 assert.ok(Number.isInteger(rounds) && rounds >= 1 && rounds <= 96);
@@ -72,7 +84,7 @@ const join = async (i) => {
     await clients[i].close().catch(() => {});
     totals.reconnects++;
   }
-  clients[i] = await connect(key.token);
+  clients[i] = await connect(key.token, helper?.endpoint);
 };
 async function run(i, name, args = {}) {
   const at = Date.now();
@@ -109,7 +121,15 @@ async function all(fn) {
 const expected = new Set();
 const stall = process.argv.includes('--handoff');
 let firstTotal;
-console.log(now(), 'Start', projectId, rounds, 'rounds');
+console.log(
+  now(),
+  'Start',
+  projectId,
+  rounds,
+  'rounds',
+  placement,
+  compact ? 'finish' : 'separate',
+);
 try {
   const asset = uuid();
   await owner.upload(projectId, asset, studioPdf());
@@ -121,6 +141,7 @@ try {
     'POST',
     edit(0, { name: 'batch', payload: { commands } }),
   );
+  if (loopback) helper = await openLoopback(projectId, key.token);
   await all(join);
   let revision = 1;
   for (let r = 0; r < rounds; r++) {
@@ -167,7 +188,7 @@ try {
       const region = await run(i, 'sheet_render', {
         workId,
         revision: 0,
-        compute: 'cloud',
+        compute: placement,
         regions: [{ sheetId, bounds: crop, maxDimension: 460 }],
       });
       assert.equal(region.meta.revision, 0);
@@ -198,6 +219,40 @@ try {
           },
         ],
       };
+      if (compact && i !== 2 && !(resume && i === 0)) {
+        const request = {
+          queue,
+          worker: work.ticket.worker,
+          operationId: change.operationId,
+          takeNext: false,
+          report: {
+            workId,
+            attempt: 1,
+            expectedRevision: 0,
+            status: 'finish',
+            commands: change.commands,
+          },
+        };
+        const done = await run(i, 'work_next', request);
+        const { saved } = done;
+        assert.equal(saved.workId, workId);
+        assert.equal(saved.revision, 1);
+        assert.equal(saved.status, 'ready');
+        assert.equal(saved.review.liveRevision, revision);
+        assert.deepEqual(saved.review.warnings, []);
+        assert.equal(saved.review.changedRecords, 2);
+        if (i === 1) {
+          await join(i);
+          assert.deepEqual(await run(i, 'work_next', request), done);
+        }
+        return {
+          workId,
+          attempt: 1,
+          expectedRevision: 1,
+          rejectDuplicates: true,
+          operationId: uuid(),
+        };
+      }
       const saved = await run(i, 'work_edit', change);
       assert.equal(saved.revision, 1);
       if (i === 1) {
@@ -228,6 +283,7 @@ try {
         workId,
         expectedRevision: 1,
         expectedLiveRevision: revision,
+        compute: placement,
         quantities: i === 2,
       });
       assert.deepEqual(review.records.map((c) => c.collection).sort(), [
@@ -268,6 +324,7 @@ try {
     assert.equal(view.counts.geometries, expected.size);
     const pieces = await run(0, 'estimate', {
       revision,
+      compute: placement,
       name: 'pieces',
       limit: 1,
     });
@@ -288,6 +345,7 @@ try {
       JSON.stringify(routes),
     );
   }
+  if (loopback) assert.deepEqual(routes, { local: rounds * (count + 2) });
   const final = await run(0, 'activity', { queue });
   assert.equal(final.work.length, 0);
   const group = (await run(0, 'project_read', { collection: 'groups' }))
@@ -329,6 +387,7 @@ try {
   }
 } finally {
   await Promise.all(clients.map((c) => c.close().catch(() => {})));
+  helper?.device.kill();
   await owner.revoke(key.credential);
   await owner.signout();
   console.log(now(), 'End', JSON.stringify(totals));
