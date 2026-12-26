@@ -108,6 +108,8 @@ bun scripts/heavy.ts -- bun x --no-install playwright install chromium firefox w
 bun run verify
 ```
 
+For repeat checks, `bun run typecheck` reuses TypeScript's incremental project state and `bun run format:check` uses Prettier's content cache. Both caches are local to this checkout. Delete `tmp/typecheck.tsbuildinfo` and `tmp/prettier.cache` to force a cold run. The type-aware lint pass still checks the full project because a change in one file can affect diagnostics in another.
+
 Chromium and Firefox run the complete development and production suites on every OS. WebKit also runs those suites on macOS and Linux. The pinned Windows WebKit build lacks worker OffscreenCanvas, so it cannot exercise the PDF renderer; Windows still runs its PDF-independent IndexedDB platform test. This limitation is not a skipped PDF pass. PDF fidelity tests compare PDFium with an independent PDF.js DOM reference, verify physical units and rotations, and check annotation/widget colors and lossless PNG round trips. Documented engine differences have explicit pixel probes.
 
 For WebKit PDF verification from Windows, run the checkout inside a supported Ubuntu WSL environment. Install Bun, the Node version in `.node-version`, and dependencies there, then run:
