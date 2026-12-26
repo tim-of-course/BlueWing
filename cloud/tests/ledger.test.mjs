@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { createProject } from '../../src/core/geometry.ts';
 import { Problem } from '../src/common.ts';
 import { Ledger, unwrap } from '../src/ledger.ts';
-import { query, prepare } from '../src/queries.ts';
+import { query, prepare, initialPlan } from '../src/queries.ts';
 
 // Count the actual KV writes. The integration test in wake.mjs also checks
 // the same handoff through Wrangler, across restart and draft cleanup.
@@ -177,7 +177,41 @@ test('live readers, regions and overlays stay on one takeoff and revision', asyn
   assert.notEqual(ledger.readTakeoff('main'), first);
   assert.deepEqual(crop('extra'), []);
   assert.deepEqual(crop(), ['wall']);
+  // A worker's first plan request can borrow only its assigned takeoff.
+  // Compare the packets with a real fresh draft at a nonzero parent revision.
+  const work = { takeoffId: 'extra', baseRevision: ledger.revision };
+  const branch = new Ledger(store(), true);
+  branch.seedWorkspace(
+    ledger.exportBase(work.baseRevision),
+    work.baseRevision,
+    true,
+  );
+  const plan = { kind: 'inspect', sheetId: 'plan', maxDimension: 512 };
+  for (const args of [
+    plan,
+    {
+      kind: 'image',
+      regions: [{ sheetId: 'plan' }, { sheetId: 'plan', mode: 'combined' }],
+    },
+    { kind: 'search' },
+  ]) {
+    const actual = initialPlan(ledger, work, {
+      ...args,
+      takeoffId: 'main',
+      revision: 0,
+    });
+    assert.deepEqual(actual, prepare(branch, { ...args, takeoffId: 'extra' }));
+    assert.equal(actual[0].revision, 0);
+    assert.equal(actual[0].takeoffId, 'extra');
+  }
+  assert.equal(initialPlan(ledger, work, { ...plan, revision: 1 }), undefined);
+  assert.equal(initialPlan(ledger, work, { kind: 'calculate' }), undefined);
+  assert.equal(
+    initialPlan(branch, { ...work, baseRevision: 0 }, plan),
+    undefined,
+  );
   await change('geometry.put', { ...source.geometries.wall, id: 'second' });
+  assert.equal(initialPlan(ledger, work, plan), undefined);
   assert.equal(inspect(), 2);
   assert.deepEqual(crop(), ['wall', 'second']);
   assert.equal(

@@ -39,7 +39,7 @@ import {
   unwrap,
   type Operation,
 } from './ledger';
-import { planView, prepare, query } from './queries';
+import { initialPlan, planView, prepare, query } from './queries';
 import {
   pull,
   queuePage,
@@ -562,6 +562,7 @@ export class ProjectRoom extends DurableObject<Env> {
     submit?: Operation,
     finish?: Operation,
     asText = false,
+    plan?: Fields,
   ) {
     return this.ledger.run(() => {
       this.checkPause(actor);
@@ -576,6 +577,10 @@ export class ProjectRoom extends DurableObject<Env> {
         : undefined;
       if (completed) return { completed };
       const work = requireWork(this.ledger, actor, workId);
+      if (includeProject && plan) {
+        const jobs = initialPlan(this.ledger, work, plan);
+        if (jobs) return { work, jobs };
+      }
       const base = includeProject
         ? asText
           ? this.ledger.exportBase(work.baseRevision)
@@ -799,6 +804,7 @@ export class WorkRoom extends DurableObject<Env> {
     address: Address,
     submit?: Operation,
     finish?: Operation,
+    plan?: Fields,
   ) {
     const state = unwrap(
       await room(this.env, actor, address.projectId).base(
@@ -808,6 +814,7 @@ export class WorkRoom extends DurableObject<Env> {
         submit,
         finish,
         true,
+        plan,
       ),
     );
     if (state.base)
@@ -843,7 +850,19 @@ export class WorkRoom extends DurableObject<Env> {
   }
   prepare(actor: Actor, address: Address, args: Fields, from?: ModelBase) {
     return this.ledger.run(async () => {
-      const work = await this.ensure(actor, address);
+      // Only an empty head can borrow the live view. A cold head with any
+      // saved rows must reload its private journal, including after eviction.
+      const first =
+        args.kind !== 'calculate' && this.ledger.revision === undefined;
+      const { work, jobs } = await this.open(
+        actor,
+        address,
+        undefined,
+        undefined,
+        first ? args : undefined,
+      );
+      requireThat(work, 404, 'Unknown or closed workspace');
+      if (jobs) return jobs;
       return prepare(
         this.ledger,
         { ...args, takeoffId: work.takeoffId },

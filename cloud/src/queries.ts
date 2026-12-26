@@ -484,6 +484,29 @@ function imageEncoding(args: Fields) {
     : { jpegQuality: integer(args.jpegQuality, 'jpegQuality', 50, 95) };
 }
 
+/** A fan-out often starts with a plan inspection in every untouched draft.
+ * Prepare the job from the already open project only while it is still the
+ * exact base. No mutable session or full project crosses the room boundary. */
+export function initialPlan(ledger: Ledger, work: Work, args: Fields) {
+  if (
+    !ledger.canShareView ||
+    ledger.revision !== work.baseRevision ||
+    args.kind === 'calculate' ||
+    (args.revision !== undefined && args.revision !== 0)
+  )
+    return;
+  const jobs = prepare(ledger, {
+    ...args,
+    takeoffId: work.takeoffId,
+    revision: work.baseRevision,
+  });
+  if (!Array.isArray(jobs)) return;
+  // These fresh job packets belong to the caller's draft. Its first
+  // revision is zero regardless of the revision number in the live room.
+  for (const job of jobs) job.revision = 0;
+  return jobs;
+}
+
 /** Resolve the whole batch against one observation. Renders can outlive a later commit. */
 export function prepare(
   ledger: Ledger,

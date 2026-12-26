@@ -97,6 +97,17 @@ try {
     ],
   });
   assert.ok(detail.image.startsWith('iVBOR'));
+  assert.equal(detail.meta.revision, 0);
+  assert.equal(detail.meta.workId, work[3].workId);
+  const inspect = (workId, revision, error = false) =>
+    run('sheet_inspect', { sheetId: 'sheet', workId, revision }, error);
+  const untouched = await Promise.all(work.map((w) => inspect(w.workId, 0)));
+  for (const [i, item] of untouched.entries()) {
+    assert.equal(item.revision, 0);
+    assert.equal(item.workId, work[i].workId);
+    assert.equal(item.traceCount, 0);
+  }
+  assert.equal((await inspect(work[0].workId, 1, true)).status, 409);
   assert.equal(
     (await start([{ ...claim(0), scope: '*', bounds: undefined }], true))
       .status,
@@ -187,6 +198,12 @@ try {
   );
   const moved = await change(0, [point('one', 450, 20)], true, 1);
   assert.equal(moved.status, 409);
+  const privateView = await inspect(work[3].workId, 1);
+  assert.deepEqual(
+    privateView.traces.map((g) => g.id),
+    ['central'],
+  );
+  assert.equal((await inspect(work[3].workId, 0, true)).status, 409);
   const { reports } = await run('work_submit', { parallel: true, submissions });
   assert.ok(
     reports.every((r) => r.ok),
@@ -204,8 +221,9 @@ try {
     'three',
   ]);
   const {
-    work: [{ workId: stale }],
-  } = await start([claim(0)]);
+    work: [{ workId: stale }, { workId: unedited }],
+  } = await start([claim(0), claim(2)]);
+  assert.equal((await inspect(unedited, 0)).groups[0].name, 'Partitions');
   await run('work_edit', {
     workId: stale,
     expectedRevision: 0,
@@ -236,6 +254,9 @@ try {
     true,
   );
   assert.equal(conflict.status, 409);
+  assert.equal((await inspect(unedited, 0)).groups[0].name, 'Partitions');
+  assert.equal((await inspect(undefined, 6)).groups[0].name, 'Demolition');
+  await run('work_discard', { workId: unedited, operationId: uuid() });
   await run('work_discard', { workId: stale, operationId: uuid() });
   const next = await start([claim(0)]);
   const badGroup = {

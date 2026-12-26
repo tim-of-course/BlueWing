@@ -296,6 +296,9 @@ export class Ledger {
     const updates = this.session.changesSince(after);
     return compact ? updates.map((entry) => packRevision(entry)) : updates;
   }
+  get canShareView() {
+    return !!this.active && !this.pinned && this.sizeBound <= 1_000_000;
+  }
   /** Detached, read-only input for queries within this room. Never pass this
    * to an edit. RPC copies the selected rows across the room boundary. */
   readTakeoff(id: string) {
@@ -309,7 +312,7 @@ export class Ledger {
     const view = takeoffProject(session.project, id);
     // A burst of readers often inspects the same takeoff, region by region.
     // Avoid retaining another copy in each pinned draft or for large jobs.
-    if (!this.pinned && this.sizeBound <= 1_000_000) this.viewed = view;
+    if (this.canShareView) this.viewed = view;
     return view;
   }
   // A helper which already has this head needs only the accepted suffix.
