@@ -280,7 +280,7 @@ function sourceCoverage(
 }
 
 export function calculateProject(project: Project): CalculationResult {
-  project = takeoffProject(project);
+  project = takeoffProject(project, undefined, true);
   const takeoff = takeoffContext(project);
   const contributions: CalculationOutput[] = [];
   const measured = new Map<string, Record<string, FormulaValue>>();

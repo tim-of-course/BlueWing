@@ -795,10 +795,7 @@ export class ProjectSession {
   workspaceView(id = this.mainTakeoffId): Readonly<Project> {
     const project = this.#project;
     if (!this.hasTakeoff(id)) id = this.mainTakeoffId;
-    const view =
-      Object.keys(project.takeoffs).length === 1
-        ? { ...project, takeoffId: id }
-        : takeoffProject(project, id);
+    const view = takeoffProject(project, id, true);
     freeze(view);
     return view;
   }
@@ -1054,7 +1051,7 @@ export class ProjectSession {
           ].includes(call.name)
         )
           flush();
-        else view ??= takeoffProject(next, call.takeoffId);
+        else view ??= takeoffProject(next, call.takeoffId, sharedGeometry);
       }
       const defer =
         deferDelete || (view && mutates && canDeferMerge(next, view, call));
@@ -1078,6 +1075,7 @@ export class ProjectSession {
         readCalculation,
         request.origin,
         deferDelete ? deleted : undefined,
+        sharedGeometry,
       );
       if (result.changed && view) {
         dirty = true;

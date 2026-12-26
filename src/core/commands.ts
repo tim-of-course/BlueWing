@@ -1411,6 +1411,7 @@ export function executeCommandOnDraft(
     calculateProject(takeoffProject(next, call.takeoffId)),
   origin = 'ui',
   deletedGeometryIds?: Set<string>,
+  shareMainMaps = false,
 ): { project: Project; data: unknown; changed: boolean } {
   const definition = validateCommand(call);
   if (!next.takeoffId) {
@@ -1424,7 +1425,11 @@ export function executeCommandOnDraft(
       };
     }
     if (usesTakeoffView(call)) {
-      const view = takeoffProject(next, call.takeoffId ?? mainId(next));
+      const view = takeoffProject(
+        next,
+        call.takeoffId ?? mainId(next),
+        shareMainMaps,
+      );
       if (!definition.mutates) {
         const result = executeCommandOnDraft(
           view,
