@@ -860,19 +860,14 @@ export default function DrawingCanvas(props: {
     heldImage?.lease.release();
     heldImage = null;
   });
-  const paintState = createMemo(
+  const previewingAnnotation = createMemo(
+    () => editingAnnotations() && !!annotationEditor.preview(),
+  );
+  // Keep every input to the retained pixels together. The image lease is
+  // imperative and is checked separately at paint time.
+  const planState = createMemo(
     () => {
       if (props.active === false) return null;
-      const currentDraft = draft();
-      const isSnapped = snapped();
-      const showHover =
-        isSnapped ||
-        (currentDraft &&
-          currentDraft.kind !== 'count' &&
-          !(
-            currentDraft.kind === 'calibrate' &&
-            currentDraft.points.length === 2
-          ));
       const currentProject = props.controller.project();
       return {
         size: viewport(),
@@ -884,36 +879,61 @@ export default function DrawingCanvas(props: {
         deductionIds: currentProject
           ? deductionGeometryIds(currentProject)
           : [],
-        draft: currentDraft,
         edit: edit(),
         annotations: annotationEditor.annotations(),
-        annotationPreview: editingAnnotations()
-          ? annotationEditor.preview()
-          : null,
+        previewingAnnotation: previewingAnnotation(),
         selectedAnnotation:
           editingAnnotations() && props.annotationChoice === 'edit'
             ? annotationEditor.selectedId()
             : null,
-        hover: showHover ? hover() : null,
-        snapped: isSnapped,
-        selectionBox: selectionBox(),
         presentation: activePresentation(),
         messageView: props.presentationActive ? props.messageView : null,
       };
     },
+    { name: 'canvas.planState' },
+  );
+  const paintState = createMemo(
+    () => {
+      const plan = planState();
+      if (!plan) return null;
+      const currentDraft = draft();
+      const isSnapped = snapped();
+      const showHover =
+        isSnapped ||
+        (currentDraft &&
+          currentDraft.kind !== 'count' &&
+          !(
+            currentDraft.kind === 'calibrate' &&
+            currentDraft.points.length === 2
+          ));
+      return {
+        plan,
+        draft: currentDraft,
+        annotationPreview: editingAnnotations()
+          ? annotationEditor.preview()
+          : null,
+        hover: showHover ? hover() : null,
+        snapped: isSnapped,
+        selectionBox: selectionBox(),
+      };
+    },
     { name: 'canvas.paintState' },
   );
-  function paintScene(
-    state: NonNullable<ReturnType<typeof paintState>>,
+  type Plan = NonNullable<ReturnType<typeof planState>>;
+  let retained:
+    | { plan: Plan; image: SheetImage | null; layer?: HTMLCanvasElement }
+    | undefined;
+  function releasePlan() {
+    if (retained?.layer) retained.layer.width = 0;
+    retained = undefined;
+  }
+  onCleanup(releasePlan);
+
+  function paintPlan(
+    ctx: CanvasRenderingContext2D,
+    state: Plan,
     image: SheetImage | null,
   ) {
-    if (!canvas) return;
-    const ctx = canvas.getContext('2d');
-    if (!ctx) return;
-    const width = Math.round(state.size.width * state.size.dpr);
-    const height = Math.round(state.size.height * state.size.dpr);
-    if (canvas.width !== width) canvas.width = width;
-    if (canvas.height !== height) canvas.height = height;
     ctx.setTransform(state.size.dpr, 0, 0, state.size.dpr, 0, 0);
     ctx.setLineDash([]);
     ctx.fillStyle = '#0f1218';
@@ -987,7 +1007,10 @@ export default function DrawingCanvas(props: {
       }
     }
     for (const annotation of state.annotations) {
-      if (state.annotationPreview && state.selectedAnnotation === annotation.id)
+      if (
+        state.previewingAnnotation &&
+        state.selectedAnnotation === annotation.id
+      )
         continue;
       paintAnnotation(
         ctx,
@@ -1014,9 +1037,56 @@ export default function DrawingCanvas(props: {
       );
       ctx.restore();
     }
+  }
+  function paintScene(
+    state: NonNullable<ReturnType<typeof paintState>>,
+    image: SheetImage | null,
+  ) {
+    if (!canvas) return;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+    const { plan } = state;
+    const width = Math.round(plan.size.width * plan.size.dpr);
+    const height = Math.round(plan.size.height * plan.size.dpr);
+    if (canvas.width !== width) canvas.width = width;
+    if (canvas.height !== height) canvas.height = height;
+    const transient =
+      !plan.edit &&
+      plan.sheet &&
+      (state.draft ||
+        state.snapped ||
+        state.selectionBox ||
+        state.annotationPreview);
+    if (!transient || retained?.plan !== plan || retained.image !== image)
+      releasePlan();
+
+    if (retained?.layer) {
+      ctx.resetTransform();
+      ctx.drawImage(retained.layer, 0, 0);
+      ctx.setTransform(plan.size.dpr, 0, 0, plan.size.dpr, 0, 0);
+      ctx.translate(plan.camera.x, plan.camera.y);
+      ctx.scale(plan.camera.zoom, plan.camera.zoom);
+      ctx.setLineDash([]);
+    } else {
+      paintPlan(ctx, plan, image);
+      // Snapshot only on a second paint with the same plan. Moving the
+      // camera every frame never allocates or copies a viewport.
+      if (retained) {
+        const layer = document.createElement('canvas');
+        layer.width = width;
+        layer.height = height;
+        const context = layer.getContext('2d');
+        if (context) {
+          context.drawImage(canvas, 0, 0);
+          retained.layer = layer;
+        }
+      } else if (transient) retained = { plan, image };
+    }
+    if (!plan.sheet) return;
+    const pixel = 1 / plan.camera.zoom;
     if (state.annotationPreview)
       paintAnnotation(ctx, state.annotationPreview, pixel);
-    if (state.draft?.sheetId === state.sheet.id) {
+    if (state.draft?.sheetId === plan.sheet.id) {
       const points = [...state.draft.points];
       if (
         state.hover &&
@@ -1032,7 +1102,7 @@ export default function DrawingCanvas(props: {
           {
             id: 'draft',
             name: '',
-            sheetId: state.sheet.id,
+            sheetId: plan.sheet.id,
             kind: state.draft.kind === 'calibrate' ? 'path' : state.draft.kind,
             points,
           },
@@ -1076,8 +1146,8 @@ export default function DrawingCanvas(props: {
     const state = untrack(paintState);
     if (state) {
       const finish = props.controller.performanceSpan('canvas.paint', {
-        purpose: state.edit?.kind ?? state.draft?.kind ?? 'plan',
-        geometryCount: state.geometries.length,
+        purpose: state.plan.edit?.kind ?? state.draft?.kind ?? 'plan',
+        geometryCount: state.plan.geometries.length,
       });
       const image =
         heldImage?.sheet === untrack(renderSheet) ? heldImage : null;
@@ -1086,7 +1156,7 @@ export default function DrawingCanvas(props: {
         if (
           image?.full &&
           paintedImage === image.lease &&
-          state.presentation?.mode !== 'takeoff'
+          state.plan.presentation?.mode !== 'takeoff'
         )
           image.finishDisplay?.({ success: true });
       } finally {
@@ -1098,6 +1168,7 @@ export default function DrawingCanvas(props: {
     paintState,
     (state) => {
       if (!state) {
+        releasePlan();
         if (paintFrame) cancelAnimationFrame(paintFrame);
         paintFrame = 0;
       } else schedulePaint();
