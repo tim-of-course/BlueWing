@@ -1,3 +1,4 @@
+import { csvRow, type CsvRow } from './csv';
 import type { CommandDefinition, PayloadSchema } from './commands';
 import type { CommandCall, Project } from './types';
 import type {
@@ -1095,15 +1096,6 @@ function copyWallOpenings(
   return { openingIds, headerIds: [...headers.values()] };
 }
 
-function csv(rows: (string | number | boolean | null | undefined)[][]): string {
-  return rows
-    .map((row) =>
-      row
-        .map((value) => `"${String(value ?? '').replaceAll('"', '""')}"`)
-        .join(','),
-    )
-    .join('\n');
-}
 export function exportConstruction(
   project: Project,
   format: 'csv' | 'json',
@@ -1118,7 +1110,7 @@ export function exportConstruction(
       2,
     );
   if (schedule === 'materials') {
-    return csv([
+    return [
       [
         'takeoffId',
         'direction',
@@ -1167,44 +1159,39 @@ export function exportConstruction(
         purchase.requiredArea * (1 + purchase.wastePercent / 100),
         '',
       ]),
-    ]);
+    ]
+      .map(csvRow)
+      .join('\n');
   }
   // Installed cut rows carry no purchase amounts. Append each stock order
   // once, under the same units and material columns in either cut schedule.
-  const cutScheduleCsv = (
-    columns: string[],
-    installed: Parameters<typeof csv>[0],
-  ) => {
-    const orderColumns = [
-      'recordType',
-      'packedCount',
-      'wastePercent',
-      'adjustedCount',
-      'packageCount',
-      'purchasedCount',
-      'purchasedLength_ft',
-      'quantityKey',
-    ];
-    const orders = result.purchases.filter(
-      (purchase) => purchase.packedCount !== undefined,
-    );
-    return csv([
-      [...columns, ...orderColumns],
-      ...installed.map((row) => [
-        ...row,
-        'installed',
-        ...orderColumns.slice(1).map(() => ''),
-      ]),
-      ...orders.map((purchase) => {
-        const values: Record<string, string | number | boolean | undefined> = {
-          takeoffId: takeoff?.id,
-          direction: purchase.direction ?? 'add',
-          material: purchase.materialId,
-          category: purchase.category,
-          stockLength_ft: purchase.stockLength,
-          complete: result.complete,
-        };
-        return [
+  const orderColumns = [
+    'recordType',
+    'packedCount',
+    'wastePercent',
+    'adjustedCount',
+    'packageCount',
+    'purchasedCount',
+    'purchasedLength_ft',
+    'quantityKey',
+  ];
+  const installedSuffix =
+    ',' + csvRow(['installed', ...orderColumns.slice(1).map(() => '')]);
+  const installedRow = (values: CsvRow) => csvRow(values) + installedSuffix;
+  const cutScheduleCsv = (columns: string[], installed: string[]) => {
+    const lines = [csvRow([...columns, ...orderColumns]), ...installed];
+    for (const purchase of result.purchases) {
+      if (purchase.packedCount === undefined) continue;
+      const values: Record<string, string | number | boolean | undefined> = {
+        takeoffId: takeoff?.id,
+        direction: purchase.direction ?? 'add',
+        material: purchase.materialId,
+        category: purchase.category,
+        stockLength_ft: purchase.stockLength,
+        complete: result.complete,
+      };
+      lines.push(
+        csvRow([
           ...columns.map((key) => values[key]),
           'stock-purchase',
           purchase.packedCount,
@@ -1214,9 +1201,10 @@ export function exportConstruction(
           purchase.purchasedCount,
           purchase.purchasedLength,
           purchase.quantityKey,
-        ];
-      }),
-    ]);
+        ]),
+      );
+    }
+    return lines.join('\n');
   };
   if (schedule === 'lengths') {
     const groups = new Map<
@@ -1265,17 +1253,19 @@ export function exportConstruction(
         'count',
         'complete',
       ],
-      [...groups.values()].map((g) => [
-        takeoff?.id,
-        g.direction,
-        g.material,
-        g.category,
-        g.role,
-        g.length,
-        g.stock,
-        g.count,
-        result.complete,
-      ]),
+      [...groups.values()].map((g) =>
+        installedRow([
+          takeoff?.id,
+          g.direction,
+          g.material,
+          g.category,
+          g.role,
+          g.length,
+          g.stock,
+          g.count,
+          result.complete,
+        ]),
+      ),
     );
   }
   return cutScheduleCsv(
@@ -1299,25 +1289,27 @@ export function exportConstruction(
       'endZ_ft',
       'complete',
     ],
-    result.pieces.map((p) => [
-      takeoff?.id,
-      p.direction ?? 'add',
-      p.id,
-      p.materialId,
-      project.recipes[p.recipeId ?? '']?.category ?? '',
-      p.role,
-      p.wallId,
-      p.geometryId,
-      p.openingId,
-      p.cutLength,
-      p.stockLength,
-      p.start.x,
-      p.start.y,
-      p.start.z,
-      p.end.x,
-      p.end.y,
-      p.end.z,
-      result.complete,
-    ]),
+    result.pieces.map((p) =>
+      installedRow([
+        takeoff?.id,
+        p.direction ?? 'add',
+        p.id,
+        p.materialId,
+        project.recipes[p.recipeId ?? '']?.category ?? '',
+        p.role,
+        p.wallId,
+        p.geometryId,
+        p.openingId,
+        p.cutLength,
+        p.stockLength,
+        p.start.x,
+        p.start.y,
+        p.start.z,
+        p.end.x,
+        p.end.y,
+        p.end.z,
+        result.complete,
+      ]),
+    ),
   );
 }
