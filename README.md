@@ -128,6 +128,10 @@ If another app uses the default test ports, set `BLUEWING_TEST_DEV_PORT` and `BL
 
 Heavy commands use a shared resource guard across Bluewing checkouts on the same computer. Browser tests run with one worker; native builds default to one Cargo job. A second heavy command exits immediately with the active command and PID. Nested build steps share the parent's guard, so `desktop:build` can build its web assets without blocking itself.
 
+When other checkouts are active, set `BLUEWING_HEAVY_WAIT_SECONDS` to a whole number from 1 to 3600 in the command's environment. Each guarded step can then wait for a busy slot in the same process, avoiding repeated `resources:check` invocations or restarting `verify` from the beginning. The default is 0 (fail immediately). A timeout exits with code 75. The guard still checks memory and load after it gets the slot. It never retries a resource refusal or failed command.
+
+Allow about 120 seconds for a short step or 300–600 seconds for a build in another checkout. The wait covers an owner that disconnects or stops answering during handoff. A reply from an unrelated service fails immediately.
+
 Before starting, the guard requires a memory reading of at least 2 GiB, macOS memory pressure below critical, and system load no higher than twice the CPU count. Every three seconds it checks memory again and stops its process tree if macOS reports critical pressure or the memory reading falls below 1 GiB. macOS warning pressure logs a warning and allows work to continue. A resource refusal or stop exits with code 75, not a test pass. Run `bun run resources:check` for the current readings, memory metric, warnings, and active job. Continue lightweight checks while resources recover; keep the guard enabled when retrying.
 
 On macOS, the memory reading is an estimate of the non-compressed memory pool, calculated from `memory_pressure -Q`'s free percentage and total RAM. This pool includes active application pages, so it does not measure how much more memory a job can allocate. The 2 GiB and 1 GiB thresholds apply to that pool. Linux uses `MemAvailable`; Windows uses available physical memory.

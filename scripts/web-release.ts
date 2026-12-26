@@ -52,6 +52,7 @@ try {
     JSON.stringify({ version, bridgeVersion: 9, projectFormats: [10] }),
   );
   await collect(temporary);
+  files.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
   await writeFile(
     join(temporary, 'manifest.json'),
     JSON.stringify(
