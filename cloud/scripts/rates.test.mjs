@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { rateEquivalents } from './rates.mjs';
+import { monthlyOverage, rateEquivalents } from './rates.mjs';
 
 test('compare raw usage at linear list rates without inferring a bill', () => {
   const rates = rateEquivalents(
@@ -48,5 +48,68 @@ test('missing analytics are unknown, explicit zeros are recorded', () => {
   assert.equal(
     rateEquivalents({ requests: 0 }, {}, null, null, {}, null).workerRequests,
     0,
+  );
+});
+
+function trial(hosted = false) {
+  return {
+    jobs: { cloud: hosted ? 1 : 0 },
+    analytics: {
+      web: { requests: 5000000, cpuTimeUs: 15000000000 },
+      objects: {
+        events: { 'jsrpc success': 499900, 'alarm success': 100 },
+        periodic: {
+          duration: 200000,
+          rowsWritten: 25000000,
+          rowsRead: 12500000000,
+        },
+      },
+      directory: { rowsWritten: 25000000, rowsRead: 12500000000 },
+      files: { 'GetObject success': 5000000, 'PutObject success': 500000 },
+      renderer: hosted
+        ? { cpuSeconds: 22500, memoryGiBSeconds: 90000, diskGBSeconds: 720000 }
+        : null,
+    },
+  };
+}
+test('monthly allowances are shared across routes and applied before rounding', () => {
+  const hosted = trial(true),
+    device = trial();
+  const compare = () =>
+    monthlyOverage([
+      { trial: hosted, runs: 1 },
+      { trial: device, runs: 1 },
+    ]);
+  assert.equal(compare().total, 0);
+  device.analytics.files['PutObject success']++;
+  hosted.analytics.objects.events['alarm success']++;
+  hosted.analytics.objects.periodic.duration += 0.01;
+  hosted.analytics.renderer.cpuSeconds += 1000;
+  assert.deepEqual(compare(), {
+    worker: 0,
+    objectRequests: 0.15,
+    objectDuration: 12.5,
+    objectRows: 0,
+    directory: 0,
+    files: 4.5,
+    renderer: 0.02,
+    total: 17.17,
+  });
+  const larger = monthlyOverage([{ trial: trial(), runs: 3 }]);
+  assert.equal(larger.worker, 1.8);
+  assert.equal(larger.objectRows, 37.5);
+  assert.equal(larger.directory, 37.5);
+  assert.equal(larger.files, 6.3); // One write block plus 5M excess reads
+});
+test('incomplete readings and invalid repeat counts cannot produce a monthly estimate', () => {
+  const data = trial(true);
+  assert.throws(() => monthlyOverage([{ trial: data, runs: 0.5 }]), /whole/);
+  data.analytics.renderer = null;
+  assert.throws(() => monthlyOverage([{ trial: data, runs: 1 }]), /renderer/);
+  data.jobs.cloud = 0;
+  data.analytics.directory = null;
+  assert.throws(
+    () => monthlyOverage([{ trial: data, runs: 1 }]),
+    /Incomplete analytics/,
   );
 });
