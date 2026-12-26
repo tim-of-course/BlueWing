@@ -72,6 +72,27 @@ try {
   assert.equal(locations.sheets[0].matches.length, 1);
   const local = await run('estimate', { name: 'totals', compute: 'device' });
   assert.equal(local.source, 'helper');
+  assert.equal(local.modelSync, 'snapshot');
+  const again = await run('estimate', { name: 'coverage', compute: 'device' });
+  assert.equal(again.source, 'helper');
+  assert.equal(again.modelSync, 'current');
+  const cold = await run('estimate', { name: 'coverage', compute: 'cloud' });
+  assert.equal(cold.source, 'cloud');
+  assert.deepEqual(cold.data, again.data);
+  const changed = await browser.api(
+    base + '/edit',
+    'POST',
+    edit(1, { name: 'project.rename', payload: { name: 'Changed revision' } }),
+  );
+  const fresh = await run('estimate', { name: 'coverage', compute: 'cloud' });
+  assert.equal(fresh.revision, changed.revision);
+  assert.equal(fresh.source, 'cloud');
+  const synced = await run('estimate', { name: 'coverage', compute: 'device' });
+  assert.equal(synced.modelSync, 'snapshot');
+  assert.equal(synced.revision, fresh.revision);
+  console.log(
+    'The helper reused its model, and both routes rejected stale results after a new save.',
+  );
   const burst = await Promise.all(
     Array.from({ length: 12 }, (_, i) =>
       run('sheet_render', {

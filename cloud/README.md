@@ -66,7 +66,7 @@ With the two local processes running, use `node cloud/tests/NAME.mjs` for the fo
 | `smoke`, `large`                 | Authenticated project, plan details, estimates, 3D, multipart source, crop and cache paths                                                                        |
 | `device`, `bridge`, `team`       | Outbound compute, loopback MCP, multiple agents, team isolation and fallback                                                                                      |
 | `auth`, `tenant`                 | OAuth, consent, permission checks, cross-organization isolation and revocation                                                                                    |
-| `parallel`, `sustained`          | Pinned concurrent workspaces, conflicts, receipts, merge timing and modeled quantities                                                                            |
+| `parallel`, `dependencies`, `sustained`          | Pinned concurrent workspaces, conflicts, receipts, merge timing and modeled quantities                                                                            |
 | `wingman`, `watch`               | Private messages and images, pause, long waits, revocation and paginated changes                                                                                  |
 | `wake prepare` and `wake verify` | Run `node cloud/tests/wake.mjs prepare`, restart Wrangler or deploy the next version, then `node cloud/tests/wake.mjs verify`. Tests recovery across checkpoints. |
 

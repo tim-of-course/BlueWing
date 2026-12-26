@@ -110,6 +110,18 @@ function prepareReview(project: Project, construction: ConstructionData) {
   };
 }
 
+/** Use the same dependency graph for many targets at one fixed revision. */
+export function reviewDependencies(
+  project: Project,
+  construction = resolveConstruction(project),
+) {
+  const prepared = prepareReview(project, construction);
+  return (target: SourceReference) =>
+    sourceEntity(project, target, construction)
+      ? fingerprint(project, target, construction, prepared)
+      : null;
+}
+
 export function reviewFingerprint(
   project: Project,
   target: SourceReference,

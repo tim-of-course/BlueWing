@@ -1,9 +1,11 @@
+import { traceOverlaps } from '../../src/core/trace-overlap';
 import { sameValue } from '../../src/core/merge';
 import { changesBetween, type Changes } from '../../src/core/session';
 import type { Project, Geometry, Sheet } from '../../src/core/types';
 import { takeoffProject } from '../../src/core/takeoffs';
 import { now, requireThat, str, uid, type Actor, type Fields } from './common';
 import type { Ledger } from './ledger';
+import { referencedTargets, dependencySignature } from './dependencies';
 
 export interface Work {
   id: string;
@@ -26,6 +28,10 @@ export interface Submission {
   expectedLiveRevision?: number;
   rejectDuplicates?: boolean;
   patch: Changes;
+  dependencies: {
+    targets: ReturnType<typeof referencedTargets>;
+    signature: string;
+  };
   sources: Record<
     string,
     Pick<
@@ -131,13 +137,13 @@ function source({
     ...(calibration ? { calibration } : {}),
   };
 }
-export function submission(
+export async function submission(
   address: Address,
   work: Work,
   operationId: string,
   base: Project,
   head: Project,
-): Submission {
+): Promise<Submission> {
   const patch = changesBetween(base, head);
   const sheets = new Set<string>();
   const recipes = new Set<string>();
@@ -191,6 +197,7 @@ export function submission(
       base.geometries[trace]?.sheetId ?? head.geometries[trace]?.sheetId;
     if (sheet) sheets.add(sheet);
   }
+  const targets = referencedTargets(base, head, work.takeoffId, patch, sheets);
   if (work.sheetId)
     requireThat(
       [...sheets].every((id) => id === work.sheetId),
@@ -202,6 +209,10 @@ export function submission(
     operationId,
     revision: head.revision,
     patch,
+    dependencies: {
+      targets,
+      signature: await dependencySignature(base, work.takeoffId, targets),
+    },
     groups: Object.fromEntries(
       Object.entries(base.groups).filter(([id]) => assignedGroups.has(id)),
     ),
@@ -220,16 +231,11 @@ export function submission(
     ),
   };
 }
-function fingerprint(g: Geometry) {
-  // Drawing the same wall in the opposite direction is still a duplicate.
-  const points = g.points.map((p) => String(p.x) + ',' + String(p.y));
-  return JSON.stringify([
-    g.sheetId,
-    g.kind,
-    [points.join(' '), points.reverse().join(' ')].sort()[0],
-  ]);
-}
-export function reviewPatch(live: Project, work: Work, proposal: Submission) {
+export async function reviewPatch(
+  live: Project,
+  work: Work,
+  proposal: Submission,
+) {
   requireThat(
     Object.hasOwn(live.takeoffs, work.takeoffId),
     409,
@@ -270,26 +276,45 @@ export function reviewPatch(live: Project, work: Work, proposal: Submission) {
       `Recipe ${id} changed. Check the new definition before resubmitting.`,
     );
   }
-  const added = proposal.patch.records.filter(
-    (r) => r.collection === 'geometries' && !r.before && r.after,
-  );
-  const warnings: string[] = [];
-  if (added.length) {
-    const traces = new Map(
-      Object.values(takeoffProject(live, work.takeoffId).geometries).map(
-        (g) => [fingerprint(g), g.id],
-      ),
+  if (work.baseRevision !== live.revision) {
+    const { targets, signature } = proposal.dependencies;
+    requireThat(
+      (await dependencySignature(live, work.takeoffId, targets)) === signature,
+      409,
+      'A referenced wall, assembly, opening, or review source changed. Check its current dimensions and dependencies.',
     );
-    for (const row of added) {
-      const key = fingerprint(row.after as Geometry);
-      const existing = traces.get(key);
-      if (existing && existing !== row.id && warnings.length < 20)
-        warnings.push(
-          `Trace ${row.id} coincides with ${existing}. Review for double counting.`,
-        );
-      traces.set(key, row.id);
-    }
   }
+  const proposed: Geometry[] = [];
+  const replaced = new Set<string>();
+  for (const row of proposal.patch.records) {
+    if (row.collection !== 'geometries') continue;
+    const before = row.before as Geometry | undefined,
+      after = row.after as Geometry | undefined;
+    if (
+      before &&
+      after &&
+      before.sheetId === after.sheetId &&
+      before.kind === after.kind &&
+      sameValue(before.points, after.points)
+    )
+      continue;
+    replaced.add(row.id);
+    if (after) proposed.push(after);
+  }
+  const warnings = proposed.length
+    ? traceOverlaps(
+        takeoffProject(live, work.takeoffId).geometries,
+        proposed,
+        replaced,
+      ).map(
+        ({ id, other }) =>
+          'Trace ' +
+          id +
+          ' overlaps ' +
+          other +
+          '. Review for double counting.',
+      )
+    : [];
   requireThat(
     !proposal.rejectDuplicates || !warnings.length,
     409,

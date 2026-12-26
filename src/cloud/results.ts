@@ -9,11 +9,13 @@ export interface Prepared {
   version: 1;
   jobs: Job[];
   deviceOnly: boolean;
+  modelSync?: 'snapshot' | 'base' | 'changes' | 'current';
   workId?: string;
 }
 export interface Output {
   bytes: ArrayBuffer;
   source: JobSource;
+  modelSync?: 'current' | 'snapshot';
 }
 
 export class OutputLimit extends Error {}
@@ -48,13 +50,15 @@ export async function formatJobs(
   let total = 0;
   for (const job of jobs) {
     const { task, revision, takeoffId, projectId } = job;
-    const { source, bytes } = await execute(job);
+    const { source, bytes, modelSync } = await execute(job);
     const meta = {
       projectId,
       takeoffId,
       revision,
       ...(workId ? { workId } : {}),
       source,
+      ...(modelSync ? { modelSync } : {}),
+      ...(input.modelSync ? { modelSync: input.modelSync } : {}),
     };
     if (task.kind === 'calculate' && task.render) {
       const { data, offset } = readModelImage(

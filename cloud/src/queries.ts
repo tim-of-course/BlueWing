@@ -1,9 +1,11 @@
 import {
   type Box,
   type Job,
+  type ModelBase,
+  type ModelUpdate,
   type ConstructionOptions,
   frame,
-  scene,
+  overlayReader,
 } from '../../src/cloud/jobs';
 import type { SharedPlan } from '../../src/cloud/protocol';
 import type { ProjectSession } from '../../src/core/session';
@@ -12,7 +14,8 @@ import { titleBlockRegion } from '../../src/pdf/page-text';
 import { takeoffProject } from '../../src/core/takeoffs';
 import type { Sheet, Project, Point, CommandCall } from '../../src/core/types';
 import { fields, integer, requireThat, str, type Fields } from './common';
-import { command } from './ledger';
+import { command, type Ledger } from './ledger';
+import type { Work } from './work';
 
 export const collections = [
   'sheets',
@@ -302,11 +305,102 @@ export function planView(session: ProjectSession, args: Fields): SharedPlan {
     ...(args.caption ? { caption: str(args.caption, 'caption', 240) } : {}),
   };
 }
+function modelRequest(
+  session: ProjectSession,
+  args: Fields,
+): Omit<ModelUpdate, 'from' | 'changes'> {
+  const info = context(session, args);
+  const name = str(args.name, 'calculation');
+  if (name === 'construction.render') {
+    const render = args.render as ConstructionOptions;
+    if (render.sheetIds)
+      requireThat(
+        render.sheetIds.every((id) => session.sheetInfo(id)),
+        404,
+        'Sheet not found',
+      );
+    return {
+      ...info,
+      task: {
+        kind: 'calculate',
+        takeoffId: info.takeoffId,
+        command: { name },
+        offset: 0,
+        limit: 1,
+        render,
+      },
+    };
+  }
+  requireThat(
+    modelCommands.some((v) => v === name),
+    400,
+    'Unknown calculation',
+  );
+  const call: CommandCall = { name };
+  if (name === 'preview') {
+    requireThat(
+      !args.filter && !args.detail,
+      400,
+      'Preview returns all changes and diagnostics. Use offset to read more.',
+    );
+    requireThat(
+      Array.isArray(args.commands) &&
+        args.commands.length > 0 &&
+        args.commands.length <= 300,
+      400,
+      'Provide 1 to 300 commands for preview',
+    );
+    call.payload = { commands: args.commands };
+  }
+  if (args.detail)
+    requireThat(
+      args.revision !== undefined,
+      400,
+      'Pin revision when reading an indexed detail.',
+    );
+  return {
+    ...info,
+    task: {
+      kind: 'calculate',
+      takeoffId: info.takeoffId,
+      command: call,
+      ...page(args),
+      ...(args.detail
+        ? { detail: args.detail as { index: number; field: string } }
+        : {}),
+      ...(args.filter ? { filter: args.filter as Record<string, string> } : {}),
+    },
+  };
+}
+
 /** Resolve the whole batch against one observation. Renders can outlive a later commit. */
-export function prepare(session: ProjectSession, args: Fields): Job[] {
+export function prepare(
+  ledger: Ledger,
+  args: Fields,
+  from?: ModelBase,
+  work?: Work,
+): Job[] | ModelUpdate {
+  const session = ledger.session;
+  if (args.kind === 'calculate') {
+    const job = modelRequest(session, args);
+    if (from) {
+      const after =
+        from.workId === (work?.id ?? '')
+          ? from.revision
+          : work && !from.workId && work.baseRevision === from.revision
+            ? 0
+            : undefined;
+      if (after !== undefined) {
+        const changes = ledger.modelChanges(after);
+        if (changes) return { ...job, from, changes };
+      }
+    }
+    return [{ ...job, task: { ...job.task, project: session.project } }];
+  }
+  const readers = new Map<string, ReturnType<typeof overlayReader>>();
   if (Array.isArray(args.regions))
     return args.regions.map((region: unknown) =>
-      prepareOne(session, { ...args, ...fields(region) }),
+      prepareOne(session, { ...args, ...fields(region) }, readers),
     );
   if (Array.isArray(args.sheetIds))
     return args.sheetIds.map((sheetId: unknown) =>
@@ -314,75 +408,12 @@ export function prepare(session: ProjectSession, args: Fields): Job[] {
     );
   return [prepareOne(session, args)];
 }
-function prepareOne(session: ProjectSession, args: Fields): Job {
+function prepareOne(
+  session: ProjectSession,
+  args: Fields,
+  readers?: Map<string, ReturnType<typeof overlayReader>>,
+): Job {
   const info = context(session, args);
-  if (args.kind === 'calculate') {
-    const name = str(args.name, 'calculation');
-    if (name === 'construction.render') {
-      const render = args.render as ConstructionOptions;
-      if (render.sheetIds)
-        requireThat(
-          render.sheetIds.every((id) => session.sheetInfo(id)),
-          404,
-          'Sheet not found',
-        );
-      return {
-        ...info,
-        task: {
-          kind: 'calculate',
-          project: session.project,
-          takeoffId: info.takeoffId,
-          command: { name },
-          offset: 0,
-          limit: 1,
-          render,
-        },
-      };
-    }
-    requireThat(
-      modelCommands.some((v) => v === name),
-      400,
-      'Unknown calculation',
-    );
-    const call: CommandCall = { name };
-    if (name === 'preview') {
-      requireThat(
-        !args.filter && !args.detail,
-        400,
-        'Preview returns all changes and diagnostics. Use offset to read more.',
-      );
-      requireThat(
-        Array.isArray(args.commands) &&
-          args.commands.length > 0 &&
-          args.commands.length <= 300,
-        400,
-        'Provide 1 to 300 commands for preview',
-      );
-      call.payload = { commands: args.commands };
-    }
-    if (args.detail)
-      requireThat(
-        args.revision !== undefined,
-        400,
-        'Pin revision when reading an indexed detail.',
-      );
-    return {
-      ...info,
-      task: {
-        kind: 'calculate',
-        project: session.project,
-        takeoffId: info.takeoffId,
-        command: call,
-        ...page(args),
-        ...(args.detail
-          ? { detail: args.detail as { index: number; field: string } }
-          : {}),
-        ...(args.filter
-          ? { filter: args.filter as Record<string, string> }
-          : {}),
-      },
-    };
-  }
   const sheet = sheetFor(session, args);
   const bounds = args.titleBlock
     ? titleBlockRegion(sheet)
@@ -467,13 +498,23 @@ function prepareOne(session: ProjectSession, args: Fields): Job {
   if (
     job.task.kind === 'image' &&
     (mode !== 'plan' || showSheetAnnotations || highlightIds.length)
-  )
-    job.task.overlay = scene(takeoffProject(session.project, info.takeoffId), {
-      sheetId: sheet.id,
-      mode,
-      showSheetAnnotations,
-      ...(categories ? { categories: categories as (string | null)[] } : {}),
-      highlightIds: highlightIds,
-    });
+  ) {
+    let read = readers?.get(info.takeoffId);
+    if (!read) {
+      read = overlayReader(takeoffProject(session.project, info.takeoffId));
+      readers?.set(info.takeoffId, read);
+    }
+    job.task.overlay = read(
+      {
+        sheetId: sheet.id,
+        mode,
+        showSheetAnnotations,
+        ...(categories ? { categories: categories as (string | null)[] } : {}),
+        highlightIds,
+      },
+      bounds,
+      dimension,
+    );
+  }
   return job;
 }

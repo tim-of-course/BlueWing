@@ -1,4 +1,9 @@
-import type { DeviceRequest, Job } from '../../src/cloud/jobs';
+import type {
+  DeviceRequest,
+  Job,
+  ModelBase,
+  ReuseRequest,
+} from '../../src/cloud/jobs';
 import type { LiveNotice } from '../../src/cloud/protocol';
 import { uid, type Actor, type Env } from './common';
 
@@ -9,14 +14,17 @@ interface Attachment {
   key: string;
   ready: boolean;
   capacity: number;
+  model?: ModelBase;
 }
 interface Lease {
   socket: WebSocket;
   resolve: (bytes: ArrayBuffer | null) => void;
+  retry?: () => void;
 }
 export interface DeviceReply {
   source: 'web' | 'helper' | 'team';
   bytes: ArrayBuffer;
+  modelSync?: 'current' | 'snapshot';
 }
 const attachment = (socket: WebSocket) =>
   socket.deserializeAttachment() as Attachment;
@@ -163,13 +171,28 @@ export class Devices {
           continue;
         }
         const jobId = uid();
-        const message = JSON.stringify({
-          kind: 'compute',
-          jobId,
-          job,
-          fingerprint,
-        } satisfies DeviceRequest);
-        if (message.length > 4_000_000) return null;
+        let compact: string | undefined;
+        if (
+          job.task.kind === 'calculate' &&
+          current.model?.workId === (job.workId ?? '') &&
+          current.model.revision === job.revision
+        ) {
+          const { project, ...task } = job.task;
+          if (project.revision === job.revision)
+            compact = JSON.stringify({
+              kind: 'model',
+              jobId,
+              fingerprint,
+              job: { ...job, task },
+            } satisfies ReuseRequest);
+        }
+        const full = () =>
+          JSON.stringify({
+            kind: 'compute',
+            jobId,
+            job,
+            fingerprint,
+          } satisfies DeviceRequest);
         const bytes = await new Promise<ArrayBuffer | null>((resolve) => {
           const timer = setTimeout(
             () => {
@@ -183,14 +206,44 @@ export class Devices {
             resolve(data);
             this.wake(queue);
           };
-          this.pending.set(jobId, { socket, resolve: finish });
-          try {
-            socket.send(message);
-          } catch {
-            finish(null);
-          }
+          const lease: Lease = { socket, resolve: finish };
+          const send = () => {
+            try {
+              const message = compact ?? full();
+              if (message.length > 4_000_000) finish(null);
+              else socket.send(message);
+            } catch {
+              finish(null);
+            }
+          };
+          if (compact)
+            lease.retry = () => {
+              delete lease.retry;
+              compact = undefined;
+              void this.valid(socket)
+                .then((valid) => {
+                  if (valid && this.pending.get(jobId) === lease) send();
+                  else finish(null);
+                })
+                .catch(() => {
+                  finish(null);
+                });
+            };
+          this.pending.set(jobId, lease);
+          send();
         });
-        if (bytes) return { source, bytes };
+        if (bytes)
+          return {
+            source,
+            bytes,
+            ...(job.task.kind === 'calculate'
+              ? {
+                  modelSync: compact
+                    ? ('current' as const)
+                    : ('snapshot' as const),
+                }
+              : {}),
+          };
         return null;
       }
     }
@@ -224,6 +277,23 @@ export class Devices {
   message(socket: WebSocket, data: string | ArrayBuffer) {
     const current = attachment(socket);
     if (current.device === 'watch') return;
+    if (typeof data === 'string' && data.startsWith('model:')) {
+      const match = /^model:([a-z0-9-]{0,64}):(\d{1,12})$/.exec(data);
+      if (match) {
+        const workId = match[1] ?? '';
+        if (!workId || current.device === 'helper')
+          socket.serializeAttachment({
+            ...current,
+            model: { workId, revision: Number(match[2]) },
+          });
+      }
+      return;
+    }
+    if (typeof data === 'string' && data.startsWith('miss:')) {
+      const lease = this.pending.get(data.slice(5));
+      if (lease?.socket === socket) lease.retry?.();
+      return;
+    }
     if (typeof data === 'string' && data.startsWith('ready:')) {
       const capacity = Number(data.slice(6));
       if (

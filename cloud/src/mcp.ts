@@ -11,6 +11,7 @@ import {
   OutputLimit,
   type Prepared,
 } from '../../src/cloud/results';
+import type { ModelBase } from '../../src/cloud/jobs';
 import type { JobSource } from '../../src/cloud/protocol';
 import { checkProject, library, listProjects } from './access';
 import {
@@ -95,6 +96,7 @@ function createServer(
   actor: Actor,
   bridge: boolean,
   ctx: ExecutionContext,
+  hint?: ModelBase,
 ) {
   const server = new McpServer(
     { name: 'bluewing', version: '0.1.0' },
@@ -240,11 +242,41 @@ function createServer(
       400,
       'Only live views can be shared in Wingman.',
     );
+    const local = bridge && args.compute !== 'cloud' && args.compute !== 'team';
+    const from = local && args.kind === 'calculate' ? hint : undefined;
     const jobs = unwrap(
       workId
-        ? await head.prepare(actor, address, args)
-        : await live.prepare(actor, args),
+        ? await head.prepare(actor, address, args, from)
+        : await live.prepare(actor, args, from, local),
     );
+    if (!Array.isArray(jobs)) {
+      if ('cached' in jobs) {
+        ctx.waitUntil(
+          live.accountJobs(['cache']).catch(() => {
+            console.warn('Compute usage unavailable');
+          }),
+        );
+        return { content: [{ type: 'text', text: jobs.cached }] };
+      }
+      requireThat(local && from, 500, 'Expected a local snapshot');
+      ctx.waitUntil(
+        live.accountJobs(['local']).catch(() => {
+          console.warn('Compute usage unavailable');
+        }),
+      );
+      return {
+        content: [],
+        _meta: {
+          'bluewing.local/jobs': {
+            version: 1,
+            jobs: [],
+            update: jobs,
+            deviceOnly: args.compute === 'device',
+            ...(workId ? { workId } : {}),
+          },
+        },
+      };
+    }
     const input: Prepared = {
       version: 1,
       jobs,
@@ -253,15 +285,37 @@ function createServer(
     };
     const routes: JobSource[] = [];
     try {
-      if (bridge && args.compute !== 'cloud' && args.compute !== 'team') {
+      if (local) {
         for (let i = 0; i < jobs.length; i++) routes.push('local');
         return { content: [], _meta: { 'bluewing.local/jobs': input } };
       }
-      return await formatJobs(input, async (job) => {
-        const result = await compute(env, actor, job, args.compute);
+      const output = await formatJobs(input, async (job) => {
+        const result = await compute(
+          env,
+          actor,
+          workId ? { ...job, workId } : job,
+          args.compute,
+        );
         routes.push(result.source);
         return result;
       });
+      const first = jobs[0];
+      const block = output.content[0];
+      if (
+        !workId &&
+        first?.task.kind === 'calculate' &&
+        !first.task.render &&
+        args.name !== 'preview' &&
+        routes[0] === 'cloud' &&
+        block?.type === 'text'
+      ) {
+        ctx.waitUntil(
+          live.rememberEstimate(args, first.revision, block.text).catch(() => {
+            console.warn('Estimate cache unavailable');
+          }),
+        );
+      }
+      return output;
     } finally {
       if (routes.length)
         ctx.waitUntil(
@@ -793,8 +847,17 @@ export async function mcp(
       403,
       'Local MCP requires a personal key scoped to this project.',
     );
+  // A hint is only useful with a verified project-scoped loopback client.
+  const found =
+    project !== null &&
+    /^([a-z0-9-]{0,64}):(\d{1,12})$/.exec(
+      request.headers.get('x-bluewing-model-v1') ?? '',
+    );
+  const hint = found
+    ? { workId: found[1] ?? '', revision: Number(found[2]) }
+    : undefined;
   const handler = createMcpHandler(
-    () => createServer(env, actor, project !== null, ctx),
+    () => createServer(env, actor, project !== null, ctx, hint),
     { legacy: 'stateless', maxRequestBodySize: 1_500_000 },
   );
   return handler.fetch(request);

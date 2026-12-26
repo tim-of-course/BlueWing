@@ -12,7 +12,7 @@ import { api, CloudError, request, retry } from './api';
 import { uploadSource } from './upload';
 import { assist } from './browser-compute';
 import { Conversation } from './conversation';
-import type { DeviceRequest } from './jobs';
+import { reuseModel, type DeviceRequest, type ReuseRequest } from './jobs';
 import type {
   Directory,
   EditResult,
@@ -58,6 +58,7 @@ class HostedSession extends ProjectSession {
       return;
     this.timeline = sync.history;
     this.synchronize(sync.snapshot ?? sync.changes ?? []);
+    this.store.offerModel(this);
   }
   private queue<T>(operation: () => Promise<T>) {
     const result = this.tail.then(operation);
@@ -262,12 +263,27 @@ export class CloudStorage implements ProjectStorage {
     if (!this.ready) this.connect();
     else this.refresh();
   };
+  offerModel(session = this.current) {
+    if (
+      session &&
+      session === this.current &&
+      this.device &&
+      this.socket?.readyState === WebSocket.OPEN
+    ) {
+      this.socket.send(
+        'model::' + String(session.observation.expectedRevision),
+      );
+    }
+  }
   private visibility = () => {
     if (this.socket?.readyState === WebSocket.OPEN && this.device)
       this.socket.send(
         document.visibilityState === 'visible' ? 'ready:1' : 'ready:0',
       );
-    if (document.visibilityState === 'visible') this.online();
+    if (document.visibilityState === 'visible') {
+      this.offerModel();
+      this.online();
+    }
   };
   private disconnect() {
     if (this.retryTimer !== undefined) window.clearTimeout(this.retryTimer);
@@ -317,7 +333,22 @@ export class CloudStorage implements ProjectStorage {
         event.data === 'pong'
       )
         return;
-      const message = JSON.parse(event.data) as LiveNotice | DeviceRequest;
+      let message = JSON.parse(event.data) as
+        LiveNotice | DeviceRequest | ReuseRequest;
+      if (message.kind === 'model') {
+        const head = this.current?.observation;
+        if (
+          !this.current ||
+          message.job.workId ||
+          head?.projectId !== message.job.projectId ||
+          head.expectedRevision !== message.job.revision
+        ) {
+          socket.send('miss:' + message.jobId);
+          this.offerModel();
+          return;
+        }
+        message = reuseModel(message, this.current.project);
+      }
       if (message.kind === 'compute') {
         if (this.device && this.pdf && this.projectId)
           void assist(this.pdf, this.projectId, socket, message);

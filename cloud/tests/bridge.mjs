@@ -114,6 +114,51 @@ try {
   const estimate = await run(second, 'estimate', { name: 'coverage' });
   assert.equal(estimate.source, 'local');
   assert.equal(estimate.data.total, 1);
+  assert.equal(estimate.modelSync, 'snapshot');
+  const current = await run(client, 'estimate', { name: 'coverage' });
+  assert.equal(current.modelSync, 'current');
+  assert.deepEqual(current.data, estimate.data);
+  const { work } = await run(client, 'work_start', {
+    operationId: uuid(),
+    agents: [{ agent: 'probe', takeoffId: 'main', scope: '*' }],
+  });
+  const { workId } = work[0];
+  const initial = await run(second, 'estimate', { name: 'coverage', workId });
+  assert.equal(initial.modelSync, 'base');
+  assert.equal(initial.revision, 0);
+  assert.equal(initial.data.total, 1);
+  await run(client, 'work_edit', {
+    workId,
+    operationId: uuid(),
+    expectedRevision: 0,
+    commands: [trace('mark-2', 20)],
+  });
+  const [privateHead, live] = await Promise.all([
+    run(second, 'estimate', { name: 'coverage', workId }),
+    run(client, 'estimate', { name: 'coverage' }),
+  ]);
+  assert.equal(privateHead.modelSync, 'changes');
+  assert.equal(privateHead.revision, 1);
+  assert.equal(privateHead.data.total, 2);
+  assert.equal(live.data.total, 1);
+  assert.equal(live.modelSync, 'current');
+  await run(client, 'work_submit', {
+    submissions: [{ workId, operationId: uuid(), expectedRevision: 1 }],
+  });
+  const updated = await run(second, 'estimate', { name: 'coverage' });
+  assert.equal(updated.modelSync, 'changes');
+  assert.equal(updated.data.total, 2);
+  await browser.api(
+    base + '/edit',
+    'POST',
+    edit(updated.revision, { name: 'history.undo' }),
+  );
+  const undone = await run(client, 'estimate', { name: 'coverage' });
+  assert.equal(undone.modelSync, 'changes');
+  assert.equal(undone.data.total, 1);
+  console.log(
+    'The helper reused a live model, forked it at revision zero and applied the private, merged and undone suffixes.',
+  );
   const message = await fetch(endpoint, {
     method: 'POST',
     headers: { ...headers, 'mcp-protocol-version': '2025-11-25' },

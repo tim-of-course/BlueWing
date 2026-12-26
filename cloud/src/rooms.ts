@@ -7,6 +7,7 @@ import {
   type JobSource,
   type SharedPlan,
 } from '../../src/cloud/protocol';
+import type { ModelBase } from '../../src/cloud/jobs';
 import type { Project, Sheet } from '../../src/core/types';
 import type { RevisionChange } from '../../src/core/session';
 import { checkReader, checkWriter } from './access';
@@ -38,7 +39,54 @@ import {
   type Work,
 } from './work';
 
+// A hot project can answer identical live queries without cloning its model or
+// keeping a renderer running. This is a lossy cache, never persistent state.
+function estimateKey(args: Fields, revision: number | undefined) {
+  if (
+    args.kind !== 'calculate' ||
+    args.workId ||
+    args.name === 'preview' ||
+    args.name === 'construction.render' ||
+    args.compute === 'device' ||
+    args.compute === 'team' ||
+    revision === undefined ||
+    (args.revision !== undefined && args.revision !== revision)
+  )
+    return;
+  return JSON.stringify([
+    revision,
+    args.takeoffId,
+    args.name,
+    args.filter,
+    args.detail,
+    args.offset,
+    args.limit,
+    args.revision !== undefined,
+  ]);
+}
+
 export class ProjectRoom extends DurableObject<Env> {
+  private estimates = new Map<string, string>();
+  private estimateChars = 0;
+  rememberEstimate(args: Fields, revision: number, text: string) {
+    if (this.ledger.revision !== revision || text.length > 100_000) return;
+    const key = estimateKey(args, revision);
+    if (!key || this.estimates.has(key)) return;
+    const data = JSON.parse(text) as Fields;
+    if (data.source !== 'cloud' || data.revision !== revision) return;
+    const cached = JSON.stringify({ ...data, source: 'cache' });
+    while (
+      this.estimateChars + cached.length > 750_000 ||
+      this.estimates.size >= 64
+    ) {
+      const entry = this.estimates.entries().next().value;
+      if (!entry) break;
+      this.estimateChars -= entry[1].length;
+      this.estimates.delete(entry[0]);
+    }
+    this.estimates.set(key, cached);
+    this.estimateChars += cached.length;
+  }
   private ledger = new Ledger(this.ctx.storage);
   private devices = new Devices(this.ctx, this.env);
   private lastContact = new Map<string, number>();
@@ -154,9 +202,12 @@ export class ProjectRoom extends DurableObject<Env> {
   query(args: Fields) {
     return this.ledger.run(() => query(this.ledger.session, args));
   }
-  prepare(actor: Actor, args: Fields) {
+  prepare(actor: Actor, args: Fields, from?: ModelBase, local = false) {
     return this.ledger.run(() => {
-      const jobs = prepare(this.ledger.session, args);
+      const key = !local && estimateKey(args, this.ledger.revision);
+      const cached = key && this.estimates.get(key);
+      if (cached) return { cached };
+      const jobs = prepare(this.ledger, args, from);
       if (args.showInWingman && Array.isArray(args.regions)) {
         const visual = planView(this.ledger.session, {
           ...args,
@@ -262,6 +313,8 @@ export class ProjectRoom extends DurableObject<Env> {
     const session = this.ledger.session;
     const { projectId, expectedRevision: revision } = session.observation;
     if (type === 'revision') {
+      this.estimates.clear();
+      this.estimateChars = 0;
       const name = session.lastChange?.changes.afterName;
       const title =
         label === 'history.undo'
@@ -343,7 +396,7 @@ export class ProjectRoom extends DurableObject<Env> {
       this.checkPause(actor);
       const work = requireWork(this.ledger, actor, proposal.address.workId);
       const session = this.ledger.session;
-      const warnings = reviewPatch(session.project, work, proposal);
+      const warnings = await reviewPatch(session.project, work, proposal);
       const changed = await command(() =>
         session.previewChanges(proposal.patch),
       );
@@ -381,7 +434,7 @@ export class ProjectRoom extends DurableObject<Env> {
       if (prior) return prior;
       const work = requireWork(this.ledger, actor, workId);
       const session = this.ledger.session;
-      const warnings = reviewPatch(session.project, work, proposal);
+      const warnings = await reviewPatch(session.project, work, proposal);
       const merged = await command(() =>
         session.mergeChanges(proposal.patch, actor.id),
       );
@@ -487,13 +540,15 @@ export class WorkRoom extends DurableObject<Env> {
       return this.ledger.changedRecords(after, offset, limit);
     });
   }
-  prepare(actor: Actor, address: Address, args: Fields) {
+  prepare(actor: Actor, address: Address, args: Fields, from?: ModelBase) {
     return this.ledger.run(async () => {
       const work = await this.ensure(actor, address);
-      return prepare(this.ledger.session, {
-        ...args,
-        takeoffId: work.takeoffId,
-      });
+      return prepare(
+        this.ledger,
+        { ...args, takeoffId: work.takeoffId },
+        from,
+        work,
+      );
     });
   }
   edit(actor: Actor, address: Address, edit: Edit) {
@@ -519,7 +574,7 @@ export class WorkRoom extends DurableObject<Env> {
         409,
         'Read the latest workspace before reviewing',
       );
-      const proposal = submission(
+      const proposal = await submission(
         address,
         work,
         'review',
@@ -564,7 +619,7 @@ export class WorkRoom extends DurableObject<Env> {
         409,
         'Read the latest workspace before submitting',
       );
-      const proposal = submission(
+      const proposal = await submission(
         address,
         work,
         operationId,

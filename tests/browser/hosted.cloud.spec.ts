@@ -149,6 +149,15 @@ test('signed-in editor, browser device, MCP, live sync and reopen share the same
   expect(locations.sheets).toMatchObject([{ source: 'web', hasText: true }]);
   const lines = await mcp('sheet_lines', { sheetId, compute: 'device' });
   expect(lines.source).toBe('web');
+  const activeEstimate = await mcp('estimate', {
+    name: 'coverage',
+    compute: 'device',
+  });
+  expect(activeEstimate).toMatchObject({
+    source: 'web',
+    modelSync: 'current',
+    revision: render.revision,
+  });
   const { work } = await mcp('work_start', {
     operationId: crypto.randomUUID(),
     agents: [
@@ -217,6 +226,7 @@ test('signed-in editor, browser device, MCP, live sync and reopen share the same
   });
   expect(model).toMatchObject({
     source: 'web',
+    modelSync: 'snapshot',
     revision: 1,
     workId,
     visibleTraces: 1,

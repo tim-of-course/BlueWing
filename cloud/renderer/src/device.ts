@@ -1,7 +1,12 @@
 import process from 'node:process';
 import { readFileSync } from 'node:fs';
 import { WebSocket } from 'ws';
-import type { DeviceRequest } from '../../../src/cloud/jobs';
+import {
+  reuseModel,
+  type DeviceRequest,
+  type ReuseRequest,
+} from '../../../src/cloud/jobs';
+import type { Project } from '../../../src/core/types';
 import { Pool } from './pool';
 import { listen } from './bridge';
 
@@ -41,6 +46,7 @@ const sizes = new Map<string, number>();
 // Cache only inside this user's project helper. Edits change the fingerprint
 // of dependent work without invalidating a crop of an immutable PDF.
 const cached = new Map<string, Uint8Array>();
+const inflight = new Map<string, Promise<Uint8Array>>();
 let used = 0;
 async function local(request: DeviceRequest) {
   const key = request.fingerprint;
@@ -51,7 +57,13 @@ async function local(request: DeviceRequest) {
     cached.set(key, hit);
     return hit;
   }
-  const output = await processJob(request);
+  const running = inflight.get(key);
+  if (running) return running;
+  const pending = processJob(request).finally(() => {
+    inflight.delete(key);
+  });
+  inflight.set(key, pending);
+  const output = await pending;
   if (output.length <= 8_000_000 && !cached.has(key)) {
     while (cached.size >= 96 || used + output.length > 32 * 1024 * 1024) {
       const entry = cached.entries().next().value;
@@ -107,6 +119,7 @@ async function processJob({ job }: DeviceRequest) {
 }
 
 function connect() {
+  let available: { workId: string; project: Project } | undefined;
   const socket = new WebSocket(base.replace(/^http/, 'ws') + '/device', {
     headers,
     maxPayload: 16 * 1024 * 1024,
@@ -126,9 +139,32 @@ function connect() {
   });
   socket.on('message', (raw) => {
     if (!Buffer.isBuffer(raw) || raw.toString('utf8', 0, 4) === 'pong') return;
-    const message = JSON.parse(raw.toString('utf8')) as
-      DeviceRequest | { kind: 'notice' };
+    let message = JSON.parse(raw.toString('utf8')) as
+      DeviceRequest | ReuseRequest | { kind: 'notice' };
+    if (message.kind === 'model') {
+      if (
+        !available ||
+        available.workId !== (message.job.workId ?? '') ||
+        available.project.revision !== message.job.revision ||
+        available.project.id !== message.job.projectId
+      ) {
+        socket.send('miss:' + message.jobId);
+        return;
+      }
+      message = reuseModel(message, available.project);
+    }
     if (message.kind !== 'compute' || message.jobId.length !== 36) return;
+    if (
+      message.job.task.kind === 'calculate' &&
+      message.job.projectId === projectId
+    ) {
+      const workId = message.job.workId ?? '';
+      const project = message.job.task.project;
+      if (available?.project !== project) {
+        available = { workId, project };
+        socket.send('model:' + workId + ':' + String(project.revision));
+      }
+    }
     if (running >= capacityLimit) {
       socket.send(message.jobId);
       return;

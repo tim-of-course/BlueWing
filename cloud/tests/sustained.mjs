@@ -194,6 +194,25 @@ try {
     pieces.data.constructionComplete,
   );
   assert.ok(pieces.data.total > 0);
+  const hot = Date.now();
+  const repeats = await Promise.all(
+    Array.from({ length: 8 }, () =>
+      run('estimate', { name: 'pieces', limit: 2 }),
+    ),
+  );
+  for (const result of repeats) {
+    assert.equal(result.revision, pieces.revision);
+    assert.deepEqual(result.data, pieces.data);
+  }
+  const hits = repeats.filter((r) => r.source === 'cache').length;
+  console.log(
+    'Eight concurrent identical reads',
+    Date.now() - hot,
+    'ms,',
+    hits,
+    'hot hits',
+  );
+  assert.ok(hits > 0);
   const filtered = await run('estimate', {
     name: 'pieces',
     filter: { geometryId: group.geometryIds[0] },

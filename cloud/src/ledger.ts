@@ -243,6 +243,17 @@ export class Ledger {
       updates.push(read(this.kv, 'edit:' + String(i)) as RevisionChange);
     return updates;
   }
+  // A helper which already has this head needs only the accepted suffix.
+  // Never serve an unbounded history scan on behalf of a cache hint.
+  modelChanges(after: number) {
+    const revision = this.session.observation.expectedRevision;
+    const count = revision - after;
+    if (count === 0) return [];
+    if (count < 0 || count > this.sizes.length) return;
+    const bytes = this.sizes.slice(-count).reduce((sum, n) => sum + n, 0);
+    if (bytes > Math.min(800_000, this.sizeBound)) return;
+    return this.changes(after, revision);
+  }
   snapshot(revision: number) {
     if (revision === this.active?.observation.expectedRevision)
       return this.active.project;

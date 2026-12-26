@@ -8,9 +8,15 @@ import type { DeviceRequest } from '../../../src/cloud/jobs';
 import {
   formatJobs,
   OutputLimit,
-  type Prepared,
   type OutputBlock,
 } from '../../../src/cloud/results';
+
+import { LocalModels, type WireJobs, type CachedModel } from './local-models';
+interface Connection {
+  projectId: string;
+  compute: Compute;
+  models: LocalModels;
+}
 
 type Compute = (request: DeviceRequest) => Promise<Uint8Array>;
 const maximum = 1_500_000;
@@ -25,25 +31,30 @@ function authorized(value: string | undefined, secret: string) {
 }
 
 interface Envelope {
-  result?: { _meta?: Record<string, Prepared>; content?: OutputBlock[] };
+  result?: { _meta?: Record<string, WireJobs>; content?: OutputBlock[] };
 }
 class Fallback extends Error {}
 
 /** The remote endpoint owns tool schemas, OAuth, access checks and all edits.
  * Only its validated, project-scoped jobs are executable here. Never forward
  * the prepared snapshot to the model, including on failure. */
-async function complete(text: string, projectId: string, compute: Compute) {
+async function complete(
+  text: string,
+  { projectId, compute, models }: Connection,
+  base?: CachedModel,
+) {
   const message = JSON.parse(text) as Envelope;
-  const prepared = message.result?._meta?.[key];
-  if (!prepared) return text;
+  const wire = message.result?._meta?.[key];
+  if (!wire) return text;
   if (
-    (prepared.version as unknown) !== 1 ||
-    !Array.isArray(prepared.jobs) ||
-    prepared.jobs.length > 12 ||
-    prepared.jobs.some((job) => job.projectId !== projectId)
+    (wire.version as unknown) !== 1 ||
+    !Array.isArray(wire.jobs) ||
+    wire.jobs.length > 12 ||
+    wire.jobs.some((job) => job.projectId !== projectId)
   )
     throw new Error('Unsupported local job');
   try {
+    const prepared = models.resolve(wire, base);
     const result = await formatJobs(prepared, async (job) => {
       const fingerprint = createHash('sha256')
         .update(JSON.stringify(job.task))
@@ -60,7 +71,7 @@ async function complete(text: string, projectId: string, compute: Compute) {
     return JSON.stringify({ ...message, result });
   } catch (error) {
     const limited = error instanceof OutputLimit;
-    if (!limited && !prepared.deviceOnly) throw new Fallback();
+    if (!limited && !wire.deviceOnly) throw new Fallback();
     const failure = {
       status: limited ? 413 : 503,
       error: limited
@@ -79,12 +90,12 @@ async function complete(text: string, projectId: string, compute: Compute) {
 async function completeBody(
   body: string,
   mime: string,
-  projectId: string,
-  compute: Compute,
+  connection: Connection,
+  base?: CachedModel,
 ) {
   if (!body.trim()) return body;
   if (mime.startsWith('application/json'))
-    return complete(body, projectId, compute);
+    return complete(body, connection, base);
   if (!mime.startsWith('text/event-stream'))
     throw new Error('Invalid response');
   // Legacy stateless MCP emits one JSON object on each data line.
@@ -92,7 +103,7 @@ async function completeBody(
   for (const [i, line] of lines.entries()) {
     if (line.startsWith('data:') && line.slice(5).trim())
       lines[i] =
-        'data: ' + (await complete(line.slice(5).trim(), projectId, compute));
+        'data: ' + (await complete(line.slice(5).trim(), connection, base));
   }
   return lines.join('\n');
 }
@@ -101,10 +112,10 @@ async function serve(
   req: IncomingMessage,
   res: ServerResponse,
   origin: string,
-  projectId: string,
+  connection: Connection,
   token: string,
-  compute: Compute,
 ) {
+  const { projectId, models } = connection;
   res.setHeader('cache-control', 'no-store');
   if (
     req.headers.host !== local + ':' + String(req.socket.localPort) ||
@@ -152,6 +163,12 @@ async function serve(
     )
       headers.set(name, value);
   }
+  const base = models.offer(body.toString('utf8'));
+  if (base)
+    headers.set(
+      'x-bluewing-model-v1',
+      base.workId + ':' + String(base.project.revision),
+    );
   const relay = async () => {
     const response = await fetch(origin + '/mcp', {
       method: 'POST',
@@ -164,7 +181,7 @@ async function serve(
       response.headers.get('content-type') ?? 'application/json';
     const data = await response.text();
     const output = response.ok
-      ? await completeBody(data, contentType, projectId, compute)
+      ? await completeBody(data, contentType, connection, base)
       : data;
     for (const [name, value] of response.headers)
       if (name.startsWith('mcp-')) res.setHeader(name, value);
@@ -194,6 +211,7 @@ async function serve(
     )
       throw error;
     headers.delete('x-bluewing-local-v1');
+    headers.delete('x-bluewing-model-v1');
     await relay();
   }
 }
@@ -206,10 +224,11 @@ export function listen(
 ) {
   if (!Number.isInteger(port) || (port !== 0 && (port < 1024 || port > 65535)))
     throw new Error('Choose a loopback port from 1024 to 65535.');
+  const connection = { projectId, compute, models: new LocalModels(projectId) };
   const server = createServer(
     { headersTimeout: 8000, requestTimeout: 20_000 },
     (req, res) => {
-      void serve(req, res, origin, projectId, token, compute).catch(() => {
+      void serve(req, res, origin, connection, token).catch(() => {
         if (!res.headersSent) res.writeHead(502);
         res.end();
       });
