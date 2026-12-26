@@ -161,3 +161,39 @@ void test('projects own fresh starter recipe copies and stable UUID identity', (
   assert.equal(a.formatVersion, 10);
   assert.equal(a.revision, 0);
 });
+
+void test('dense outlines preserve rounded crossings even across disjoint edge boxes', () => {
+  const { area } = fixture();
+  // The first and third edges straddle zero in floating-point arithmetic.
+  area.points = [
+    { x: 0.647222997011376, y: 0.6241513961882305 },
+    { x: 1.7842407199144836, y: 1.7206377733993659 },
+    { x: 2.1279224217431283, y: 2.0520682309560607 },
+    { x: 3.3638696735259925, y: 3.2439575896120267 },
+    ...Array.from({ length: 64 }, (_, i) => ({
+      x: 4 - i / 16,
+      y: -1 + (i - 32) ** 2 / 2048,
+    })),
+  ];
+  assert.throws(
+    () => {
+      validateGeometry(area);
+    },
+    {
+      message: 'Area polygon must not intersect itself',
+    },
+  );
+  area.points[2] = { x: 2, y: 2.5 };
+  validateGeometry(area);
+  area.points[0] = { x: 1, y: 0 };
+  area.points[1] = { x: 0, y: 1 };
+  area.points[2] = { x: 2, y: -1 };
+  assert.throws(
+    () => {
+      validateGeometry(area);
+    },
+    {
+      message: 'Area edges overlap',
+    },
+  );
+});
