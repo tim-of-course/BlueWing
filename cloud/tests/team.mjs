@@ -97,6 +97,8 @@ try {
     call(client, name, { projectId, ...args }, error);
   assert.ok((await run('activity')).devices.some((d) => d.device === 'team'));
   const available = async () => (await member.api(base + '/compute')).available;
+  assert.equal((await member.api(base + '/compute')).databaseBytes, undefined);
+  assert.ok((await owner.api(base + '/compute')).databaseBytes > 0);
   assert.ok((await available()).team >= 1);
   assert.equal((await available()).helper, 0);
   const regions = [{ sheetId: 'sheet', maxDimension: 747 }];

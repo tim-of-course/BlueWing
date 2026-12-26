@@ -114,6 +114,8 @@ Open **Cloud → Team → Storage details** for original PDFs, Wingman attachmen
 
 If a tab closed during a desktop import, check that the import has stopped in all tabs. Select **Discard import**, then **Confirm discard**. This permanently releases that unpublished project's private files. Your local `.bluewing` file, other projects and linked originals remain intact. Active members can discard only their own imports. An owner can also clear imports left by a removed member. Closing and reopening the section refreshes the list.
 
+For the selected project's database, owners can also open **Cloud → Agents → Project compute today**. The size covers the live estimate and its retained history, receipts and messages. It excludes PDF files and separate workspace databases. The figure is an allocation, so it can stay high after records change. This storage is separate from the organization’s file allowance. Cloudflare [limits each paid project object](https://developers.cloudflare.com/durable-objects/platform/limits/) to 10 GB. Split unusually long-running estimates before they approach that limit.
+
 ## Approve agent work without granting live edits
 
 - **Read only** supports queries, plans and estimates. **Propose changes** also supports `work_start`, `work_next`, `work_edit` and `wingman_send`. It can edit proposal drafts belonging to your identity and finish queued assignments. It cannot alter a regular editor's workspace, publish changes or discard drafts. The **Edit live project** level permits direct writes and submissions. These levels are available for bearer keys and OAuth. Viewers can grant read-only access.

@@ -376,7 +376,15 @@ export class ProjectRoom extends DurableObject<Env> {
   }
   async computeReport(actor: Actor) {
     const available = await this.devices.available(actor);
-    return { ...this.usage(), available };
+    // SQLite also contains history and private messages. Only show aggregate
+    // allocation in the owner's web session. No extra writes, scans or poll.
+    return {
+      ...this.usage(),
+      available,
+      ...(actor.role === 'owner' && actor.kind === 'session'
+        ? { databaseBytes: this.ctx.storage.sql.databaseSize }
+        : {}),
+    };
   }
   readPageText(keys: PageLookup[], actor: Actor, team: boolean) {
     const rows = keys.map((key) => {

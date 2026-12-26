@@ -89,6 +89,7 @@ export type JobSource = 'web' | 'helper' | 'team' | 'cloud' | 'cache' | 'local';
 export type Usage = Record<JobSource, number> & { day: string };
 export interface ComputeReport extends Usage {
   available: Record<'web' | 'helper' | 'team', number>;
+  databaseBytes?: number;
 }
 export function emptyUsage(): Usage {
   return {

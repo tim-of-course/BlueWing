@@ -687,6 +687,16 @@ function CloudMenu(props: {
                               Jobs for {project().name} since midnight UTC.
                               Multiple jobs may share a render. Local handoffs
                               count work sent to a desktop client.
+                              <Show when={counts().databaseBytes}>
+                                {(size) => (
+                                  <>
+                                    {' '}
+                                    Live project database including history ·{' '}
+                                    {formatBytes(size())}. Files and open drafts
+                                    are separate.
+                                  </>
+                                )}
+                              </Show>
                             </small>
                           </>
                         )}
