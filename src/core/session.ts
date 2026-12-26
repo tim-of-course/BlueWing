@@ -521,6 +521,8 @@ export interface BranchView {
   session: Pick<
     ProjectSession,
     | 'project'
+    | 'projectInfo'
+    | 'sheets'
     | 'observation'
     | 'calculationFor'
     | 'mainTakeoffId'
@@ -719,6 +721,16 @@ export class ProjectSession {
 
   get project(): Project {
     return structuredClone(this.#project);
+  }
+  get projectInfo(): Pick<Project, 'id' | 'name' | 'revision'> {
+    const { id, name, revision } = this.#project;
+    return { id, name, revision };
+  }
+  get sheets(): Project['sheets'] {
+    return structuredClone(this.#project.sheets);
+  }
+  get sheetCount(): number {
+    return Object.keys(this.#project.sheets).length;
   }
   /** One immutable result for the current calculation inputs, shared by all readers. */
   get calculation(): CalculationSnapshot {
