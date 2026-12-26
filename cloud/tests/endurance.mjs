@@ -1,5 +1,5 @@
-// Synthetic work in the separate peer QA organization. Omit --loopback
-// for hosted-only compute. Both paths use the same geometry and checks.
+// The peer QA organization runs the same geometry and checks on all routes.
+// --relay sends every request through the hosted endpoint, as a web AI app would.
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import process from 'node:process';
@@ -16,8 +16,10 @@ import {
 import { studioPdf, sampleCommands, width, height } from './studio-plan.mjs';
 
 const loopback = process.argv.includes('--loopback');
+const relay = process.argv.includes('--relay');
+assert.ok(!(relay && loopback), 'Choose one MCP route.');
 const compact = process.argv.includes('--finish');
-const placement = loopback ? 'device' : 'cloud';
+const placement = loopback || relay ? 'device' : 'cloud';
 let helper;
 const rounds = Number(process.env.BLUEWING_ROUNDS ?? 3);
 const cadence = Number(process.env.BLUEWING_CADENCE_MS ?? (remote ? 20000 : 0));
@@ -84,7 +86,7 @@ const join = async (i) => {
     await clients[i].close().catch(() => {});
     totals.reconnects++;
   }
-  clients[i] = await connect(key.token, helper?.endpoint);
+  clients[i] = await connect(key.token, loopback ? helper.endpoint : undefined);
 };
 async function run(i, name, args = {}) {
   const at = Date.now();
@@ -127,7 +129,7 @@ console.log(
   projectId,
   rounds,
   'rounds',
-  placement,
+  relay ? 'relay' : placement,
   compact ? 'finish' : 'separate',
 );
 try {
@@ -141,7 +143,7 @@ try {
     'POST',
     edit(0, { name: 'batch', payload: { commands } }),
   );
-  if (loopback) helper = await openLoopback(projectId, key.token);
+  if (loopback || relay) helper = await openLoopback(projectId, key.token);
   await all(join);
   let revision = 1;
   for (let r = 0; r < rounds; r++) {
@@ -372,7 +374,15 @@ try {
     );
   }
   if (loopback) assert.deepEqual(routes, { local: rounds * (count + 2) });
+  if (relay) assert.deepEqual(routes, { helper: rounds * (count + 2) });
   const final = await run(0, 'activity', { queue });
+  if (loopback || relay) {
+    assert.equal(final.compute.cloud, 0);
+    assert.equal(
+      final.compute[loopback ? 'local' : 'helper'],
+      rounds * (count + 2),
+    );
+  }
   assert.equal(final.work.length, 0);
   const group = (await run(0, 'project_read', { collection: 'groups' }))
     .records[0];
