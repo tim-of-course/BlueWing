@@ -362,7 +362,13 @@ test('signed-in editor, browser device, MCP, live sync and reopen share the same
   await page.route(
     '**/api/projects/*/proposals/*',
     async (route) => {
-      const response = await route.fetch();
+      // Playwright's Node client cannot decode Firefox's negotiated zstd.
+      const response = await route.fetch({
+        headers: {
+          ...(await route.request().allHeaders()),
+          'accept-encoding': 'identity',
+        },
+      });
       const data = (await response.json()) as { liveRevision: number };
       await route.fulfill({
         response,
@@ -834,7 +840,10 @@ test('a lost save reply retries the same operation and catches the following edi
     const req = route.request();
     const op = req.postDataJSON() as { operationId: string };
     operations.push(op.operationId);
-    const headers = await req.allHeaders();
+    const headers = {
+      ...(await req.allHeaders()),
+      'accept-encoding': 'identity',
+    };
     const response = await route.fetch({ headers });
     expect(response.status()).toBe(200);
     const reply = (await response.json()) as {
