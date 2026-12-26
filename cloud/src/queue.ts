@@ -22,6 +22,8 @@ export type Next = {
   inspect?: {
     compute?: 'auto' | 'device' | 'cloud';
     maxDimension?: number;
+    maxImageBytes?: number;
+    jpegQuality?: number;
     limit?: number;
   };
   leaseSeconds?: number;

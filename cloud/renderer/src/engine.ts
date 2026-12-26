@@ -12,6 +12,7 @@ import {
 } from '../../../src/cloud/jobs';
 import { calculate } from '../../../src/cloud/calculate';
 import { labelSurvey } from '../../../src/cloud/survey';
+import { fitJpeg } from '../../../src/cloud/jpeg';
 import { renderModel } from '../../../src/cloud/model-image';
 
 Object.assign(globalThis, { Path2D });
@@ -129,9 +130,16 @@ async function perform(task: ComputeTask, size: number) {
       scale,
     );
   }
-  return task.jpegQuality === undefined
-    ? canvas.encode('png')
-    : canvas.encode('jpeg', task.jpegQuality);
+  const quality = task.jpegQuality;
+  if (quality === undefined) return canvas.encode('png');
+  return fitJpeg(canvas, task.maxImageBytes, (w, h) => {
+    if (w === width && h === height) return canvas.encode('jpeg', quality);
+    const scaled = createCanvas(w, h);
+    const target = scaled.getContext('2d');
+    target.imageSmoothingQuality = 'high';
+    target.drawImage(canvas, 0, 0, w, h);
+    return scaled.encode('jpeg', quality);
+  });
 }
 port.on(
   'message',

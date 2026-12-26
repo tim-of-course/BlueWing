@@ -442,7 +442,7 @@ function inspectRegion(session: ProjectSession, args: Fields): Job[] {
       'Page units from top left, y down. project_read takes this sheetId and bounds for complete traces.',
   };
   const jobs = [job];
-  if (args.maxDimension !== undefined) {
+  if (args.maxDimension !== undefined || args.maxImageBytes !== undefined) {
     const readers = new Map<string, ReturnType<typeof overlayReader>>();
     if (args.mode !== 'plan' || args.highlightIds || args.showSheetAnnotations)
       readers.set(takeoffId, overlayReader(view));
@@ -455,6 +455,22 @@ function inspectRegion(session: ProjectSession, args: Fields): Job[] {
     );
   }
   return jobs;
+}
+
+function imageEncoding(args: Fields) {
+  if (args.maxImageBytes !== undefined)
+    return {
+      jpegQuality: integer(args.jpegQuality ?? 82, 'jpegQuality', 50, 95),
+      maxImageBytes: integer(
+        args.maxImageBytes,
+        'maxImageBytes',
+        16384,
+        8000000,
+      ),
+    };
+  return args.jpegQuality === undefined
+    ? {}
+    : { jpegQuality: integer(args.jpegQuality, 'jpegQuality', 50, 95) };
 }
 
 /** Resolve the whole batch against one observation. Renders can outlive a later commit. */
@@ -513,11 +529,7 @@ export function prepare(
           bounds: first.bounds,
           dimension: first.dimension,
           survey: grid,
-          ...(args.jpegQuality === undefined
-            ? {}
-            : {
-                jpegQuality: integer(args.jpegQuality, 'jpegQuality', 50, 95),
-              }),
+          ...imageEncoding(args),
         },
       },
     ];
@@ -650,8 +662,7 @@ function prepareOne(
   if (job.task.kind === 'text' && args.needle !== undefined)
     job.task.needle = str(args.needle, 'search string');
   if (job.task.kind === 'text' && args.titleBlock) job.task.titleBlock = true;
-  if (job.task.kind === 'image' && args.jpegQuality !== undefined)
-    job.task.jpegQuality = integer(args.jpegQuality, 'jpegQuality', 50, 95);
+  if (job.task.kind === 'image') Object.assign(job.task, imageEncoding(args));
   if (
     job.task.kind === 'image' &&
     (mode !== 'plan' || showSheetAnnotations || highlightIds.length)

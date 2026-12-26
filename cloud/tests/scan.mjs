@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import { Buffer } from 'node:buffer';
-import { Pilot, connect, call, uuid, edit } from './pilot.mjs';
+import { Pilot, connect, call, uuid, edit, openLoopback } from './pilot.mjs';
+import { createRequire } from 'node:module';
+import { once } from 'node:events';
 import { pdfFile } from './studio-plan.mjs';
 
 // Include a mixed page, a scan without text and a dense sheet of notes.
@@ -43,7 +45,33 @@ const { id: projectId } = await pilot.create(
 const assetId = uuid(),
   sheetId = 'sheet';
 const { token, credential } = await pilot.access(projectId);
-let client;
+let client, bridge, local;
+const { loadImage } = createRequire(
+  import.meta.resolve('../renderer/package.json'),
+)('@napi-rs/canvas');
+function inverse(m) {
+  const [x, , , y, left, top] = m.pageToPixel;
+  const [sx, , , sy, ox, oy] = m.pixelToPage;
+  const close = (a, b) => assert.ok(Math.abs(a - b) < 1e-8);
+  close(x * sx, 1);
+  close(y * sy, 1);
+  close(ox + left * sx, 0);
+  close(oy + top * sy, 0);
+  close(x * m.bounds.x + left, m.left ?? 0);
+  close(y * m.bounds.y + top, m.top ?? 0);
+  assert.ok(Math.abs(x * m.bounds.width - m.width) < 1.001);
+  assert.ok(Math.abs(y * m.bounds.height - m.height) < 1.001);
+}
+async function fitted({ meta, image, content }, limit) {
+  assert.equal(content[1].mimeType, 'image/jpeg');
+  const bytes = Buffer.from(image, 'base64');
+  assert.ok(bytes.length <= limit);
+  assert.equal(meta.imageBytes, bytes.length);
+  const decoded = await loadImage(bytes);
+  assert.equal(meta.width, decoded.width);
+  assert.equal(meta.height, decoded.height);
+  for (const transform of meta.tiles ?? [meta]) inverse(transform);
+}
 try {
   await pilot.upload(projectId, assetId, scan());
   await pilot.api(
@@ -128,6 +156,110 @@ try {
     'image/jpeg',
   );
   assert.ok(inspect.content[0].text.includes('TYPICAL PARTITION'));
+  const cap = 90000;
+  const request = { ...region, maxImageBytes: cap };
+  const small = await render([request]);
+  await fitted(small, cap);
+  assert.equal(small.meta.reduced, true);
+  assert.ok(small.meta.width < region.maxDimension && small.meta.width >= 400);
+  const cached = await render([request]);
+  assert.equal(cached.meta.source, 'cache');
+  assert.equal(cached.image, small.image);
+  const enough = await render([{ ...region, maxImageBytes: 600000 }]);
+  assert.equal(enough.meta.reduced, false);
+  assert.equal(enough.image, again.image);
+  await fitted(enough, 600000);
+  const detail = await render([
+    {
+      ...request,
+      maxImageBytes: 25000,
+      bounds: { x: 8, y: 16, width: 311, height: 191 },
+      mode: 'combined',
+    },
+  ]);
+  await fitted(detail, 25000);
+  assert.equal(detail.meta.reduced, true);
+  const survey = await call(client, 'sheet_survey', {
+    projectId,
+    compute: 'cloud',
+    maxImageBytes: cap,
+    regions: [{ sheetId }, { sheetId: 'photo' }, { sheetId: 'notes' }],
+  });
+  assert.equal(survey.meta.reduced, true);
+  await fitted(survey, cap);
+  const queue = uuid();
+  await call(client, 'work_start', {
+    projectId,
+    queue,
+    operationId: uuid(),
+    agents: [{ agent: 'Scan', sheetId, takeoffId: 'main', scope: 'Inspect' }],
+  });
+  const take = await client.callTool({
+    name: 'work_next',
+    arguments: {
+      projectId,
+      queue,
+      worker: 'Reader',
+      operationId: uuid(),
+      inspect: { compute: 'cloud', maxImageBytes: cap },
+    },
+  });
+  const [receipt, , placement, picture] = take.content;
+  const assignment = JSON.parse(receipt.text).assignment;
+  assert.equal(assignment.sheetId, sheetId);
+  await fitted(
+    {
+      meta: JSON.parse(placement.text),
+      image: picture.data,
+      content: [placement, picture],
+    },
+    cap,
+  );
+  await call(client, 'work_discard', {
+    projectId,
+    workId: assignment.workId,
+    operationId: uuid(),
+    expectedRevision: 0,
+    attempt: assignment.attempt,
+  });
+  bridge = await openLoopback(projectId, token);
+  local = await connect(token, bridge.endpoint);
+  for (const [device, source] of [
+    [local, 'local'],
+    [client, 'helper'],
+  ]) {
+    const view = await call(device, 'sheet_render', {
+      projectId,
+      compute: 'device',
+      regions: [request],
+    });
+    assert.equal(view.meta.source, source);
+    await fitted(view, cap);
+    const detail = await device.callTool({
+      name: 'sheet_inspect',
+      arguments: { projectId, compute: 'device', sheetId, maxImageBytes: cap },
+    });
+    assert.equal(detail.isError ?? false, false);
+    const [context, transform, image] = detail.content;
+    assert.equal(JSON.parse(context.text).source, source);
+    await fitted(
+      {
+        meta: JSON.parse(transform.text),
+        image: image.data,
+        content: [transform, image],
+      },
+      cap,
+    );
+  }
+  console.log(
+    'Fitted scan',
+    small.meta.width,
+    small.meta.height,
+    small.meta.imageBytes,
+    'bytes with',
+    cap,
+    'byte cap. Survey, nonzero crop, helper, loopback and inverse transforms passed.',
+  );
   console.log(
     '1536 x 1024 synthetic scan. PNG',
     a.length,
@@ -136,6 +268,12 @@ try {
     'bytes. Identical transforms. Cache and inspection passed.',
   );
 } finally {
+  await local?.close();
+  if (bridge?.device.exitCode === null) {
+    const done = once(bridge.device, 'exit');
+    bridge.device.kill();
+    await done;
+  }
   await client?.close();
   await pilot.revoke(credential);
   await pilot.signout();

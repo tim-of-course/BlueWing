@@ -2,6 +2,7 @@ import { paintOverlay } from '../components/canvas/overlay';
 import type { PdfDocuments } from '../pdf/documents';
 import { frame, type ComputeTask, type DeviceRequest } from './jobs';
 import { labelSurvey } from './survey';
+import { fitJpeg } from './jpeg';
 
 function bytes(data: unknown) {
   return new TextEncoder().encode(JSON.stringify(data));
@@ -96,17 +97,33 @@ export async function execute(
     ctx.translate(-bounds.x, -bounds.y);
     paintOverlay(ctx, task.overlay, scale);
   }
-  const blob = await new Promise<Blob>((resolve, reject) => {
-    canvas.toBlob(
-      (value) => {
-        if (value) resolve(value);
-        else reject(new Error('Encoding failed'));
-      },
-      task.jpegQuality === undefined ? 'image/png' : 'image/jpeg',
-      (task.jpegQuality ?? 85) / 100,
-    );
-  });
-  return new Uint8Array(await blob.arrayBuffer());
+  const encode = async (w: number, h: number) => {
+    signal.throwIfAborted();
+    const target =
+      w === width && h === height ? canvas : document.createElement('canvas');
+    if (target !== canvas) {
+      target.width = w;
+      target.height = h;
+      const scaled = target.getContext('2d');
+      if (!scaled) throw new Error('Canvas unavailable');
+      scaled.imageSmoothingQuality = 'high';
+      scaled.drawImage(canvas, 0, 0, w, h);
+    }
+    const blob = await new Promise<Blob>((resolve, reject) => {
+      target.toBlob(
+        (value) => {
+          if (value) resolve(value);
+          else reject(new Error('Encoding failed'));
+        },
+        task.jpegQuality === undefined ? 'image/png' : 'image/jpeg',
+        (task.jpegQuality ?? 85) / 100,
+      );
+    });
+    return new Uint8Array(await blob.arrayBuffer());
+  };
+  return task.jpegQuality === undefined
+    ? encode(width, height)
+    : fitJpeg(canvas, task.maxImageBytes, encode);
 }
 export async function assist(
   pdf: PdfDocuments,

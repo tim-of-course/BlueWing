@@ -6,6 +6,36 @@ import { test } from 'node:test';
 import { Buffer } from 'node:buffer';
 import { URL } from 'node:url';
 import { SourceReads } from './src/reads.ts';
+import { fitJpeg, validJpeg } from '../../src/cloud/jpeg.ts';
+import { createCanvas } from '@napi-rs/canvas';
+
+test('budgeted JPEGs require valid dimensions and byte counts, and bound encoder work', async () => {
+  const expected = { width: 200, height: 100 };
+  const jpeg = async (w, h) =>
+    Uint8Array.from(await createCanvas(w, h).encode('jpeg', 82)).buffer;
+  const full = await jpeg(200, 100);
+  const half = await jpeg(100, 50);
+  assert.ok(validJpeg(full, expected));
+  assert.equal(validJpeg(half, expected), false);
+  assert.ok(validJpeg(half, expected, half.byteLength));
+  assert.equal(validJpeg(half, expected, half.byteLength - 1), false);
+  assert.equal(validJpeg(await jpeg(100, 40), expected, 16384), false);
+  assert.equal(validJpeg(await jpeg(300, 150), expected, 16384), false);
+  assert.equal(validJpeg(await jpeg(10, 5), expected, 16384), false);
+  assert.equal(validJpeg(full.slice(0, -1), expected, 16384), false);
+  const sizes = [];
+  await assert.rejects(
+    fitJpeg({ width: 3000, height: 2000 }, 16384, (w, h) => {
+      sizes.push([w, h]);
+      return Promise.resolve(Buffer.alloc(17000));
+    }),
+    /maxImageBytes/,
+  );
+  assert.equal(sizes.length, 4);
+  for (let i = 1; i < sizes.length; i++) {
+    assert.ok(sizes[i][0] < sizes[i - 1][0] && sizes[i][1] < sizes[i - 1][1]);
+  }
+});
 
 test('source reads isolate equal-sized PDFs, join in-flight reads and recover from incomplete results', async () => {
   const cache = new SourceReads();

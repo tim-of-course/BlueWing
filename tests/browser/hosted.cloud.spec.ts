@@ -167,6 +167,17 @@ test('signed-in editor, browser device, MCP, live sync and reopen share the same
       compute: 'device',
     }),
   ).toMatchObject({ source: 'web', pixelToPage: render.pixelToPage });
+  const fitted = await mcp('sheet_render', {
+    regions: [
+      { sheetId, maxDimension: 2048, maxImageBytes: 16384, jpegQuality: 95 },
+    ],
+    compute: 'device',
+  });
+  expect(fitted.source).toBe('web');
+  expect(fitted.reduced).toBe(true);
+  expect(fitted.imageBytes).toBeGreaterThan(0);
+  expect(fitted.imageBytes).toBeLessThanOrEqual(16384);
+  expect(fitted.width).toBeLessThan(2048);
   await expect(page.getByText(/Review the floor plan/).first()).toBeVisible();
   await page.getByRole('button', { name: 'Swap to agent view' }).click();
   await page.getByRole('button', { name: 'Return to your view' }).click();

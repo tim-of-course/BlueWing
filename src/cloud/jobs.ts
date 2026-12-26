@@ -102,6 +102,7 @@ export interface SheetTask {
   bounds: Box;
   dimension: number;
   jpegQuality?: number;
+  maxImageBytes?: number;
   mode: 'plan' | 'combined' | 'takeoff';
   overlay?: Overlay;
   survey?: Survey;
@@ -188,13 +189,32 @@ export function reuseModel(
     job: { ...job, task: { ...job.task, project } },
   };
 }
-export function frame(bounds: Box, dimension: number) {
+export function frame(
+  bounds: Box,
+  dimension: number,
+  resize?: { sx: number; sy: number; left?: number; top?: number },
+) {
   const scale = dimension / Math.max(bounds.width, bounds.height);
+  const { sx = 1, sy = 1, left = 0, top = 0 } = resize ?? {};
   return {
     bounds,
-    width: Math.ceil(bounds.width * scale),
-    height: Math.ceil(bounds.height * scale),
-    pageToPixel: [scale, 0, 0, scale, -bounds.x * scale, -bounds.y * scale],
-    pixelToPage: [1 / scale, 0, 0, 1 / scale, bounds.x, bounds.y],
+    width: Math.ceil(bounds.width * scale) * sx,
+    height: Math.ceil(bounds.height * scale) * sy,
+    pageToPixel: [
+      scale * sx,
+      0,
+      0,
+      scale * sy,
+      (left - bounds.x * scale) * sx,
+      (top - bounds.y * scale) * sy,
+    ],
+    pixelToPage: [
+      1 / (scale * sx),
+      0,
+      0,
+      1 / (scale * sy),
+      bounds.x - left / scale,
+      bounds.y - top / scale,
+    ],
   };
 }

@@ -2,6 +2,7 @@ import { frame, type Job, type ModelUpdate } from './jobs';
 import { surveyMetadata } from './survey';
 import type { JobSource } from './protocol';
 import { readModelImage } from './model-packet';
+import { jpegSize, validJpeg } from './jpeg';
 
 export type OutputBlock =
   | { type: 'text'; text: string }
@@ -167,13 +168,31 @@ export async function formatJobs<T extends Job | ModelUpdate>(
           throw new OutputLimit(
             'Request smaller crops, fewer images, or use jpegQuality for scans.',
           );
+        const expected = task.survey ?? frame(task.bounds, task.dimension);
+        const pixels =
+          task.maxImageBytes === undefined ? undefined : jpegSize(bytes);
+        if (
+          task.maxImageBytes !== undefined &&
+          (!pixels || !validJpeg(bytes, expected, task.maxImageBytes))
+        )
+          throw new OutputLimit(
+            'Invalid JPEG size. Request a smaller crop or a larger maxImageBytes.',
+          );
         content.push(
           text({
             ...meta,
             mode: task.mode,
+            ...(pixels
+              ? {
+                  imageBytes: bytes.byteLength,
+                  reduced:
+                    pixels.width !== expected.width ||
+                    pixels.height !== expected.height,
+                }
+              : {}),
             sourceId: task.sheet.assetId,
             ...(task.survey
-              ? surveyMetadata(task.survey)
+              ? surveyMetadata(task.survey, pixels)
               : {
                   sheetId: task.sheet.id,
                   pageIndex: task.sheet.pageIndex,
@@ -185,7 +204,17 @@ export async function formatJobs<T extends Job | ModelUpdate>(
                     0,
                     task.sheet.height,
                   ],
-                  ...frame(task.bounds, task.dimension),
+                  ...frame(
+                    task.bounds,
+                    task.dimension,
+                    pixels
+                      ? {
+                          sx: pixels.width / expected.width,
+                          sy: pixels.height / expected.height,
+                        }
+                      : undefined,
+                  ),
+                  ...pixels,
                 }),
           }),
           {

@@ -98,7 +98,15 @@ const region = {
     .max(95)
     .optional()
     .describe(
-      'Use a smaller JPEG for scans and photos, e.g. 82. Omit for lossless PNG.',
+      'Use JPEG for scans, e.g. 82. Omit both image options for lossless PNG.',
+    ),
+  maxImageBytes: z
+    .int()
+    .min(16384)
+    .max(8000000)
+    .optional()
+    .describe(
+      'JPEG byte ceiling before base64. May reduce resolution. Use returned pixel transforms.',
     ),
   mode: modes.optional(),
   highlightIds: z.array(key).max(500).optional(),
@@ -126,6 +134,7 @@ function createServer(
   localSearch = false,
   localSurvey = false,
   localClaims = false,
+  localFit = false,
 ) {
   const view = profileName ? toolProfiles[profileName] : undefined;
   const binding = view && actor.projectId;
@@ -329,6 +338,12 @@ function createServer(
     );
     const local =
       bridge &&
+      (localFit ||
+        (args.maxImageBytes === undefined &&
+          !(
+            Array.isArray(args.regions) &&
+            args.regions.some((r: Fields) => r.maxImageBytes !== undefined)
+          ))) &&
       (args.kind !== 'search' || localSearch) &&
       (args.kind !== 'survey' || localSurvey) &&
       (!args.claimFirst || localClaims) &&
@@ -664,6 +679,7 @@ function createServer(
       columns: z.int().min(1).max(16).optional(),
       maxDimension: z.int().min(512).max(3072).optional(),
       jpegQuality: region.jpegQuality,
+      maxImageBytes: region.maxImageBytes,
     },
     (args) => execute({ ...args, kind: 'survey' }),
   );
@@ -681,7 +697,7 @@ function createServer(
   );
   tool(
     'sheet_inspect',
-    'Inspect one detail in one call. Get the calibration, embedded labels, exact vector segments, and up to 16 intersecting traces with measurements, groups and assignments at one revision. No image unless you specify maxDimension. The optional image defaults to combined. Limit and near affect PDF segments. Use project_read for more records. Verify scans and obscured lines visually.',
+    'Inspect one detail in one call. Get calibration, embedded labels, exact vector segments and up to 16 intersecting traces with measurements, groups and assignments at one revision. Specify maxDimension or maxImageBytes for an image (combined by default). Limit and near affect PDF segments. Use project_read for more records. Verify scans and obscured lines visually.',
     {
       ...target,
       ...placement,
@@ -1034,6 +1050,8 @@ function createServer(
       inspect: z
         .strictObject({
           maxDimension: z.int().min(64).max(2048).optional(),
+          maxImageBytes: region.maxImageBytes,
+          jpegQuality: region.jpegQuality,
           limit: z.int().min(1).max(100).optional(),
           compute: z.enum(['auto', 'device', 'cloud']).optional(),
         })
@@ -1375,6 +1393,7 @@ export async function mcp(
         request.headers.get('x-bluewing-search-v1') === '1',
         request.headers.get('x-bluewing-survey-v1') === '1',
         request.headers.get('x-bluewing-claims-v1') === '1',
+        request.headers.get('x-bluewing-fit-v1') === '1',
       ),
     { legacy: 'stateless', maxRequestBodySize: 1_500_000 },
   );

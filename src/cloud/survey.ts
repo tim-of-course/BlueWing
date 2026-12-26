@@ -123,39 +123,29 @@ export function labelSurvey(
   });
 }
 
-export function surveyMetadata(grid: Survey) {
-  const { width, height, columns, tiles } = grid;
+export function surveyMetadata(
+  grid: Survey,
+  pixels?: { width: number; height: number },
+) {
+  const { columns, tiles } = grid;
+  const { width, height } = pixels ?? grid;
+  const sx = width / grid.width,
+    sy = height / grid.height;
   return {
     width,
     height,
     columns,
     tiles: tiles.map(({ sheet, left, top, bounds, dimension }, i) => {
-      const cell = frame(bounds, dimension);
-      const scale = dimension / Math.max(bounds.width, bounds.height);
+      const cell = frame(bounds, dimension, { sx, sy, left, top });
       return {
         tile: i + 1,
         sheetId: sheet.id,
-        dimension,
+        dimension:
+          sx === 1 && sy === 1 ? dimension : Math.max(cell.width, cell.height),
         pageIndex: sheet.pageIndex,
-        left,
-        top,
+        left: left * sx,
+        top: top * sy,
         ...cell,
-        pageToPixel: [
-          scale,
-          0,
-          0,
-          scale,
-          left - bounds.x * scale,
-          top - bounds.y * scale,
-        ],
-        pixelToPage: [
-          1 / scale,
-          0,
-          0,
-          1 / scale,
-          bounds.x - left / scale,
-          bounds.y - top / scale,
-        ],
       };
     }),
   };
