@@ -236,6 +236,41 @@ void test('concave boundaries do not create members or tiles across an excluded 
     );
 });
 
+void test('tile columns resume across a notch in order, including at the budget limit', () => {
+  const input = fixture();
+  input.boundary = points([
+    [0, 0],
+    [12, 0],
+    [12, 8],
+    [4, 8],
+    [4, 16],
+    [12, 16],
+    [12, 24],
+    [0, 24],
+  ]);
+  const { pieces, surfaces } = checked(input);
+  const column = surfaces.filter((tile) =>
+    tile.id.startsWith('ceiling/tile/4/'),
+  );
+  assert.deepEqual(
+    column.map((tile) => tile.id),
+    [0, 1, 2, 3, 8, 9, 10, 11].map((row) => `ceiling/tile/4/${String(row)}/0`),
+  );
+  assert.deepEqual(column[5]?.points, [
+    { x: 8, y: 18, z: 9.008 },
+    { x: 10, y: 18, z: 9.008 },
+    { x: 10, y: 20, z: 9.008 },
+    { x: 8, y: 20, z: 9.008 },
+  ]);
+  const limit = surfaces.findIndex((tile) => tile.id === 'ceiling/tile/4/10/0');
+  const partial = generateCeilingGrid({
+    ...input,
+    maxElements: pieces.length + limit,
+  });
+  assert.equal(partial.diagnostics[0]?.code, 'generation-budget');
+  assert.deepEqual(partial.surfaces, surfaces.slice(0, limit));
+});
+
 void test('a notch can split one tile cell into separate material patches without bridging the gap', () => {
   const input = fixture(2, 4);
   input.boundary = points([
