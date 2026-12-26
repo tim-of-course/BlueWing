@@ -357,6 +357,29 @@ test('signed-in editor, browser device, MCP, live sync and reopen share the same
   await modal.getByRole('button', { name: 'Agents', exact: true }).click();
   await modal.getByText('Review agent drafts', { exact: true }).click();
   const review = modal.getByRole('button', { name: 'Review', exact: true });
+  // A successful review can be a revision ahead of the browser. Keep the
+  // revision-bound discard available without enabling a blind approval.
+  await page.route(
+    '**/api/projects/*/proposals/*',
+    async (route) => {
+      const response = await route.fetch();
+      const data = (await response.json()) as { liveRevision: number };
+      await route.fulfill({
+        response,
+        json: { ...data, liveRevision: data.liveRevision + 1 },
+      });
+    },
+    { times: 1 },
+  );
+  await review.click();
+  await expect(modal.getByText(/Preview unavailable/)).toBeVisible();
+  await expect(
+    modal.getByRole('button', { name: 'Apply draft' }),
+  ).toBeDisabled();
+  await modal.getByRole('button', { name: 'Discard draft' }).click();
+  await expect(
+    modal.getByRole('button', { name: 'Confirm discard' }),
+  ).toBeEnabled();
   await review.click();
   await expect(modal.getByLabel('Proposed changes')).toContainText('Partition');
   const compute = modal.getByText('Project compute today', { exact: true });
@@ -1003,6 +1026,53 @@ test('a silent project socket reconnects and catches up without reopening the ed
     await expect.poll(() => received).toBe(n);
   }
   expect(connects).toBe(2);
+  await live.click();
+  await page.getByRole('button', { name: 'Sign out' }).click();
+});
+
+test('socket handshakes alone do not reset failed sync backoff', async ({
+  page,
+  baseURL,
+}) => {
+  const key = String(baseURL).startsWith('https:')
+    ? 'output/test-owner.txt'
+    : 'output/local-owner.txt';
+  const name = 'Sync backoff ' + crypto.randomUUID().slice(0, 6);
+  const reads: number[] = [];
+  await page.clock.install();
+  await page.route(/\/api\/projects\/[a-f0-9-]+\?after=\d+$/, async (route) => {
+    reads.push(Date.now());
+    if (reads.length <= 3) {
+      const limited = reads.length === 3;
+      await route.fulfill({
+        status: limited ? 429 : 503,
+        headers: limited ? { 'retry-after': '60' } : {},
+        json: { error: 'Synthetic sync failure' },
+      });
+    } else await route.continue();
+  });
+  await page.goto('/');
+  await page
+    .getByLabel('Personal access key')
+    .fill((await readFile(key, 'utf8')).trim());
+  await page.getByRole('button', { name: 'Sign in' }).click();
+  await page
+    .getByRole('button', { name: 'Create project', exact: true })
+    .click();
+  await page.getByLabel('Project name', { exact: true }).fill(name);
+  await page.getByRole('button', { name: 'Save', exact: true }).click();
+  await expect.poll(() => reads.length).toBe(3);
+  await expect(
+    page.getByRole('button', { name: 'Reconnecting' }),
+  ).toBeVisible();
+  expect((reads[1] ?? 0) - (reads[0] ?? 0)).toBeGreaterThanOrEqual(700);
+  expect((reads[2] ?? 0) - (reads[1] ?? 0)).toBeGreaterThanOrEqual(1400);
+  await page.clock.fastForward(50_000);
+  expect(reads).toHaveLength(3);
+  await page.clock.fastForward(10_200);
+  await expect.poll(() => reads.length).toBe(4);
+  const live = page.getByRole('button', { name: 'Cloud · Live' });
+  await expect(live).toBeVisible();
   await live.click();
   await page.getByRole('button', { name: 'Sign out' }).click();
 });

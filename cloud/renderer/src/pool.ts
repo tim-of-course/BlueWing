@@ -25,6 +25,9 @@ interface Slot {
 export type Reply =
   { range: Range } | { bytes: Uint8Array } | { error: string };
 
+// A saturated pool can recover without changing the drawing or the crop.
+export class RendererBusy extends Error {}
+
 export class Pool {
   private readonly reads = new SourceReads();
   private slots: Slot[] = [];
@@ -39,7 +42,7 @@ export class Pool {
   ) {
     if (this.queue.length >= 48)
       return Promise.reject<Uint8Array>(
-        new Error('Renderer is busy. Retry shortly.'),
+        new RendererBusy('Renderer is busy. Retry shortly.'),
       );
     return new Promise<Uint8Array>((resolve, reject) => {
       this.queue.push({
@@ -72,6 +75,11 @@ export class Pool {
       if (i < 0) return;
       const item = this.queue[i];
       if (!item) return;
+      if (Date.now() - item.queuedAt > 45_000) {
+        this.queue.splice(i, 1);
+        item.reject(new RendererBusy('Renderer queue expired. Retry shortly.'));
+        continue;
+      }
       let slot = this.slots.find((s) => !s.busy && s.key === item.key);
       // PDFium keeps a bounded range cache even on very large plans.
       // Zero-byte jobs never open a source. They can borrow any idle thread
@@ -100,10 +108,6 @@ export class Pool {
         this.slots.push(slot);
       }
       this.queue.splice(i, 1);
-      if (Date.now() - item.queuedAt > 45_000) {
-        item.reject(new Error('Renderer queue expired. Retry shortly.'));
-        continue;
-      }
       this.start(slot, item);
     }
   }

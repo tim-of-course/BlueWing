@@ -57,7 +57,7 @@ bun run test:platform
 bun x --no-install tsc --noEmit -p cloud
 bun x --no-install tsc --noEmit -p cloud/client
 bun x --no-install tsc --noEmit -p cloud/renderer
-bun test cloud/tests/ledger.test.mjs cloud/tests/sign-in.test.mjs
+bun test cloud/tests/ledger.test.mjs cloud/tests/sign-in.test.mjs cloud/tests/renderer-busy.test.mjs
 node --test cloud/renderer/test.mjs cloud/renderer/heartbeat.test.mjs cloud/scripts/rates.test.mjs
 bun run test:cloud
 ```
@@ -145,6 +145,12 @@ The QA check `node cloud/tests/archive.mjs` saves two tiny estimates and writes 
 ### Compare cold and warm searches
 
 After `scale.mjs --index --pilot` has created a 165-sheet project in the selected QA organization, run `bun scripts/heavy.ts -- node cloud/tests/search-set.mjs`. This creates a temporary synthetic local copy and checks new search terms over loopback, a remote agent with its helper and cloud compute. Add `--network` to skip the file and measure private PDF range downloads. Use `--cold-device` to run the remote helper first. Add `--legacy` if checking an earlier helper without text batching. Run `bun scripts/heavy.ts -- node cloud/tests/mixed.mjs` to check that calculations on a single-slot helper preserve the open large PDF. Use a QA set uploaded with part checksums. A cold cloud run can consume 165 jobs. Run `bun scripts/heavy.ts -- node cloud/renderer/scale.mjs --index --text-first` for a standalone measurement of the ranges PDFium needs to search that entire set.
+
+## Authentication and diagnostics
+
+The guarded `bun run test:cloud` suite includes a browser OAuth client with a temporary loopback callback. Both Chromium and Firefox submit the real sign-in and consent forms. Avoid manually setting Origin for these requests. The separate `auth.mjs` protocol check rejects null and cross-site origins, switches accounts during approval and tests revocation. Run it with and without `--draft` to exercise both refresh-first and resource-first revocation.
+
+The pilot [logs configuration](https://developers.cloudflare.com/workers/observability/logs/workers-logs/) records explicit console events and turns off per-invocation records. Bluewing reports fixed categories and generated source positions for unexpected errors. It avoids copying exception messages, project labels, tokens and request bodies into those reports. Treat platform metadata and third-party runtime logs as sensitive. Keep observability access separate from tenant accounts.
 
 ## Measure usage
 

@@ -21,6 +21,7 @@ import {
   id,
   integer,
   now,
+  diagnostic,
   Problem,
   requireThat,
   requireWrite,
@@ -60,10 +61,7 @@ export async function attempt<T>(
           conflicts: error.conflicts?.slice(0, 8),
         },
       };
-    console.error(
-      'Room operation failed',
-      error instanceof Error ? error.stack : 'Unknown failure',
-    );
+    console.error('Room operation failed', diagnostic(error));
     return {
       ok: false,
       status: 500,

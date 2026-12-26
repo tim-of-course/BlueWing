@@ -19,7 +19,10 @@ const req = async (url, init, expected = 200) => {
         ' ' +
         String(r.status) +
         ' ' +
-        (await r.text()).slice(0, 200),
+        new URL(url).pathname ===
+        '/oauth/token'
+        ? 'Unexpected token response'
+        : (await r.text()).slice(0, 200),
     );
   return r;
 };
@@ -79,6 +82,23 @@ const cookies = page.headers
   .getSetCookie()
   .map((h) => h.split(';')[0])
   .join('; ');
+for (const rejected of ['null', 'https://other.invalid']) {
+  await req(
+    oauth.authorization_endpoint,
+    {
+      method: 'POST',
+      headers: { origin: rejected, cookie: user.cookie + '; ' + cookies },
+      body: new URLSearchParams({
+        handle,
+        member,
+        decision: 'approve',
+        projectId: '*',
+        write: 'yes',
+      }),
+    },
+    403,
+  );
+}
 const changed = await req(
   oauth.authorization_endpoint,
   {
@@ -211,15 +231,41 @@ const rpc = {
     accept: 'application/json, text/event-stream',
   },
 };
-await req(
-  endpoint,
+const deniedResource = async () => {
+  const revoked = await req(
+    endpoint,
+    {
+      ...rpc,
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }),
+    },
+    401,
+  );
+  const challenge = revoked.headers.get('www-authenticate') ?? '';
+  assert.match(challenge, /Bearer .*error="invalid_token"/);
+  assert.equal(
+    challenge.match(/resource_metadata="([^"]+)"/)?.[1],
+    resourceURL,
+  );
+};
+if (draft) await deniedResource();
+const staleRefresh = await req(
+  oauth.token_endpoint,
   {
-    ...rpc,
-    body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }),
+    method: 'POST',
+    body: new URLSearchParams({
+      grant_type: 'refresh_token',
+      client_id: registration.client_id,
+      refresh_token: refreshed.refresh_token,
+      resource: endpoint,
+    }),
   },
-  401,
+  400,
 );
-console.log('Revoked grant denied after refresh.');
+assert.equal((await staleRefresh.json()).error, 'invalid_grant');
+if (!draft) await deniedResource();
+console.log(
+  'Revoked OAuth grant rejected at both the resource and token endpoint.',
+);
 const login = await user.api(
   '/api/members',
   'POST',

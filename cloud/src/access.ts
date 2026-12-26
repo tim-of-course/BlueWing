@@ -135,6 +135,11 @@ export async function signIn(env: Env, request: Request, key: unknown) {
       return { account: caller, cookie: cookie(sid, month) };
     } catch (error) {
       if (!transientDirectoryError(error)) throw error;
+      console.warn(
+        attempt
+          ? 'Sign-in exhausted storage retry'
+          : 'Sign-in retrying storage',
+      );
       if (attempt)
         throw new Problem(
           503,

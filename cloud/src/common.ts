@@ -174,13 +174,37 @@ export function json(data: unknown, status = 200, headers?: HeadersInit) {
   h.set('x-content-type-options', 'nosniff');
   return Response.json(data, { status, headers: h });
 }
+// Only log fixed categories and generated source positions. A database or
+// parser message can contain project text, keys or other request data.
+export function diagnostic(error: unknown) {
+  if (!(error instanceof Error)) return { kind: 'unknown' };
+  const kind =
+    [
+      'D1_ERROR',
+      'D1_EXEC_ERROR',
+      'R2',
+      'Network connection lost',
+      'overloaded',
+      'reset because',
+      'timed out',
+      'exceeded memory',
+    ].find((marker) => error.message.includes(marker)) ??
+    (error instanceof RangeError
+      ? 'range'
+      : error instanceof TypeError
+        ? 'type'
+        : error instanceof SyntaxError
+          ? 'syntax'
+          : 'unexpected');
+  const positions = error.stack
+    ?.match(/\.(?:m?js|ts):\d{1,8}:\d{1,9}/g)
+    ?.slice(0, 4);
+  return { kind, positions };
+}
 export function failure(error: unknown): Response {
   if (error instanceof Problem)
     return json({ error: error.message, details: error.details }, error.status);
-  console.error(
-    'Bluewing request failed',
-    error instanceof Error ? error.stack : 'Unknown error',
-  );
+  console.error('Bluewing request failed', diagnostic(error));
   return json(
     {
       error:

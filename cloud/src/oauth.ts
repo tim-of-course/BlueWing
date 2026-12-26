@@ -1,5 +1,6 @@
 import {
   OAuthProvider,
+  OAuthError,
   AuthorizationError,
   CimdFetchError,
 } from '@cloudflare/workers-oauth-provider';
@@ -37,7 +38,8 @@ function page(content: string, headers = new Headers(), status = 200) {
     'content-security-policy',
     "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'",
   );
-  headers.set('referrer-policy', 'no-referrer');
+  // Preserve Origin on same-origin form POSTs. Omit the referrer at the external callback.
+  headers.set('referrer-policy', 'same-origin');
   headers.set('x-frame-options', 'DENY');
   return new Response(
     `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Connect Bluewing</title>
@@ -157,6 +159,19 @@ async function authorize(env: Env, req: Request) {
   return new Response(null, { status: 302, headers: approved.headers });
 }
 
+// A D1 revoke takes effect immediately, even while a token remains in KV.
+// Only tear down the corresponding provider grant for this validated token.
+async function retireGrant(env: Env, request: Request, credential: string) {
+  const token = request.headers
+    .get('authorization')
+    ?.replace(/^Bearer[\t ]+/i, '');
+  if (!token) return;
+  const summary = await env.OAUTH_PROVIDER.unwrapToken<{ credential?: string }>(
+    token,
+  );
+  if (summary?.grant.props.credential === credential)
+    await env.OAUTH_PROVIDER.revokeGrant(summary.grantId, summary.userId);
+}
 async function protectedApi(request: Request, env: Env, ctx: ExecutionContext) {
   const props = ctx.props as { credential?: string; external?: Actor };
   try {
@@ -167,7 +182,25 @@ async function protectedApi(request: Request, env: Env, ctx: ExecutionContext) {
     await limit(env.API_LIMIT, actor.id);
     return await mcp(env, actor, request, ctx);
   } catch (error) {
-    return failure(error);
+    const response = failure(error);
+    if (response.status === 401 && !props.external && props.credential) {
+      const metadata = new URL(
+        '/.well-known/oauth-protected-resource/mcp',
+        request.url,
+      );
+      response.headers.set(
+        'WWW-Authenticate',
+        'Bearer realm="Bluewing", error="invalid_token", resource_metadata="' +
+          metadata.href +
+          '"',
+      );
+      ctx.waitUntil(
+        retireGrant(env, request, props.credential).catch(() => {
+          console.warn('Provider grant cleanup deferred to refresh.');
+        }),
+      );
+    }
+    return response;
   }
 }
 
@@ -213,6 +246,23 @@ export function provider(origin: string) {
     },
     clientIdMetadataDocumentEnabled: true,
     allowTokenExchangeGrant: false,
+    async tokenExchangeCallback({ env, props, userId }) {
+      // Also check clients that refresh first, before making an MCP call.
+      // The provider revokes its grant on invalid_grant. A temporary storage
+      // failure must not invalidate an otherwise good grant.
+      const { credential } = props as { credential?: string };
+      if (credential) {
+        try {
+          const active = await authenticate(env, 'grant', credential);
+          if (active.id === userId) return;
+        } catch (error) {
+          if (!(error instanceof Problem && error.status === 401)) throw error;
+        }
+      }
+      throw new OAuthError('invalid_grant', {
+        description: 'Access ended. Connect to Bluewing again.',
+      });
+    },
     async resolveExternalToken({ env, token }) {
       if (!token.startsWith('bwm_')) return null;
       try {

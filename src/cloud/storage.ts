@@ -60,6 +60,7 @@ class HostedSession extends ProjectSession {
       return;
     this.timeline = sync.history;
     this.synchronize(sync.snapshot ?? sync.changes ?? []);
+    this.store.synced(this);
     this.store.offerModel(this);
   }
   private queue<T>(operation: () => Promise<T>) {
@@ -87,7 +88,7 @@ class HostedSession extends ProjectSession {
           else this.pending = true;
         }
       } catch (reason) {
-        this.store.lost(reason);
+        if (!this.closed) this.store.lost(reason);
       } finally {
         this.loading = false;
       }
@@ -155,6 +156,7 @@ export class CloudStorage implements ProjectStorage {
   private monitor: ReturnType<typeof heartbeat> | undefined;
   private retryTimer: number | undefined;
   private failures = 0;
+  private limitedUntil = 0;
   private pdf: PdfDocuments | undefined;
   private listeners = new Set<(event: Signal) => void>();
   private device = false;
@@ -244,6 +246,7 @@ export class CloudStorage implements ProjectStorage {
     if (!this.initial || project.id !== this.projectId)
       throw new Error('Open the project first.');
     this.pdf = pdf;
+    this.failures = 0;
     this.current = new HostedSession(project, this, this.initial);
     this.initial = undefined;
     history.replaceState(
@@ -313,6 +316,26 @@ export class CloudStorage implements ProjectStorage {
     this.socket = undefined;
     old?.close();
   }
+  synced(session: HostedSession) {
+    // Opening a socket does not establish that deltas can be applied.
+    // Never clear the backoff on an old project's late response.
+    if (session === this.current && this.ready) this.failures = 0;
+  }
+  private reconnect() {
+    this.disconnect();
+    if (!this.current) return;
+    this.status = 'Reconnecting';
+    this.publish();
+    this.retryTimer = window.setTimeout(
+      () => {
+        this.connect();
+      },
+      Math.max(
+        this.limitedUntil - Date.now(),
+        Math.min(30000, 750 * 2 ** this.failures++),
+      ),
+    );
+  }
   lost(error: unknown) {
     if (
       error instanceof CloudError &&
@@ -323,10 +346,17 @@ export class CloudStorage implements ProjectStorage {
       this.publish();
       return;
     }
-    this.socket?.close();
+    if (error instanceof CloudError && error.status === 429)
+      this.limitedUntil = Date.now() + 60000;
+    // The failed read is already our probe. Do not run it again on close.
+    this.reconnect();
   }
   private connect() {
     if (!this.current || !this.projectId) return;
+    if (this.limitedUntil > Date.now()) {
+      this.reconnect();
+      return;
+    }
     this.disconnect();
     const url = new URL('/api/' + this.path() + '/live', location.origin);
     url.protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
@@ -352,7 +382,6 @@ export class CloudStorage implements ProjectStorage {
           if (this.socket === socket) this.connect();
         },
       );
-      this.failures = 0;
       this.ready = true;
       this.status = 'Live';
       socket.send('survey:1');
@@ -398,19 +427,10 @@ export class CloudStorage implements ProjectStorage {
     };
     socket.onclose = () => {
       if (this.socket !== socket) return;
-      window.clearTimeout(this.retryTimer);
-      this.monitor?.stop();
-      this.monitor = undefined;
-      this.ready = false;
-      this.status = 'Reconnecting';
-      this.publish();
-      this.refresh();
-      this.retryTimer = window.setTimeout(
-        () => {
-          this.connect();
-        },
-        Math.min(30000, 750 * 2 ** this.failures++),
-      );
+      // A failed handshake hides its status. Probe for revoked access.
+      const probe = !this.ready;
+      this.reconnect();
+      if (probe) this.refresh();
     };
   }
   private path() {

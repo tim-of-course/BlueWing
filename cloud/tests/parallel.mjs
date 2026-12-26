@@ -191,7 +191,7 @@ try {
     workId: bulky,
     expectedRevision: 0,
     operationId: uuid(),
-    commands: Array.from({ length: 21 }, (_, i) =>
+    commands: Array.from({ length: 22 }, (_, i) =>
       trace('collision-' + String(i) + '-' + 'a'.repeat(98), 457),
     ),
   });
@@ -202,6 +202,7 @@ try {
   assert.equal(submitted.reports[1].status, 400);
   const one = submitted.reports[0].value;
   assert.equal(one.warnings.length, 20);
+  assert.match(one.warnings.at(-1), /Additional overlaps/);
   const large = await run('work_submit', {
     parallel: true,
     submissions: Array.from({ length: 32 }, () => approved),
@@ -219,7 +220,7 @@ try {
     (await run('work_submit', { submissions: [approved] })).reports[0].value,
     one,
   );
-  assert.equal((await run('project_read', {})).counts.geometries, count + 21);
+  assert.equal((await run('project_read', {})).counts.geometries, count + 22);
   const tooLong = await run(
     'project_edit',
     {

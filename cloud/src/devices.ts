@@ -35,6 +35,7 @@ export interface DeviceRoute {
   deviceOnly: boolean;
   team: boolean;
   small: boolean;
+  modelCharacters?: number;
 }
 const attachment = (socket: WebSocket) =>
   socket.deserializeAttachment() as Attachment;
@@ -43,6 +44,7 @@ const online = (socket: WebSocket) => socket.readyState === WebSocket.OPEN;
 export class Devices {
   private readonly pending = new Map<string, Lease>();
   private readonly work = new Map<string, Promise<DeviceReply | null>>();
+  private queuedModelCharacters = 0;
   private readonly queues = new Map<string, Set<() => void>>();
   constructor(
     private readonly ctx: DurableObjectState,
@@ -190,7 +192,7 @@ export class Devices {
     actor: Actor,
     job: DeviceRequest['job'] | ModelUpdate,
     fingerprint: string,
-    { deviceOnly, team, small }: DeviceRoute,
+    { deviceOnly, team, small, modelCharacters = 0 }: DeviceRoute,
   ): Promise<DeviceReply | null> {
     const key =
       actor.id +
@@ -206,18 +208,22 @@ export class Devices {
     // A short queue is worthwhile when a background helper is already
     // processing a burst. Never let a throttled tab hold up a busy project.
     const hasHelper =
-      !deviceOnly &&
-      small &&
+      !team &&
+      (!deviceOnly || modelCharacters > 0) &&
       this.ctx.getWebSockets('member:' + actor.id).some((socket) => {
         const { device, ready } = attachment(socket);
         return device === 'helper' && ready && online(socket);
       });
+    const weight = !small && (hasHelper || team) ? modelCharacters : 0;
     const result = this.dispatch(
       actor,
       job,
       fingerprint,
-      small ? Date.now() + (deviceOnly ? 3500 : hasHelper ? 1100 : 250) : 0,
+      small || weight > 0
+        ? Date.now() + (deviceOnly ? 3500 : hasHelper ? 1100 : 250)
+        : 0,
       team,
+      weight,
     ).finally(() => {
       this.work.delete(key);
     });
@@ -234,6 +240,7 @@ export class Devices {
     fingerprint: string,
     until: number,
     team: boolean,
+    weight: number,
   ): Promise<DeviceReply | null> {
     // Never lend a coworker's machine or trust their pixels. A helper can stay
     // awake independently of the browser and gets first refusal.
@@ -371,10 +378,16 @@ export class Devices {
     const wait = until - Date.now();
     if (saturated && wait > 0) {
       const line = this.queues.get(queue) ?? new Set<() => void>();
-      if (line.size >= 16) return null;
+      // A quantity review can arrive behind twelve crops. Give it the
+      // same short queue on a helper, but bound the retained model data
+      // across all members and devices of this project.
+      if (line.size >= 16 || this.queuedModelCharacters + weight > 1_000_000)
+        return null;
+      this.queuedModelCharacters += weight;
       this.queues.set(queue, line);
       const ready = await new Promise<boolean>((resolve) => {
         const remove = () => {
+          this.queuedModelCharacters -= weight;
           line.delete(resume);
           if (!line.size) this.queues.delete(queue);
         };
@@ -389,7 +402,8 @@ export class Devices {
         }, wait);
         line.add(resume);
       });
-      if (ready) return this.dispatch(actor, job, fingerprint, until, team);
+      if (ready)
+        return this.dispatch(actor, job, fingerprint, until, team, weight);
     }
     return null;
   }

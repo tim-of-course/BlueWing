@@ -1,7 +1,7 @@
 import { createServer } from 'node:http';
 import { WebSocketServer } from 'ws';
 import type { ComputeTask } from '../../../src/cloud/jobs';
-import { Pool } from './pool';
+import { Pool, RendererBusy } from './pool';
 
 // This port is private to the render object. It has no bucket credentials,
 // project API token, public route, arbitrary file path or Internet access.
@@ -92,6 +92,7 @@ sockets.on('connection', (socket) => {
             socket.send(
               JSON.stringify({
                 error: error instanceof Error ? error.message : 'Render failed',
+                retryable: error instanceof RendererBusy,
               }),
             );
         },

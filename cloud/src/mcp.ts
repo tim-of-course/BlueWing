@@ -26,6 +26,7 @@ import {
   fields,
   id,
   integer,
+  diagnostic,
   Problem,
   requireThat,
   room,
@@ -289,11 +290,7 @@ function createServer(
             };
           const known = error instanceof Problem;
           if (!known)
-            console.error(
-              'MCP tool failure',
-              name,
-              error instanceof Error ? error.stack : 'Unknown',
-            );
+            console.error('MCP tool failure', name, diagnostic(error));
           const failure = {
             status: known ? error.status : 500,
             ...(known && error.status === 429 ? { retryAfterSeconds: 60 } : {}),
@@ -991,7 +988,7 @@ function createServer(
   );
   tool(
     'work_start',
-    'Create 1–32 workspaces on one fixed base. Pass agents with named scopes (* for a whole sheet), or grid to divide one sheet or region. Grid margin adds page units to viewBounds for inspection only. A trace belongs to the bounds containing its bounding box center. Right and lower regions own exact seams. Use queue for work_next and countsOnly to skip listing the assignments. Optional expectedRevision pins the live start.',
+    'Create 1–32 workspaces on one fixed base. Pass agents with named scopes (* for a whole sheet), or grid to divide one sheet or region. Grid margin adds page units to viewBounds for inspection only. A trace belongs to the bounds containing its bounding box center. Right and lower regions own exact seams. Use queue for work_next and countsOnly to skip listing the assignments. Optional expectedRevision pins the live start. A project allows 100 open workspaces including up to 68 proposal-only drafts.',
     {
       ...project,
       operationId: key,

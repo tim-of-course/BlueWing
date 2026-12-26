@@ -22,6 +22,7 @@ import {
   id,
   integer,
   now,
+  Problem,
   requireThat,
   room,
   type Actor,
@@ -501,6 +502,14 @@ export class ProjectRoom extends DurableObject<Env> {
         400,
         'Start 1 to 32 workspaces at once, up to 100 active in a project',
       );
+      // Proposal grants cannot close their own workspaces. Keep one full
+      // batch available for editors across all members and connections.
+      if (actor.draftOnly)
+        requireThat(
+          open.filter((w) => w.proposal).length + requests.length <= 100 - 32,
+          409,
+          'Up to 68 proposals can be open in this project. Ask members to review drafts in Cloud → Agents before starting more.',
+        );
       const order = workCursor(this.ledger) * 32;
       const assigned = requests.map((input, index) => {
         const info = allocate(this.ledger, actor, fields(input), open);
@@ -1104,27 +1113,44 @@ export class WorkRoom extends DurableObject<Env> {
         'Open the editor to review agent drafts.',
       );
       const work = await this.ensure(actor, address);
-      const proposal = await submission(
-        address,
-        work,
-        'review',
-        this.ledger.snapshot(0),
-        this.ledger.session.project,
-      );
-      const common = { work, revision: proposal.revision };
-      const reply = await room(this.env, actor, address.projectId).review(
-        actor,
-        proposal,
-      );
-      if (!reply.ok && reply.status === 409)
-        return { ...common, conflict: reply.message };
-      const { summary } = unwrap(reply);
+      const common = { work, revision: this.ledger.revision ?? 0 };
+      // Authorization and draft ownership are already checked. A comparison
+      // failure must not strand the assignment. Discard still checks the
+      // exact draft revision and queue attempt in the write transaction.
+      const comparison = await attempt(async () => {
+        const proposal = await submission(
+          address,
+          work,
+          'review',
+          this.ledger.snapshot(0),
+          this.ledger.session.project,
+        );
+        const { summary } = unwrap(
+          await room(this.env, actor, address.projectId).review(
+            actor,
+            proposal,
+          ),
+        );
+        return {
+          liveRevision: summary.liveRevision,
+          warnings: summary.warnings,
+          changed: summary.changed,
+          patch: proposal.patch,
+        };
+      });
+      if (comparison.ok) return { ...common, ...comparison.value };
+      if (
+        comparison.status === 401 ||
+        comparison.status === 403 ||
+        comparison.status === 404
+      )
+        throw new Problem(comparison.status, comparison.message);
       return {
         ...common,
-        liveRevision: summary.liveRevision,
-        warnings: summary.warnings,
-        changed: summary.changed,
-        patch: proposal.patch,
+        conflict:
+          comparison.status === 409
+            ? comparison.message
+            : 'This draft could not be compared. Review again before applying it.',
       };
     });
   }

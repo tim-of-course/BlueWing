@@ -2,6 +2,7 @@
 // deliberately declines work. No synthetic result enters project storage.
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
+import { setTimeout as delay } from 'node:timers/promises';
 import { createRequire } from 'node:module';
 import { URL } from 'node:url';
 import { Pilot, call, connect, edit, origin, trace, uuid } from './pilot.mjs';
@@ -108,6 +109,38 @@ try {
   assert.match(rejected.error, /stale/i);
   console.log(
     'A concurrent edit prevented a stale handoff from retrying on a later revision.',
+  );
+  // A small crop can occupy the last helper slot just as the estimator
+  // asks for a much larger quantity review. The review may wait briefly.
+  const held = call(
+    client,
+    'sheet_render',
+    {
+      projectId,
+      compute: 'device',
+      regions: [{ sheetId: 'sheet', maxDimension: 128 }],
+    },
+    true,
+  );
+  const crop = JSON.parse(await moment());
+  assert.equal(crop.job.task.kind, 'image');
+  const waiting = request();
+  await delay(500);
+  const incoming = moment();
+  socket.send(crop.jobId);
+  const second = await Promise.race([incoming, waiting.then(() => null)]);
+  assert.equal((await held).status, 503);
+  assert.ok(
+    second,
+    'Large model was dropped instead of waiting for the helper slot',
+  );
+  assert.ok(second.length > 100_000 && second.length < 1_000_000);
+  const model = JSON.parse(second);
+  assert.equal(model.job.task.kind, 'calculate');
+  socket.send(model.jobId);
+  assert.equal((await waiting).status, 503);
+  console.log(
+    'A full model waited for a crop and reached the single helper slot.',
   );
 } finally {
   socket?.close();

@@ -2,7 +2,7 @@ import { test } from 'bun:test';
 import { Database } from 'bun:sqlite';
 import { readFileSync, readdirSync } from 'node:fs';
 import assert from 'node:assert/strict';
-import { hash } from '../src/common.ts';
+import { diagnostic, hash } from '../src/common.ts';
 import { signIn } from '../src/access.ts';
 
 const key = 'test-login';
@@ -137,3 +137,15 @@ test('unrecognized failures are never retried', () =>
       assert.equal(seen.attempts, 1);
     },
   ));
+
+test('failure categories omit request content and user-controlled error names', () => {
+  const error = new Error('D1_ERROR: private drawing name');
+  error.name = 'private-key';
+  error.stack =
+    'private-key: private drawing name\n    at privateMethod (https://private.host/private.ts:51:71)';
+  assert.deepEqual(diagnostic(error), {
+    kind: 'D1_ERROR',
+    positions: ['.ts:51:71'],
+  });
+  assert.deepEqual(diagnostic('private'), { kind: 'unknown' });
+});

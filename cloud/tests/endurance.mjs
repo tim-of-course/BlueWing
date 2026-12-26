@@ -100,15 +100,14 @@ async function run(i, name, args = {}) {
       if (source) routes[source] = (routes[source] ?? 0) + 1;
       return result;
     } catch (e) {
-      if (
-        retry === 2 ||
-        !/(fetch failed|network|closed|timeout|reset|\b50[0234]\b|temporarily|interrupted)/i.test(
+      // Log a fixed failure category without the request or error body.
+      const category =
+        /(fetch failed|network|closed|timeout|reset|\b50[0234]\b|temporarily|interrupted)/i.exec(
           String(e),
-        )
-      )
-        throw e;
+        )?.[0];
+      if (retry === 2 || !category) throw e;
       totals.retries++;
-      console.log(now(), 'transport retry', i, name, retry + 1);
+      console.log(now(), 'transport retry', i, name, retry + 1, category);
       await delay(1000 * (retry + 1));
       await join(i);
     }

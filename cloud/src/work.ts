@@ -539,6 +539,7 @@ export async function reviewPatch(
         takeoffProject(live, work.takeoffId).geometries,
         proposed,
         replaced,
+        21,
       ).map(
         ({ id, other }) =>
           'Trace ' +
@@ -548,6 +549,12 @@ export async function reviewPatch(
           '. Review for double counting.',
       )
     : [];
+  if (warnings.length > 20) {
+    warnings.length = 20;
+    warnings[19] =
+      (warnings[19] ?? '') +
+      ' Additional overlaps are not shown. Resolve these and review again.';
+  }
   requireThat(
     !proposal.rejectDuplicates || !warnings.length,
     409,

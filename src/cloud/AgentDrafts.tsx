@@ -78,12 +78,13 @@ export default function AgentDrafts(props: {
     run(async () => {
       reset(id);
       const data = await api<DraftReview>(path + '/' + id);
-      if ('conflict' in data || !data.changed) setLoaded({ data });
-      else
-        setLoaded({
-          data,
-          preview: await draftPreview(cloud, projectId, data),
-        });
+      // Keep a revision-bound discard available if the live project
+      // advances while the browser prepares the comparison. Apply still
+      // requires a current, successfully prepared preview.
+      setLoaded({ data });
+      if ('conflict' in data || !data.changed) return;
+      const preview = await draftPreview(cloud, projectId, data);
+      if (active) setLoaded({ data, preview });
     });
   };
   const stale = (view: Loaded) =>
@@ -212,7 +213,11 @@ export default function AgentDrafts(props: {
                       const d = data();
                       return 'conflict' in d
                         ? d.conflict
-                        : 'No changes to apply.';
+                        : d.changed
+                          ? busy()
+                            ? 'Preparing preview…'
+                            : 'Preview unavailable. Review again or discard this draft.'
+                          : 'No changes to apply.';
                     })()}
                   </p>
                 }

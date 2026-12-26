@@ -198,8 +198,34 @@ try {
     text: 'My proposal is ready for review.',
   });
   assert.equal((await owner.api(path)).revision, 4);
+  // A proposal connection cannot discard drafts. One runaway grid should
+  // still leave room for an editor to allocate an entire batch.
+  const batch = (start, size) => ({
+    operationId: uuid(),
+    agents: Array.from({ length: size }, (_, i) =>
+      task('Fixture ' + (start + i)),
+    ),
+  });
+  for (const start of [0, 32]) {
+    const input = batch(start, 32);
+    assert.equal((await command('work_start', input)).work.length, 32);
+  }
+  const last = batch(64, 4);
+  const filled = await command('work_start', last);
+  assert.deepEqual(await command('work_start', last), filled);
+  const excess = batch(68, 1);
+  assert.equal((await command('work_start', excess, true)).status, 409);
+  assert.equal((await owner.api(box)).length, 70);
+  const trusted = await call(lead, 'work_start', {
+    projectId,
+    ...batch(68, 30),
+  });
+  assert.equal(trusted.work.length, 30);
+  assert.equal((await owner.api(box)).length, 100);
+  await owner.api(url(filled.work[0].id) + '/discard', 'POST', decision(0, 4));
+  assert.equal((await command('work_start', batch(98, 1))).work.length, 1);
   console.log(
-    'Proposal-only MCP, isolated queues and draft ownership, stale review rejection, warning check, approval replay and discard passed.',
+    'Proposal-only MCP, isolated queues and draft ownership, stale review rejection, warning check, approval replay, discard and reserved editor slots passed.',
   );
 } finally {
   await Promise.all([agent.close(), lead.close()]);

@@ -11,6 +11,7 @@ import { readModelImage } from '../../src/cloud/model-packet';
 import {
   hash,
   objectKey,
+  diagnostic,
   Problem,
   requireThat,
   room,
@@ -192,6 +193,7 @@ export async function tryUpdate(
       deviceOnly: placement === 'device' || team || actor.noCloudJobs === 1,
       team,
       small: serialized.length <= 100_000,
+      modelCharacters: serialized.length,
     })
     .catch(() => null);
   if (reply && valid(reply.bytes, update.task)) return reply;
@@ -273,6 +275,7 @@ export async function compute(
         deviceOnly: placement === 'device' || team || actor.noCloudJobs === 1,
         team,
         small: serialized.length <= 100_000,
+        modelCharacters: task.kind === 'calculate' ? serialized.length : 0,
       })
       .catch(() => null);
     if (reply && valid(reply.bytes, task)) return reply;
@@ -399,11 +402,7 @@ export class RenderHost extends DurableObject<Env> {
         if (result.webSocket) return result.webSocket;
         await result.body?.cancel();
       } catch (error) {
-        if (i === 34)
-          console.warn(
-            'Renderer unavailable',
-            error instanceof Error ? error.message : 'connection failed',
-          );
+        if (i === 34) console.warn('Renderer unavailable', diagnostic(error));
       }
       await new Promise((resolve) =>
         setTimeout(resolve, Math.min(750, (i + 1) * 100)),
@@ -468,8 +467,13 @@ export class RenderHost extends DurableObject<Env> {
             end: number;
             directory?: boolean;
             error?: string;
+            retryable?: boolean;
           };
-          if (message.error) throw new Problem(422, message.error);
+          if (message.error)
+            throw new Problem(
+              message.retryable === true ? 503 : 422,
+              message.error,
+            );
           if (message.directory && source) {
             const file = await this.env.FILES.get(directoryKey(source)).catch(
               () => null,
