@@ -185,7 +185,10 @@ export async function call(client, name, args = {}, error = false) {
       name + ' ' + JSON.stringify(result.content[0]).slice(0, 450),
     );
   const value = JSON.parse(result.content[0].text);
-  if ((name === 'sheet_render' || name === 'construction_render') && !error)
+  if (
+    ['sheet_render', 'sheet_survey', 'construction_render'].includes(name) &&
+    !error
+  )
     return {
       meta: value,
       image: result.content[1].data,

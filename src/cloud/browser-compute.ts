@@ -1,6 +1,7 @@
 import { paintOverlay } from '../components/canvas/overlay';
 import type { PdfDocuments } from '../pdf/documents';
 import { frame, type ComputeTask, type DeviceRequest } from './jobs';
+import { labelSurvey } from './survey';
 
 function bytes(data: unknown) {
   return new TextEncoder().encode(JSON.stringify(data));
@@ -59,7 +60,7 @@ export async function execute(
     );
     return bytes({ ...text, status: text.text ? 'text' : 'no-text' });
   }
-  const { width, height } = frame(bounds, dimension);
+  const { width, height } = task.survey ?? frame(bounds, dimension);
   if (width < 1 || height < 1 || width > 3073 || height > 3073)
     throw new Error('Invalid dimensions');
   const canvas = document.createElement('canvas');
@@ -67,12 +68,23 @@ export async function execute(
   canvas.height = height;
   const ctx = canvas.getContext('2d');
   if (!ctx) throw new Error('Canvas unavailable');
+  if (task.survey) labelSurvey(ctx, task.survey);
   if (task.mode !== 'takeoff') {
-    const image = await pdf.renderPixels(sheet, bounds, dimension, signal);
-    try {
-      ctx.drawImage(image.bitmap, 0, 0);
-    } finally {
-      image.bitmap.close();
+    const tiles = task.survey?.tiles ?? [
+      { sheet, bounds, dimension, left: 0, top: 0 },
+    ];
+    for (const tile of tiles) {
+      const image = await pdf.renderPixels(
+        tile.sheet,
+        tile.bounds,
+        tile.dimension,
+        signal,
+      );
+      try {
+        ctx.drawImage(image.bitmap, tile.left, tile.top);
+      } finally {
+        image.bitmap.close();
+      }
     }
   } else {
     ctx.fillStyle = '#fff';

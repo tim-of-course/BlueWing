@@ -8,6 +8,7 @@ import {
   overlayReader,
 } from '../../src/cloud/jobs';
 import type { SharedPlan } from '../../src/cloud/protocol';
+import { survey } from '../../src/cloud/survey';
 import type { ProjectSession } from '../../src/core/session';
 import { measureGeometry } from '../../src/core/geometry';
 import { titleBlockRegion } from '../../src/pdf/page-text';
@@ -63,6 +64,9 @@ export function sheetBounds(input: unknown, sheet: Sheet): Box {
       y >= 0 &&
       width > 0 &&
       height > 0 &&
+      x + width > x &&
+      y + height > y &&
+      Number.isFinite(4096 / Math.max(width, height)) &&
       x + width <= sheet.width &&
       y + height <= sheet.height,
     400,
@@ -462,6 +466,62 @@ export function prepare(
 ): Job[] | ModelUpdate {
   const session = ledger.session;
   if (args.kind === 'inspect') return inspectRegion(session, args);
+  if (args.kind === 'survey') {
+    const info = context(session, args);
+    requireThat(
+      Array.isArray(args.regions) &&
+        args.regions.length >= 2 &&
+        args.regions.length <= 16,
+      400,
+      'Choose 2 to 16 regions from one PDF.',
+    );
+    const regions = args.regions.map((row: unknown) => {
+      const item = fields(row);
+      const sheet = sheetFor(session, item);
+      requireThat(
+        !args.titleBlocks || item.bounds === undefined,
+        400,
+        'Choose titleBlocks or individual bounds.',
+      );
+      return {
+        sheet,
+        bounds: args.titleBlocks
+          ? titleBlockRegion(sheet)
+          : sheetBounds(item.bounds, sheet),
+      };
+    });
+    const grid = survey(
+      regions,
+      integer(args.maxDimension ?? 1800, 'maxDimension', 512, 3072),
+      args.columns === undefined
+        ? undefined
+        : integer(args.columns, 'columns', 1, regions.length),
+    );
+    const first = grid.tiles[0];
+    requireThat(
+      first && regions.every((r) => r.sheet.assetId === first.sheet.assetId),
+      400,
+      'Choose regions from one PDF. Group sheets by assetId.',
+    );
+    return [
+      {
+        ...info,
+        task: {
+          kind: 'image',
+          mode: 'plan',
+          sheet: first.sheet,
+          bounds: first.bounds,
+          dimension: first.dimension,
+          survey: grid,
+          ...(args.jpegQuality === undefined
+            ? {}
+            : {
+                jpegQuality: integer(args.jpegQuality, 'jpegQuality', 50, 95),
+              }),
+        },
+      },
+    ];
+  }
   if (args.kind === 'calculate') {
     const job = modelRequest(session, args);
     if (from) {

@@ -163,6 +163,7 @@ async function serve(
     'x-bluewing-local-v1': projectId,
     'x-bluewing-impact-v1': '1',
     'x-bluewing-search-v1': '1',
+    'x-bluewing-survey-v1': '1',
   });
   for (const [name, value] of Object.entries(req.headers)) {
     if (
@@ -210,6 +211,7 @@ async function serve(
       call.method !== 'tools/call' ||
       ![
         'sheet_render',
+        'sheet_survey',
         'sheet_text',
         'sheet_titles',
         'sheet_find',

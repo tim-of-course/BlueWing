@@ -214,6 +214,7 @@ function connect() {
     currentSocket = socket;
     advertise();
     socket.send('batch:text');
+    socket.send('survey:1');
     socket.send('ready:' + String(concurrency));
     console.log(
       'Bluewing is ready for this project with',

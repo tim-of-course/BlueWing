@@ -4,6 +4,7 @@ import {
   type ComputeTask,
   type Job,
   type ModelUpdate,
+  type SheetTask,
 } from '../../src/cloud/jobs';
 import { readModelImage } from '../../src/cloud/model-packet';
 import {
@@ -87,7 +88,7 @@ function jpeg(view: DataView, width: number, height: number) {
 function valid(bytes: ArrayBuffer, task: ComputeTask | ModelUpdate['task']) {
   if (bytes.byteLength > 8_000_000) return false;
   if (task.kind === 'image') {
-    const expected = frame(task.bounds, task.dimension);
+    const expected = task.survey ?? frame(task.bounds, task.dimension);
     const view = new DataView(bytes);
     if (task.jpegQuality !== undefined)
       return jpeg(view, expected.width, expected.height);
@@ -143,6 +144,15 @@ function valid(bytes: ArrayBuffer, task: ComputeTask | ModelUpdate['task']) {
   } catch {
     return false;
   }
+}
+function sourcePage({
+  pageIndex,
+  width,
+  height,
+  rotation,
+  pdfToPage,
+}: SheetTask['sheet']) {
+  return { pageIndex, width, height, rotation, pdfToPage };
 }
 function cacheable(task: ComputeTask) {
   return (
@@ -280,13 +290,18 @@ export async function compute(
     task.kind !== 'calculate' && cacheable(task)
       ? {
           ...task,
-          sheet: {
-            pageIndex: task.sheet.pageIndex,
-            width: task.sheet.width,
-            height: task.sheet.height,
-            rotation: task.sheet.rotation,
-            pdfToPage: task.sheet.pdfToPage,
-          },
+          sheet: sourcePage(task.sheet),
+          ...(task.survey
+            ? {
+                survey: {
+                  ...task.survey,
+                  tiles: task.survey.tiles.map((t) => ({
+                    ...t,
+                    sheet: sourcePage(t.sheet),
+                  })),
+                },
+              }
+            : {}),
         }
       : task;
   const serialized = JSON.stringify(identity);

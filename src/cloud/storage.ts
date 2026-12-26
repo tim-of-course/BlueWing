@@ -337,6 +337,7 @@ export class CloudStorage implements ProjectStorage {
       this.failures = 0;
       this.ready = true;
       this.status = 'Live';
+      socket.send('survey:1');
       this.publish();
       this.visibility();
       if (document.visibilityState !== 'visible') this.refresh();

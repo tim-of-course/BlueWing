@@ -1,4 +1,5 @@
 import { frame, type Job, type ModelUpdate } from './jobs';
+import { surveyMetadata } from './survey';
 import type { JobSource } from './protocol';
 import { readModelImage } from './model-packet';
 
@@ -167,19 +168,23 @@ export async function formatJobs<T extends Job | ModelUpdate>(
         content.push(
           text({
             ...meta,
-            sheetId: task.sheet.id,
             mode: task.mode,
             sourceId: task.sheet.assetId,
-            pageIndex: task.sheet.pageIndex,
-            pdfToPage: task.sheet.pdfToPage ?? [
-              1,
-              0,
-              0,
-              -1,
-              0,
-              task.sheet.height,
-            ],
-            ...frame(task.bounds, task.dimension),
+            ...(task.survey
+              ? surveyMetadata(task.survey)
+              : {
+                  sheetId: task.sheet.id,
+                  pageIndex: task.sheet.pageIndex,
+                  pdfToPage: task.sheet.pdfToPage ?? [
+                    1,
+                    0,
+                    0,
+                    -1,
+                    0,
+                    task.sheet.height,
+                  ],
+                  ...frame(task.bounds, task.dimension),
+                }),
           }),
           {
             type: 'image',

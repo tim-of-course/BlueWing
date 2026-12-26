@@ -16,6 +16,7 @@ interface Attachment {
   ready: boolean;
   capacity: number;
   pages?: boolean;
+  survey?: boolean;
   model?: ModelBase;
   bases?: ModelBase[];
 }
@@ -201,9 +202,10 @@ export class Devices {
       ? (['team'] as const)
       : (['helper', 'web'] as const)) {
       for (const socket of sockets) {
-        const { device, ready, capacity, pages } = attachment(socket);
+        const { device, ready, capacity, pages, survey } = attachment(socket);
         if (device !== source || !ready || !online(socket)) continue;
         if ('additionalPages' in job && !pages) continue;
+        if (job.task.kind === 'image' && job.task.survey && !survey) continue;
         if (
           source === 'web' &&
           job.task.kind === 'image' &&
@@ -349,6 +351,10 @@ export class Devices {
   message(socket: WebSocket, data: string | ArrayBuffer) {
     const current = attachment(socket);
     if (current.device === 'watch') return;
+    if (data === 'survey:1') {
+      socket.serializeAttachment({ ...current, survey: true });
+      return;
+    }
     if (data === 'batch:text' && current.device !== 'web') {
       socket.serializeAttachment({ ...current, pages: true });
       return;

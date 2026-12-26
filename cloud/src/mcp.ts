@@ -118,6 +118,7 @@ function createServer(
   hint?: ModelBase,
   localImpact = false,
   localSearch = false,
+  localSurvey = false,
 ) {
   const server = new McpServer(
     { name: 'bluewing', version: '0.1.0' },
@@ -302,6 +303,7 @@ function createServer(
     const local =
       bridge &&
       (args.kind !== 'search' || localSearch) &&
+      (args.kind !== 'survey' || localSurvey) &&
       ((!review && args.kind !== 'inspect') || localImpact) &&
       args.compute !== 'cloud' &&
       args.compute !== 'team';
@@ -615,6 +617,26 @@ function createServer(
       );
       return execute({ ...args, kind: 'image' });
     },
+  );
+  tool(
+    'sheet_survey',
+    'Compare 2–16 full pages or details from one PDF in one numbered image. Use for scans, title blocks or finding areas to inspect. Plan only. Set maxDimension for the whole grid (default 1800). Numbers follow request order. Each tile maps grid pixels to page units. Use sheet_render for a closer look.',
+    {
+      ...target,
+      ...placement,
+      regions: z
+        .array(z.strictObject({ sheetId: key, bounds: rectangle.optional() }))
+        .min(2)
+        .max(16),
+      titleBlocks: z
+        .boolean()
+        .optional()
+        .describe('Use the lower right quarter of every sheet. Omit bounds.'),
+      columns: z.int().min(1).max(16).optional(),
+      maxDimension: z.int().min(512).max(3072).optional(),
+      jpegQuality: region.jpegQuality,
+    },
+    (args) => execute({ ...args, kind: 'survey' }),
   );
   tool(
     'sheet_text',
@@ -1193,6 +1215,7 @@ export async function mcp(
         hint,
         request.headers.get('x-bluewing-impact-v1') === '1',
         request.headers.get('x-bluewing-search-v1') === '1',
+        request.headers.get('x-bluewing-survey-v1') === '1',
       ),
     { legacy: 'stateless', maxRequestBodySize: 1_500_000 },
   );

@@ -147,6 +147,20 @@ test('signed-in editor, browser device, MCP, live sync and reopen share the same
     caption: 'Review the floor plan',
   });
   expect(render.source).toBe('web');
+  const survey = await mcp('sheet_survey', {
+    regions: [{ sheetId }, { sheetId, bounds: region.bounds }],
+    compute: 'device',
+    columns: 2,
+    maxDimension: 800,
+  });
+  expect(survey).toMatchObject({
+    source: 'web',
+    columns: 2,
+    tiles: [
+      { tile: 1, sheetId },
+      { tile: 2, sheetId, bounds: region.bounds },
+    ],
+  });
   expect(
     await mcp('sheet_render', {
       regions: [{ ...region, jpegQuality: 82 }],

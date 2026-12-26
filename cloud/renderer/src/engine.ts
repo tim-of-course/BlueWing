@@ -11,6 +11,7 @@ import {
   type ModelTask,
 } from '../../../src/cloud/jobs';
 import { calculate } from '../../../src/cloud/calculate';
+import { labelSurvey } from '../../../src/cloud/survey';
 import { renderModel } from '../../../src/cloud/model-image';
 
 Object.assign(globalThis, { Path2D });
@@ -92,17 +93,29 @@ async function perform(task: ComputeTask, size: number) {
       JSON.stringify({ ...value, status: value.text ? 'text' : 'no-text' }),
     );
   }
-  const { width, height } = frame(bounds, dimension);
+  const { width, height } = task.survey ?? frame(bounds, dimension);
   if (width < 1 || height < 1 || width > 4097 || height > 4097)
     throw new Error('Invalid crop');
   const scale = dimension / Math.max(bounds.width, bounds.height);
   const canvas = createCanvas(width, height);
   const ctx = canvas.getContext('2d');
+  if (task.survey) labelSurvey(ctx, task.survey);
   if (task.mode !== 'takeoff') {
-    const pixels = await (
-      await open(size)
-    ).pixels(sheet, bounds, scale, idle, (p) => p);
-    ctx.putImageData(new ImageData(pixels.rgba, width, height), 0, 0);
+    const tiles = task.survey?.tiles ?? [
+      { sheet, bounds, dimension, left: 0, top: 0 },
+    ];
+    for (const tile of tiles) {
+      const ratio =
+        tile.dimension / Math.max(tile.bounds.width, tile.bounds.height);
+      const pixels = await (
+        await open(size)
+      ).pixels(tile.sheet, tile.bounds, ratio, idle, (p) => p);
+      ctx.putImageData(
+        new ImageData(pixels.rgba, pixels.width, pixels.height),
+        tile.left,
+        tile.top,
+      );
+    }
   } else {
     ctx.fillStyle = '#fff';
     ctx.fillRect(0, 0, width, height);

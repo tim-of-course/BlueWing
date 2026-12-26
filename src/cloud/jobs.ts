@@ -1,3 +1,4 @@
+import type { Survey } from './survey';
 import type { Project, Geometry, Sheet, CommandCall } from '../core/types';
 import type { Changes, RevisionChange } from '../core/session';
 import type { SheetAnnotation } from '../core/annotations';
@@ -102,6 +103,7 @@ export interface SheetTask {
   jpegQuality?: number;
   mode: 'plan' | 'combined' | 'takeoff';
   overlay?: Overlay;
+  survey?: Survey;
 }
 export interface ConstructionOptions {
   width: number;
