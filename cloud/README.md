@@ -102,7 +102,7 @@ To test the actual distribution, download `/bluewing-device.zip`, compare its ha
 
 For the three-route comparison set `BLUEWING_SHIFT_ROUTE` to `loopback`, `device` or `cloud` for each guarded run of `shift`. The default `outage` scenario stops and reconnects the helper. Include at least 75 seconds after the cloud run in the usage window to capture the idle tail.
 
-For the large modeled run set `BLUEWING_LENGTH=484`, `BLUEWING_AGENTS=12` and `BLUEWING_ROUNDS=3` before `sustained`. Timings include network and startup. Inspect returned counts and diagnostics, not only elapsed time.
+For the large modeled run set `BLUEWING_LENGTH=484`, `BLUEWING_AGENTS=12` and `BLUEWING_ROUNDS=3` before `sustained`. Timings include network and startup. Inspect the returned counts, diagnostics and elapsed time together.
 
 For a large sparse-read check, use `bun scripts/heavy.ts -- node cloud/renderer/scale.mjs --index` after building the renderer. Omit `--index` to compare the same reader without hints. Add `--pilot` to upload a **348,822,562-byte** synthetic PDF to the selected QA organization, compare the retrieved directory, run the actual helper and verify cloud pixels. With `--pilot --resume` the last uploaded project for that target is reused. Test only in QA. The pilot smoke test retains its project.
 
