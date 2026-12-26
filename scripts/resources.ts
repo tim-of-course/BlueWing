@@ -110,7 +110,9 @@ export function inspectSlot(
         socket.destroy(new BusySlotError('Resource guard did not respond.')),
       Math.max(1, Math.min(2000, deadline - performance.now())),
     );
-    socket.once('close', () => clearTimeout(timer));
+    socket.once('close', () => {
+      clearTimeout(timer);
+    });
     socket.on('error', (error: NodeJS.ErrnoException) => {
       // The previous owner can exit between our failed listen and its reply.
       if (
@@ -133,14 +135,14 @@ export function inspectSlot(
         return;
       }
       try {
-        const reply = JSON.parse(buffer) as SlotReply;
+        const reply = JSON.parse(buffer) as Partial<SlotReply> | null;
         if (
-          typeof reply.authorized === 'boolean' &&
+          typeof reply?.authorized === 'boolean' &&
           typeof reply.owner?.pid === 'number' &&
           typeof reply.owner.command === 'string' &&
           typeof reply.owner.directory === 'string'
         ) {
-          resolve(reply);
+          resolve({ authorized: reply.authorized, owner: reply.owner });
           return;
         }
       } catch {
