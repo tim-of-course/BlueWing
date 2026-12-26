@@ -36,14 +36,18 @@ export async function calculate(
   session = new ProjectSession(task.project),
 ) {
   const { name } = task.command;
-  if (name === 'preview') {
+  if (name === 'preview' || task.impact) {
+    const impact = task.impact
+      ? session.previewImpact(task.impact, task.takeoffId)
+      : undefined;
     const { changed, previewStatus, quantityChanges } =
-      await session.dispatchWithoutProject({
+      impact ??
+      (await session.dispatchWithoutProject({
         ...session.observation,
         ...task.command,
         takeoffId: task.takeoffId,
         origin: 'cli',
-      });
+      }));
     const changes = quantityChanges ?? [];
     const diagnostics = previewStatus?.diagnostics ?? [];
     const { records, total, next } = page(
@@ -55,6 +59,12 @@ export async function calculate(
     const split = Math.max(0, changes.length - task.offset);
     return {
       changed,
+      ...(impact
+        ? {
+            beforeComplete: impact.beforeComplete,
+            beforeConstructionComplete: impact.beforeConstructionComplete,
+          }
+        : {}),
       total,
       next,
       quantityChangeCount: changes.length,

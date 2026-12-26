@@ -26,6 +26,11 @@ export interface DeviceReply {
   bytes: ArrayBuffer;
   modelSync?: 'current' | 'snapshot';
 }
+export interface DeviceRoute {
+  deviceOnly: boolean;
+  team: boolean;
+  small: boolean;
+}
 const attachment = (socket: WebSocket) =>
   socket.deserializeAttachment() as Attachment;
 const online = (socket: WebSocket) => socket.readyState === WebSocket.OPEN;
@@ -103,8 +108,7 @@ export class Devices {
     actor: Actor,
     job: Job,
     fingerprint: string,
-    deviceOnly: boolean,
-    team: boolean,
+    { deviceOnly, team, small }: DeviceRoute,
   ): Promise<DeviceReply | null> {
     const key =
       actor.id +
@@ -117,11 +121,20 @@ export class Devices {
     const pending = this.work.get(key);
     if (pending) return pending;
     if (this.work.size >= 64) return Promise.resolve(null);
+    // A short queue is worthwhile when a background helper is already
+    // processing a burst. Never let a throttled tab hold up a busy project.
+    const hasHelper =
+      !deviceOnly &&
+      small &&
+      this.ctx.getWebSockets('member:' + actor.id).some((socket) => {
+        const { device, ready } = attachment(socket);
+        return device === 'helper' && ready && online(socket);
+      });
     const result = this.dispatch(
       actor,
       job,
       fingerprint,
-      Date.now() + (deviceOnly ? 3500 : 250),
+      small ? Date.now() + (deviceOnly ? 3500 : hasHelper ? 1100 : 250) : 0,
       team,
     ).finally(() => {
       this.work.delete(key);
@@ -250,7 +263,7 @@ export class Devices {
     // Let short bursts drain on the user's machine. No polling and no delay
     // on a cold project with no device. Bound queue memory for large models.
     const wait = until - Date.now();
-    if (saturated && wait > 0 && job.task.kind !== 'calculate') {
+    if (saturated && wait > 0) {
       const line = this.queues.get(queue) ?? new Set<() => void>();
       if (line.size >= 16) return null;
       this.queues.set(queue, line);

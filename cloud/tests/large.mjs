@@ -87,6 +87,41 @@ try {
   console.log(
     'Located a 24 ft partition from a precise stroke through a small region.',
   );
+  const detailArgs = {
+    projectId,
+    sheetId: 'partitions',
+    bounds: { x: 260, y: 300, width: 710, height: 500 },
+    near: { x: 895, y: 400 },
+    axis: 'vertical',
+    minLength: 150,
+  };
+  const detail = await client.callTool({
+    name: 'sheet_inspect',
+    arguments: detailArgs,
+  });
+  assert.ok(!detail.isError, detail.content[0].text.slice(0, 150));
+  assert.equal(detail.content.length, 1);
+  const packet = JSON.parse(detail.content[0].text);
+  assert.deepEqual(packet.data.segments[0], lines.data.segments[0]);
+  assert.match(packet.data.labels.text, /OPEN STUDIO/);
+  assert.ok(packet.traces.some((g) => g.measurement.length.value === 24));
+  assert.ok(packet.groups.length && packet.assignments.length);
+  const illustrated = await client.callTool({
+    name: 'sheet_inspect',
+    arguments: { ...detailArgs, maxDimension: 1000 },
+  });
+  assert.equal(illustrated.content.length, 3);
+  const imageInfo = JSON.parse(illustrated.content[1].text);
+  assert.equal(imageInfo.mode, 'combined');
+  assert.equal(imageInfo.revision, packet.revision);
+  assert.equal(illustrated.content[2].type, 'image');
+  assert.equal(
+    Buffer.from(illustrated.content[2].data, 'base64').readUInt32BE(16),
+    1000,
+  );
+  console.log(
+    'One inspection returned a calibrated 24 ft run, text, vector endpoints and applied assemblies with an optional combined image.',
+  );
   const regions = Array.from({ length: 6 }, (_, i) => ({
     sheetId: 'partitions',
     bounds: { x: 100 + i * 340, y: 250, width: 330, height: 650 },

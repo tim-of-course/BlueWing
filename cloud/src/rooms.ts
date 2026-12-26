@@ -23,7 +23,7 @@ import {
   type Env,
   type Fields,
 } from './common';
-import { Devices } from './devices';
+import { Devices, type DeviceRoute } from './devices';
 import { append, conversation, paused, unread } from './chat';
 import { attempt, command, Ledger, operation, unwrap } from './ledger';
 import { planView, prepare, query } from './queries';
@@ -391,7 +391,11 @@ export class ProjectRoom extends DurableObject<Env> {
       return { work, base };
     });
   }
-  review(actor: Actor, proposal: Submission) {
+  review(
+    actor: Actor,
+    proposal: Submission,
+    quantities?: { limit: number; offset: number },
+  ) {
     return this.ledger.run(async () => {
       this.checkPause(actor);
       const work = requireWork(this.ledger, actor, proposal.address.workId);
@@ -401,7 +405,7 @@ export class ProjectRoom extends DurableObject<Env> {
         session.previewChanges(proposal.patch),
       );
       const { records } = proposal.patch;
-      return {
+      const summary = {
         workId: work.id,
         agent: work.agent,
         scope: work.scope,
@@ -417,6 +421,33 @@ export class ProjectRoom extends DurableObject<Env> {
           action: r.before ? (r.after ? 'change' : 'delete') : 'add',
         })),
       };
+      const jobs: Job[] = [];
+      if (quantities) {
+        requireThat(
+          !proposal.patch.records.some(
+            (r) =>
+              r.collection === 'takeoffs' &&
+              r.id === work.takeoffId &&
+              !r.after,
+          ),
+          409,
+          'Quantity impact requires the reviewed takeoff to still exist.',
+        );
+        jobs.push({
+          projectId: proposal.address.projectId,
+          revision: summary.liveRevision,
+          takeoffId: work.takeoffId,
+          task: {
+            kind: 'calculate',
+            project: session.project,
+            takeoffId: work.takeoffId,
+            command: { name: 'impact' },
+            impact: proposal.patch,
+            ...quantities,
+          },
+        });
+      }
+      return { summary, jobs };
     });
   }
   merge(actor: Actor, proposal: Submission) {
@@ -488,14 +519,8 @@ export class ProjectRoom extends DurableObject<Env> {
       return Promise.resolve(new Response(null, { status: 400 }));
     return Promise.resolve(this.devices.connect({ id: member, key }, device));
   }
-  device(
-    actor: Actor,
-    job: Job,
-    fingerprint: string,
-    deviceOnly: boolean,
-    team: boolean,
-  ) {
-    return this.devices.run(actor, job, fingerprint, deviceOnly, team);
+  device(actor: Actor, job: Job, fingerprint: string, options: DeviceRoute) {
+    return this.devices.run(actor, job, fingerprint, options);
   }
   override webSocketMessage(ws: WebSocket, data: string | ArrayBuffer) {
     this.devices.message(ws, data);
@@ -565,7 +590,13 @@ export class WorkRoom extends DurableObject<Env> {
       return this.ledger.edit(actor, { ...edit, takeoffId: work.takeoffId });
     });
   }
-  review(actor: Actor, address: Address, expectedRevision: number) {
+  review(
+    actor: Actor,
+    address: Address,
+    expectedRevision: number,
+    expectedLiveRevision?: number,
+    quantities?: { limit: number; offset: number },
+  ) {
     return this.ledger.run(async () => {
       const work = await this.ensure(actor, address);
       const session = this.ledger.session;
@@ -581,8 +612,14 @@ export class WorkRoom extends DurableObject<Env> {
         this.ledger.snapshot(0),
         session.project,
       );
+      if (expectedLiveRevision !== undefined)
+        proposal.expectedLiveRevision = expectedLiveRevision;
       return unwrap(
-        await room(this.env, actor, address.projectId).review(actor, proposal),
+        await room(this.env, actor, address.projectId).review(
+          actor,
+          proposal,
+          quantities,
+        ),
       );
     });
   }

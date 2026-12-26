@@ -5,6 +5,7 @@ type Matrix = NonNullable<Sheet['pdfToPage']>;
 export interface Probe {
   bounds: { x: number; y: number; width: number; height: number };
   near?: Point;
+  includeText?: boolean;
   axis: 'any' | 'horizontal' | 'vertical';
   minLength: number;
   limit: number;
@@ -12,6 +13,7 @@ export interface Probe {
 type Segment = [number, number, number, number];
 export interface LineMatches {
   segments: Segment[];
+  labels?: { text: string; truncated: boolean };
   matched: number;
   more: boolean;
   scanLimited: boolean;
@@ -59,48 +61,34 @@ const round = (v: number) => Math.round(v * 1000) / 1000;
 /** PDFium paths are expressed in object coordinates. Compose nested form
  * matrices with the same PDF-to-page transform used to render this sheet.
  * Raw strokes are clues only, since clip paths and later paint can hide them. */
-export function lines(
+export function indexLines(
   runtime: PdfRuntimeModule,
   page: Ptr,
   sheet: Sheet,
-  probe: Probe,
   check: () => void,
-): LineMatches {
+): LineIndex {
   const fn = runtime.fn,
     mem = runtime.mem;
   const buffer = mem.alloc(24);
   if (!buffer) throw new Error('Could not allocate path coordinates');
   const at = (bytes: number) => (buffer + BigInt(bytes)) as Ptr;
   const read = (index: number) => Number(mem.peek(buffer, 'f32', index * 4));
-  const best: { rank: number; segment: Segment }[] = [];
   let scanned = 0,
-    matched = 0,
     objects = 0,
     scanLimited = false;
+  let values = new Float64Array(4096);
+  let used = 0;
   function consider(a: Point, b: Point) {
-    const x = b.x - a.x,
-      y = b.y - a.y;
-    const length = Math.hypot(x, y);
-    if (!Number.isFinite(length) || length < Math.max(0.001, probe.minLength))
-      return;
-    if (probe.axis === 'horizontal' && Math.abs(y) > length * 0.002) return;
-    if (probe.axis === 'vertical' && Math.abs(x) > length * 0.002) return;
-    if (!intersects(a, b, probe.bounds)) return;
-    matched++;
-    let rank = -length;
-    if (probe.near) {
-      const dx = probe.near.x - a.x,
-        dy = probe.near.y - a.y;
-      const t = Math.max(0, Math.min(1, (dx * x + dy * y) / (length * length)));
-      rank = Math.hypot(dx - t * x, dy - t * y);
+    if (a.x === b.x && a.y === b.y) return;
+    if (used === values.length) {
+      const next = new Float64Array(used * 2);
+      next.set(values);
+      values = next;
     }
-    if (best.length >= probe.limit && rank >= (best.at(-1)?.rank ?? Infinity))
-      return;
-    const segment: Segment = [round(a.x), round(a.y), round(b.x), round(b.y)];
-    let i = best.length;
-    while (i > 0 && rank < (best[i - 1]?.rank ?? -Infinity)) i--;
-    best.splice(i, 0, { rank, segment });
-    if (best.length > probe.limit) best.pop();
+    values[used++] = a.x;
+    values[used++] = a.y;
+    values[used++] = b.x;
+    values[used++] = b.y;
   }
   function visit(parent: Ptr, basis: Matrix, depth: number) {
     if (depth > 10) {
@@ -169,13 +157,60 @@ export function lines(
     check();
     visit(page, sheet.pdfToPage ?? [1, 0, 0, -1, 0, sheet.height], 0);
     check();
-    return {
-      segments: best.map((v) => v.segment),
-      matched,
-      more: matched > best.length,
-      scanLimited,
-    };
+    return { values: values.slice(0, used), scanLimited };
   } finally {
     mem.free(buffer);
   }
+}
+
+export interface LineIndex {
+  values: Float64Array;
+  scanLimited: boolean;
+}
+export function queryLines(
+  { values, scanLimited }: LineIndex,
+  probe: Probe,
+  check: () => void,
+): LineMatches {
+  const best: { rank: number; segment: Segment }[] = [];
+  let matched = 0;
+  function consider(a: Point, b: Point) {
+    const x = b.x - a.x,
+      y = b.y - a.y;
+    const length = Math.hypot(x, y);
+    if (!Number.isFinite(length) || length < Math.max(0.001, probe.minLength))
+      return;
+    if (probe.axis === 'horizontal' && Math.abs(y) > length * 0.002) return;
+    if (probe.axis === 'vertical' && Math.abs(x) > length * 0.002) return;
+    if (!intersects(a, b, probe.bounds)) return;
+    matched++;
+    let rank = -length;
+    if (probe.near) {
+      const dx = probe.near.x - a.x,
+        dy = probe.near.y - a.y;
+      const t = Math.max(0, Math.min(1, (dx * x + dy * y) / (length * length)));
+      rank = Math.hypot(dx - t * x, dy - t * y);
+    }
+    if (best.length >= probe.limit && rank >= (best.at(-1)?.rank ?? Infinity))
+      return;
+    const segment: Segment = [round(a.x), round(a.y), round(b.x), round(b.y)];
+    let i = best.length;
+    while (i > 0 && rank < (best[i - 1]?.rank ?? -Infinity)) i--;
+    best.splice(i, 0, { rank, segment });
+    if (best.length > probe.limit) best.pop();
+  }
+  check();
+  for (let i = 0; i < values.length; i += 4) {
+    if (i % 8192 === 0) check();
+    consider(
+      { x: values[i] ?? 0, y: values[i + 1] ?? 0 },
+      { x: values[i + 2] ?? 0, y: values[i + 3] ?? 0 },
+    );
+  }
+  return {
+    segments: best.map((v) => v.segment),
+    matched,
+    more: matched > best.length,
+    scanLimited,
+  };
 }

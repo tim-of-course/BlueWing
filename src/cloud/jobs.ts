@@ -1,5 +1,5 @@
 import type { Project, Geometry, Sheet, CommandCall } from '../core/types';
-import type { RevisionChange } from '../core/session';
+import type { Changes, RevisionChange } from '../core/session';
 import type { SheetAnnotation } from '../core/annotations';
 import type { Probe } from '../pdf/vector-lines';
 import type { ViewPreset } from '../three/scene';
@@ -95,6 +95,7 @@ export interface SheetTask {
   probe?: Probe;
   needle?: string;
   titleBlock?: boolean;
+  includeText?: boolean;
   sheet: Sheet;
   bounds: Box;
   dimension: number;
@@ -127,11 +128,13 @@ export interface ModelTask {
   filter?: Record<string, string>;
   detail?: { index: number; field: string };
   render?: ConstructionOptions;
+  impact?: Changes;
 }
 export type ComputeTask = SheetTask | ModelTask;
 export interface Job {
   projectId: string;
   workId?: string;
+  inspection?: Record<string, unknown>;
   revision: number;
   takeoffId: string;
   task: ComputeTask;

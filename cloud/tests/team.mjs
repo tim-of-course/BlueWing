@@ -1,8 +1,16 @@
-import { Pilot, call, connect, origin, sheet, edit, uuid } from './pilot.mjs';
+import {
+  deviceScript,
+  Pilot,
+  call,
+  connect,
+  origin,
+  sheet,
+  edit,
+  uuid,
+} from './pilot.mjs';
 import { spawn } from 'node:child_process';
 import assert from 'node:assert/strict';
 import process from 'node:process';
-import { fileURLToPath, URL } from 'node:url';
 
 const owner = new Pilot(),
   member = new Pilot();
@@ -58,19 +66,11 @@ try {
   assert.equal(res.status, 401);
   const { token } = await member.access(projectId);
   client = await connect(token);
-  device = spawn(
-    process.execPath,
-    [
-      fileURLToPath(new URL('../renderer/build/device.mjs', import.meta.url)),
-      origin,
-      projectId,
-    ],
-    {
-      env: { ...process.env, BLUEWING_MCP_TOKEN: team.token },
-      windowsHide: true,
-      stdio: ['ignore', 'pipe', 'inherit'],
-    },
-  );
+  device = spawn(process.execPath, [deviceScript, origin, projectId], {
+    env: { ...process.env, BLUEWING_MCP_TOKEN: team.token },
+    windowsHide: true,
+    stdio: ['ignore', 'pipe', 'inherit'],
+  });
   await new Promise((resolve, reject) => {
     const timer = setTimeout(
       () => reject(new Error('Team helper failed to connect')),

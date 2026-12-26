@@ -61,14 +61,18 @@ bun run test:cloud
 
 With the two local processes running, use `node cloud/tests/NAME.mjs` for the following integration checks. Each creates synthetic data. For a remote test, set `BLUEWING_URL` to the pilot's HTTPS origin and provision the separate QA users described below. Run sequentially to avoid tripping sign-in protection. These tests write projects, consume storage and can incur charges. Keep QA separate from customer organizations.
 
-| Name                             | Coverage                                                                                                                                                          |
-| -------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `smoke`, `large`                 | Authenticated project, plan details, estimates, 3D, multipart source, crop and cache paths                                                                        |
-| `device`, `bridge`, `team`       | Outbound compute, loopback MCP, multiple agents, team isolation and fallback                                                                                      |
-| `auth`, `tenant`                 | OAuth, consent, permission checks, cross-organization isolation and revocation                                                                                    |
-| `parallel`, `dependencies`, `sustained`          | Pinned concurrent workspaces, conflicts, receipts, merge timing and modeled quantities                                                                            |
-| `wingman`, `watch`               | Private messages and images, pause, long waits, revocation and paginated changes                                                                                  |
-| `wake prepare` and `wake verify` | Run `node cloud/tests/wake.mjs prepare`, restart Wrangler or deploy the next version, then `node cloud/tests/wake.mjs verify`. Tests recovery across checkpoints. |
+| Name                                    | Coverage                                                                                                                                                                                                  |
+| --------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `smoke`, `large`                        | Authenticated project, plan details, estimates, 3D, multipart source, crop and cache paths                                                                                                                |
+| `transfers`                             | Quota reservations, failed import cleanup, ownership checks and protection of published sources                                                                                                           |
+| `shift`                                 | Twelve MCP clients inspect and trace a synthetic plan, lose the personal helper for four rounds, verify quantities, then review and merge. Run with `bun scripts/heavy.ts -- node cloud/tests/shift.mjs`. |
+| `device`, `bridge`, `team`              | Outbound compute, loopback MCP, multiple agents, team isolation and fallback                                                                                                                              |
+| `auth`, `tenant`                        | OAuth, consent, permission checks, cross-organization isolation and revocation                                                                                                                            |
+| `parallel`, `dependencies`, `sustained` | Pinned concurrent workspaces, conflicts, receipts, merge timing and modeled quantities                                                                                                                    |
+| `wingman`, `watch`                      | Private messages and images, pause, long waits, revocation and paginated changes                                                                                                                          |
+| `wake prepare` and `wake verify`        | Run `node cloud/tests/wake.mjs prepare`, restart Wrangler or deploy the next version, then `node cloud/tests/wake.mjs verify`. Tests recovery across checkpoints.                                         |
+
+To test the actual distribution, download `/bluewing-device.zip`, compare its hash to the matching file in `cloud/build/site`, extract to a fresh directory and follow `README.md` there to install the dependencies. Set `BLUEWING_TEST_DEVICE` to the absolute path of the extracted `build/device.mjs` for `device`, `bridge`, `team` or `shift`. Keep any credential files out of that directory.
 
 For the large modeled run set `BLUEWING_LENGTH=484`, `BLUEWING_AGENTS=12` and `BLUEWING_ROUNDS=3` before `sustained`. Timings include network and startup. Inspect returned counts and diagnostics, not only elapsed time.
 

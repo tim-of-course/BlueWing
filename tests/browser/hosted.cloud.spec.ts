@@ -149,6 +149,16 @@ test('signed-in editor, browser device, MCP, live sync and reopen share the same
   expect(locations.sheets).toMatchObject([{ source: 'web', hasText: true }]);
   const lines = await mcp('sheet_lines', { sheetId, compute: 'device' });
   expect(lines.source).toBe('web');
+  const detail = await mcp('sheet_inspect', {
+    sheetId,
+    compute: 'device',
+    limit: 5,
+  });
+  expect(detail).toMatchObject({
+    source: 'web',
+    sheetId,
+    data: { labels: { text: expect.stringMatching(/PLAN/) } },
+  });
   const activeEstimate = await mcp('estimate', {
     name: 'coverage',
     compute: 'device',
@@ -231,6 +241,24 @@ test('signed-in editor, browser device, MCP, live sync and reopen share the same
     workId,
     visibleTraces: 1,
     complete: true,
+  });
+  const impact = await mcp('work_review', {
+    workId,
+    expectedRevision: 1,
+    quantities: true,
+    compute: 'device',
+  });
+  expect(impact).toMatchObject({
+    source: 'web',
+    revision: 1,
+    liveRevision: render.revision,
+    workId,
+    data: {
+      changed: true,
+      quantityChanges: expect.arrayContaining([
+        expect.objectContaining({ before: 0 }),
+      ]),
+    },
   });
   await mcp('work_discard', { workId, operationId: crypto.randomUUID() });
   const result = await mcp('project_edit', {

@@ -179,4 +179,6 @@ test('vector probe composes a nested form, object and display matrix, ignoring f
     { x: 0, y: 0, width: 200, height: 300 },
   );
   assert.deepEqual(rotated.segments, [[40, 26, 40, 106]]);
+  const warm = await query(page, { x: 96, y: 159, width: 40, height: 2 });
+  assert.deepEqual(warm.segments, hit.segments);
 });

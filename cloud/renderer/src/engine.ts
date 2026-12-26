@@ -105,9 +105,13 @@ async function perform(task: ComputeTask, size: number) {
   const { sheet, bounds, dimension } = task;
   if (task.kind === 'lines') {
     if (!task.probe) throw new Error('Missing vector query');
-    return Buffer.from(
-      JSON.stringify(await (await open(size)).lines(sheet, task.probe, idle)),
+    const pdf = await open(size);
+    const lines = await pdf.lines(
+      sheet,
+      { ...task.probe, ...(task.includeText ? { includeText: true } : {}) },
+      idle,
     );
+    return Buffer.from(JSON.stringify(lines));
   }
   if (task.kind === 'text') {
     if (task.needle)

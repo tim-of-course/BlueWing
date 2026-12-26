@@ -111,7 +111,10 @@ async function api(request: Request, env: Env, url: URL) {
   }
   if (path === '/api/projects' && method === 'POST')
     return create(env, actor, request);
-  if (path.startsWith('/api/imports/') && method === 'POST')
+  if (
+    path.startsWith('/api/imports/') &&
+    (method === 'POST' || method === 'DELETE')
+  )
     return importProject(
       env,
       actor,

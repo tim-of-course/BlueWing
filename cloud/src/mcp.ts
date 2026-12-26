@@ -11,9 +11,9 @@ import {
   OutputLimit,
   type Prepared,
 } from '../../src/cloud/results';
-import type { ModelBase } from '../../src/cloud/jobs';
+import type { ModelBase, Job } from '../../src/cloud/jobs';
 import type { JobSource } from '../../src/cloud/protocol';
-import { checkProject, library, listProjects } from './access';
+import { checkProject, checkReader, library, listProjects } from './access';
 import {
   canWrite,
   checkTree,
@@ -97,6 +97,7 @@ function createServer(
   bridge: boolean,
   ctx: ExecutionContext,
   hint?: ModelBase,
+  localImpact = false,
 ) {
   const server = new McpServer(
     { name: 'bluewing', version: '0.1.0' },
@@ -229,7 +230,10 @@ function createServer(
     const head = workspace(env, actor, projectId, workId);
     return { projectId, live, address, head, workId };
   }
-  async function execute(args: Fields): Promise<CallToolResult> {
+  async function execute(
+    args: Fields,
+    review?: { jobs: Job[]; summary: Fields },
+  ): Promise<CallToolResult> {
     const { head, live, workId, address } = objects(args);
     if (args.compute === 'team')
       requireThat(
@@ -242,13 +246,19 @@ function createServer(
       400,
       'Only live views can be shared in Wingman.',
     );
-    const local = bridge && args.compute !== 'cloud' && args.compute !== 'team';
+    const local =
+      bridge &&
+      ((!review && args.kind !== 'inspect') || localImpact) &&
+      args.compute !== 'cloud' &&
+      args.compute !== 'team';
     const from = local && args.kind === 'calculate' ? hint : undefined;
-    const jobs = unwrap(
-      workId
-        ? await head.prepare(actor, address, args, from)
-        : await live.prepare(actor, args, from, local),
-    );
+    const jobs =
+      review?.jobs ??
+      unwrap(
+        workId
+          ? await head.prepare(actor, address, args, from)
+          : await live.prepare(actor, args, from, local),
+      );
     if (!Array.isArray(jobs)) {
       if ('cached' in jobs) {
         ctx.waitUntil(
@@ -281,7 +291,7 @@ function createServer(
       version: 1,
       jobs,
       deviceOnly: args.compute === 'device',
-      ...(workId ? { workId } : {}),
+      ...(review ? { review: review.summary } : workId ? { workId } : {}),
     };
     const routes: JobSource[] = [];
     try {
@@ -289,16 +299,20 @@ function createServer(
         for (let i = 0; i < jobs.length; i++) routes.push('local');
         return { content: [], _meta: { 'bluewing.local/jobs': input } };
       }
+      const started = Date.now();
       const output = await formatJobs(input, async (job) => {
         const result = await compute(
           env,
           actor,
-          workId ? { ...job, workId } : job,
+          workId && !review ? { ...job, workId } : job,
           args.compute,
         );
         routes.push(result.source);
         return result;
       });
+      // A render may outlive the credential or membership that requested it.
+      if (Date.now() - started >= 1000)
+        await checkReader(env, actor, address.projectId);
       const first = jobs[0];
       const block = output.content[0];
       if (
@@ -453,6 +467,20 @@ function createServer(
     'Read the bottom-right title blocks from 1–12 pages. Use the returned region in sheet_render when printed titles are missing or ambiguous. Name verified pages in one sheet.naming.apply command.',
     { ...target, ...placement, sheetIds: z.array(key).min(1).max(12) },
     (args) => execute({ ...args, kind: 'text', titleBlock: true }),
+  );
+  tool(
+    'sheet_inspect',
+    'Inspect one detail in one call. Get the calibration, embedded labels, exact vector segments, and up to 16 intersecting traces with measurements, groups and assignments at one revision. No image unless you specify maxDimension. The optional image defaults to combined. Limit and near affect PDF segments. Use project_read for more records. Verify scans and obscured lines visually.',
+    {
+      ...target,
+      ...placement,
+      ...region,
+      near: z.object({ x: z.number(), y: z.number() }).optional(),
+      axis: z.enum(['any', 'horizontal', 'vertical']).optional(),
+      minLength: z.number().nonnegative().optional(),
+      limit: z.int().min(1).max(100).optional(),
+    },
+    (args) => execute({ ...args, kind: 'inspect' }),
   );
   tool(
     'sheet_lines',
@@ -755,19 +783,39 @@ function createServer(
   }
   tool(
     'work_review',
-    'Check a workspace against the latest project before committing. Returns conflict errors, possible duplicate traces, liveRevision and up to 40 changed record IDs. This does not merge.',
-    { ...project, workId: key, expectedRevision: z.int().nonnegative() },
+    'Check a workspace against live before committing. Returns conflicts, overlap warnings, liveRevision and up to 40 changed IDs. Set quantities true for material changes and diagnostics as if merged now. Pin expectedLiveRevision to page using data.next or to submit. Does not merge.',
+    {
+      ...project,
+      ...placement,
+      ...pagination,
+      workId: key,
+      expectedRevision: z.int().nonnegative(),
+      expectedLiveRevision: z.int().nonnegative().optional(),
+      quantities: z.boolean().optional(),
+    },
     async (args) => {
       const { head, address } = objects(args);
-      return result(
-        unwrap(
-          await head.review(
-            actor,
-            address,
-            integer(args.expectedRevision, 'expectedRevision'),
-          ),
+      requireThat(
+        !args.offset || args.expectedLiveRevision !== undefined,
+        400,
+        'Pin expectedLiveRevision for further pages.',
+      );
+      const review = unwrap(
+        await head.review(
+          actor,
+          address,
+          integer(args.expectedRevision, 'expectedRevision'),
+          args.expectedLiveRevision as number | undefined,
+          args.quantities
+            ? {
+                limit: integer(args.limit ?? 50, 'limit', 1, 150),
+                offset: integer(args.offset ?? 0, 'offset'),
+              }
+            : undefined,
         ),
       );
+      if (!args.quantities) return result(review.summary);
+      return execute(args, review);
     },
   );
   tool(
@@ -857,7 +905,15 @@ export async function mcp(
     ? { workId: found[1] ?? '', revision: Number(found[2]) }
     : undefined;
   const handler = createMcpHandler(
-    () => createServer(env, actor, project !== null, ctx, hint),
+    () =>
+      createServer(
+        env,
+        actor,
+        project !== null,
+        ctx,
+        hint,
+        request.headers.get('x-bluewing-impact-v1') === '1',
+      ),
     { legacy: 'stateless', maxRequestBodySize: 1_500_000 },
   );
   return handler.fetch(request);

@@ -93,6 +93,25 @@ export interface HistoryItem {
   origin: string;
 }
 
+function previewStatus(after: CalculationSnapshot) {
+  return {
+    calculationComplete: after.complete,
+    constructionComplete: after.model.complete,
+    diagnostics: [
+      ...structuredClone(after.model.diagnostics),
+      ...after.outputs
+        .filter((output) => output.modeling === 'estimate' && !output.complete)
+        .flatMap((output) =>
+          output.diagnostics.map((message) => ({
+            assignmentId: output.assignmentId,
+            outputId: output.outputId,
+            message,
+          })),
+        ),
+    ],
+  };
+}
+
 export class ProjectConflictError extends Error {
   readonly code = 'PROJECT_CONFLICT';
   constructor(
@@ -834,6 +853,22 @@ export class ProjectSession {
   previewChanges(patch: Changes): boolean {
     return !!this.#candidate(patch);
   }
+  /** Read-only calculation on a compute device or renderer. The candidate
+   * shares the exact merge rules used by the authoritative project. */
+  previewImpact(patch: Changes, takeoffId: string) {
+    const candidate = this.#candidate(patch);
+    const before = this.calculationFor(takeoffId);
+    const after = candidate
+      ? calculateSnapshot(takeoffProject(candidate, takeoffId))
+      : before;
+    return {
+      changed: !!candidate,
+      quantityChanges: quantityChanges(before, after),
+      beforeComplete: before.complete,
+      beforeConstructionComplete: before.model.complete,
+      previewStatus: previewStatus(after),
+    };
+  }
   /** Save an isolated workspace as one undoable edit. */
   mergeChanges(patch: Changes, actor: string): Promise<boolean> {
     return this.#enqueue(async () => {
@@ -1155,25 +1190,7 @@ export class ProjectSession {
           data,
           changed,
           preview,
-          previewStatus: {
-            calculationComplete: after.complete,
-            constructionComplete: after.model.complete,
-            diagnostics: [
-              ...structuredClone(after.model.diagnostics),
-              ...after.outputs
-                .filter(
-                  (output) =>
-                    output.modeling === 'estimate' && !output.complete,
-                )
-                .flatMap((output) =>
-                  output.diagnostics.map((message) => ({
-                    assignmentId: output.assignmentId,
-                    outputId: output.outputId,
-                    message,
-                  })),
-                ),
-            ],
-          },
+          previewStatus: previewStatus(after),
           quantityChanges: structuredClone(
             quantityChanges(beforePreview ?? this.calculation, after),
           ),

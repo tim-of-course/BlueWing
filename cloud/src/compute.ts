@@ -12,7 +12,7 @@ import {
 } from './common';
 import { attempt, unwrap } from './ledger';
 
-const engineVersion = 'pdfium-1';
+const engineVersion = 'pdfium-2';
 type Provenance = 'helper' | 'web' | 'cloud' | 'cache' | 'team';
 export interface Computed {
   source: Provenance;
@@ -42,13 +42,21 @@ function valid(bytes: ArrayBuffer, task: ComputeTask) {
       return true;
     }
     const value: unknown = JSON.parse(new TextDecoder().decode(bytes));
+    if (task.kind === 'calculate' && task.impact)
+      return (
+        !!value &&
+        typeof value === 'object' &&
+        'quantityChanges' in value &&
+        Array.isArray(value.quantityChanges)
+      );
     if (task.kind === 'lines')
       return (
         !!value &&
         typeof value === 'object' &&
         'segments' in value &&
         Array.isArray(value.segments) &&
-        value.segments.length <= 100
+        value.segments.length <= 100 &&
+        (!task.includeText || 'labels' in value)
       );
     if (task.kind === 'text' && task.needle)
       return (
@@ -107,8 +115,9 @@ export async function compute(
           },
         }
       : task;
+  const serialized = JSON.stringify(identity);
   const fingerprint = await hash(
-    engineVersion + ':' + namespace + ':' + JSON.stringify(identity),
+    engineVersion + ':' + namespace + ':' + serialized,
   );
   const key = `derived/${actor.orgId}/${projectId}/${fingerprint}`;
   const team = placement === 'team';
@@ -118,7 +127,11 @@ export async function compute(
   }
   if (placement !== 'cloud') {
     const reply = await room(env, actor, projectId)
-      .device(actor, job, fingerprint, placement === 'device' || team, team)
+      .device(actor, job, fingerprint, {
+        deviceOnly: placement === 'device' || team,
+        team,
+        small: serialized.length <= 100_000,
+      })
       .catch(() => null);
     if (reply && valid(reply.bytes, task)) return reply;
     requireThat(

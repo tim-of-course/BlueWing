@@ -49,10 +49,22 @@ async function start(
   // Reserve the bytes atomically, including unfinished uploads from other tabs.
   const result = await env.DIRECTORY.prepare(
     `INSERT OR IGNORE INTO assets(project_id,id,name,bytes,creator)
-    SELECT ?,?,?,?,? FROM organizations o WHERE o.id=? AND o.storage_limit>=?+
+    SELECT ?,?,?,?,? FROM organizations o JOIN projects p ON p.org_id=o.id WHERE o.id=? AND p.id=?
+    AND (p.ready=1 OR (p.ready=0 AND p.revision=-1 AND p.creator=?))
+    AND o.storage_limit>=?+
     (SELECT COALESCE(sum(bytes),0) FROM stored_bytes WHERE org_id=o.id)`,
   )
-    .bind(project, asset, name, size, actor.id, actor.orgId, size)
+    .bind(
+      project,
+      asset,
+      name,
+      size,
+      actor.id,
+      actor.orgId,
+      project,
+      actor.id,
+      size,
+    )
     .run();
   if (!result.meta.changes) {
     const row = await findAsset(env, project, asset);
@@ -73,11 +85,15 @@ async function start(
     const upload = await env.FILES.createMultipartUpload(key, {
       httpMetadata: pdfHeaders,
     });
-    await env.DIRECTORY.prepare(
+    const started = await env.DIRECTORY.prepare(
       'UPDATE assets SET upload_id=? WHERE project_id=? AND id=?',
     )
       .bind(upload.uploadId, project, asset)
       .run();
+    if (!started.meta.changes) {
+      await upload.abort();
+      throw new Problem(409, 'Upload cancelled.');
+    }
     return json({ ready: false, partSize }, 201);
   } catch (error) {
     await env.DIRECTORY.prepare(
@@ -195,11 +211,24 @@ export async function assetApi(
     // A completed R2 upload may precede a retry after the D1 response was lost.
     const object = (await env.FILES.head(key)) ?? (await upload.complete(list));
     requireThat(object.size === row.bytes, 409, 'Incomplete PDF upload');
-    await env.DIRECTORY.prepare(
-      'UPDATE assets SET ready=1, upload_id=NULL WHERE project_id=? AND id=? AND upload_id=?',
+    const completed = await env.DIRECTORY.prepare(
+      'UPDATE assets SET ready=1, upload_id=NULL WHERE project_id=? AND id=? AND upload_id=? AND EXISTS (SELECT 1 FROM projects p WHERE p.id=assets.project_id AND p.ready IN (0,1))',
     )
       .bind(project, asset, row.uploadId)
       .run();
+    if (!completed.meta.changes) {
+      const cancelled = await env.DIRECTORY.prepare(
+        'SELECT 1 FROM projects WHERE id=? AND org_id=? AND ready=3 AND revision=-1',
+      )
+        .bind(project, actor.orgId)
+        .first();
+      if (cancelled) await env.FILES.delete(key);
+      requireThat(
+        !cancelled && (await findAsset(env, project, asset))?.ready,
+        409,
+        'Upload was cancelled.',
+      );
+    }
     return json({ ready: true });
   }
   if (!path && request.method === 'DELETE') {

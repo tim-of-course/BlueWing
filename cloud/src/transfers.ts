@@ -3,6 +3,7 @@ import {
   body,
   id,
   json,
+  objectKey,
   requireThat,
   requireWrite,
   room,
@@ -11,6 +12,42 @@ import {
   type Env,
 } from './common';
 import { command, unwrap } from './ledger';
+
+/** Fence a failed import before releasing its reservations. A late cancel
+ * after a lost success response must never affect a published project. Keep
+ * the reserved UUID so a partially initialized room cannot be reused. */
+async function cancelImport(env: Env, actor: Actor, projectId: string) {
+  const result = await env.DIRECTORY.prepare(
+    'UPDATE projects SET ready=3 WHERE id=? AND org_id=? AND creator=? AND revision=-1 AND ready IN (0,3)',
+  )
+    .bind(projectId, actor.orgId, actor.id)
+    .run();
+  requireThat(
+    result.meta.changes === 1,
+    409,
+    'Only your unpublished imports can be cancelled',
+  );
+  const rows = await env.DIRECTORY.prepare(
+    'SELECT id,upload_id AS uploadId FROM assets WHERE project_id=?',
+  )
+    .bind(projectId)
+    .all<{ id: string; uploadId: string | null }>();
+  const keys: string[] = [];
+  for (const asset of rows.results) {
+    const key = objectKey(actor.orgId, projectId, asset.id);
+    keys.push(key);
+    if (asset.uploadId)
+      await env.FILES.resumeMultipartUpload(key, asset.uploadId)
+        .abort()
+        .catch(() => {});
+  }
+  for (let i = 0; i < keys.length; i += 500)
+    await env.FILES.delete(keys.slice(i, i + 500));
+  await env.DIRECTORY.prepare('DELETE FROM assets WHERE project_id=?')
+    .bind(projectId)
+    .run();
+  return json({ cancelled: true });
+}
 
 /** Source uploads target a hidden project until all referenced files and a
  * validated snapshot are durable. Existing projects cannot be replaced. */
@@ -26,6 +63,7 @@ export async function importProject(
     400,
     'Use a fresh project UUID',
   );
+  if (request.method === 'DELETE') return cancelImport(env, actor, projectId);
   const payload = await body(request, 8_000_000);
   const name = str(payload.name, 'project name', 250);
   if (payload.begin === true) {
@@ -41,7 +79,7 @@ export async function importProject(
     .bind(projectId, actor.orgId, actor.id, name)
     .first<{ ready: number; revision: number }>();
   requireThat(row, 409, 'Could not reserve this import');
-  if (row.ready && !payload.begin) return json({ id: projectId, name });
+  if (row.ready === 1 && !payload.begin) return json({ id: projectId, name });
   requireThat(
     row.revision === -1 && row.ready === 0,
     409,
@@ -70,10 +108,15 @@ export async function importProject(
       'Upload every referenced source PDF before publishing',
     );
   unwrap(await room(env, actor, projectId).initialize(project));
-  await env.DIRECTORY.prepare(
-    'UPDATE projects SET revision=0,ready=1,updated=unixepoch() WHERE id=? AND revision=-1',
+  const published = await env.DIRECTORY.prepare(
+    'UPDATE projects SET revision=0,ready=1,updated=unixepoch() WHERE id=? AND revision=-1 AND ready=0',
   )
     .bind(projectId)
     .run();
+  requireThat(
+    published.meta.changes === 1,
+    409,
+    'Import already completed or cancelled. Check the project list.',
+  );
   return json({ id: projectId, name });
 }

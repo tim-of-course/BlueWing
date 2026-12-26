@@ -145,6 +145,66 @@ try {
   await live(trace('unrelated', 40));
   const review = await run('work_review', unchanged);
   assert.equal(review.changed, true);
+  const quantities = await run('work_review', {
+    ...unchanged,
+    quantities: true,
+    compute: 'cloud',
+  });
+  assert.equal(quantities.source, 'cloud');
+  assert.equal(quantities.revision, unchanged.expectedRevision);
+  assert.equal(quantities.liveRevision, review.liveRevision);
+  assert.ok(quantities.liveRevision > quantities.baseRevision);
+  assert.equal((await run('project_read')).revision, review.liveRevision);
+  assert.ok(quantities.data.changed);
+  assert.ok(quantities.data.quantityChangeCount >= 2);
+  assert.ok(!quantities.data.previewStatus.constructionComplete);
+  assert.ok(quantities.data.previewStatus.diagnosticCount > 0);
+  const liveBefore = await run('estimate', { name: 'totals' });
+  const partReview = await run('work_review', {
+    ...unchanged,
+    quantities: true,
+    limit: 1,
+    expectedLiveRevision: review.liveRevision,
+  });
+  assert.equal(partReview.data.next, 1);
+  assert.equal(
+    (
+      await run(
+        'work_review',
+        { ...unchanged, quantities: true, offset: 1 },
+        true,
+      )
+    ).status,
+    400,
+  );
+  const rest = await run('work_review', {
+    ...unchanged,
+    quantities: true,
+    offset: partReview.data.next,
+    expectedLiveRevision: review.liveRevision,
+  });
+  assert.deepEqual(
+    [...partReview.data.quantityChanges, ...rest.data.quantityChanges],
+    quantities.data.quantityChanges,
+  );
+  assert.deepEqual(
+    rest.data.previewStatus.diagnostics,
+    quantities.data.previewStatus.diagnostics,
+  );
+  assert.equal(
+    (
+      await run(
+        'work_review',
+        {
+          ...unchanged,
+          quantities: true,
+          expectedLiveRevision: review.baseRevision,
+        },
+        true,
+      )
+    ).status,
+    409,
+  );
   const { reports } = await run('work_submit', {
     submissions: [
       {
@@ -155,6 +215,17 @@ try {
     ],
   });
   assert.equal(reports[0].value.merged, true);
+  const liveAfter = await run('estimate', { name: 'totals' });
+  for (const change of quantities.data.quantityChanges) {
+    const get = (snapshot) =>
+      snapshot.data.records.find((row) => row.materialId === change.materialId);
+    assert.equal(get(liveBefore).amount, change.before);
+    assert.equal(get(liveAfter).amount, change.after);
+    assert.equal(get(liveAfter).complete, change.complete);
+  }
+  console.log(
+    'Live impact pages matched the committed purchase counts, completeness and diagnostics.',
+  );
   const movedAgain = await start(part(390));
   await live(opening(4));
   await check(movedAgain, /referenced wall/);

@@ -111,44 +111,49 @@ async function importFile(
       sheet.assetId = entry.key;
     }
     await retry(() => api(path, 'POST', { name: project.name, begin: true }));
-    for (const [original, { key, name, length }] of assets) {
-      // Hold one row while R2 accepts its parts. Re-running substr() can read
-      // the complete blob again on every part in SQLite.
-      const query = db.prepare('SELECT data FROM assets WHERE id=?');
-      try {
-        if (!query.bind([original]).step() || !query.pointer)
-          throw new Error('Missing ' + name);
-        const pointer = sqlite.capi.sqlite3_column_blob(query.pointer, 0);
-        if (
-          !pointer ||
-          sqlite.capi.sqlite3_column_bytes(query.pointer, 0) !== length
-        )
-          throw new Error('Cannot read ' + name);
-        await uploadSource(
-          'projects/' + project.id,
-          {
-            id: key,
-            name,
-            length,
-            read(offset, count) {
-              return sqlite.wasm
-                .heap8u()
-                .slice(pointer + offset, pointer + offset + count);
+    try {
+      for (const [original, { key, name, length }] of assets) {
+        // Hold one row while R2 accepts its parts. Re-running substr() can read
+        // the complete blob again on every part in SQLite.
+        const query = db.prepare('SELECT data FROM assets WHERE id=?');
+        try {
+          if (!query.bind([original]).step() || !query.pointer)
+            throw new Error('Missing ' + name);
+          const pointer = sqlite.capi.sqlite3_column_blob(query.pointer, 0);
+          if (
+            !pointer ||
+            sqlite.capi.sqlite3_column_bytes(query.pointer, 0) !== length
+          )
+            throw new Error('Cannot read ' + name);
+          await uploadSource(
+            'projects/' + project.id,
+            {
+              id: key,
+              name,
+              length,
+              read(offset, count) {
+                return sqlite.wasm
+                  .heap8u()
+                  .slice(pointer + offset, pointer + offset + count);
+              },
             },
-          },
-          (status) => {
-            if (status) progress(name + ' · ' + status);
-          },
-        );
-      } finally {
-        query.finalize();
+            (status) => {
+              if (status) progress(name + ' · ' + status);
+            },
+          );
+        } finally {
+          query.finalize();
+        }
       }
+      progress('Saving project…');
+      const receipt = await retry(() =>
+        api<{ id: string; name: string }>(path, 'POST', project),
+      );
+      return { imported: receipt };
+    } catch (error) {
+      await retry(() => api(path, 'DELETE')).catch(() => {});
+      throw error;
     }
-    progress('Saving project…');
-    const receipt = await retry(() =>
-      api<{ id: string; name: string }>(path, 'POST', project),
-    );
-    return { imported: receipt };
   } finally {
     db.close();
   }

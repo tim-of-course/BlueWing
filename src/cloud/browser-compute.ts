@@ -42,7 +42,13 @@ async function execute(
   const { sheet, bounds, dimension } = task;
   if (task.kind === 'lines') {
     if (!task.probe) throw new Error('Missing vector query');
-    return bytes(await pdf.lines(sheet, task.probe, signal));
+    return bytes(
+      await pdf.lines(
+        sheet,
+        { ...task.probe, ...(task.includeText ? { includeText: true } : {}) },
+        signal,
+      ),
+    );
   }
   if (task.kind === 'text') {
     if (task.needle) return bytes(await pdf.find(sheet, task.needle, signal));

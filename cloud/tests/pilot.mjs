@@ -4,13 +4,16 @@ import {
 } from '@modelcontextprotocol/client';
 import { readFileSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
-import { URL } from 'node:url';
+import { fileURLToPath, URL } from 'node:url';
 import assert from 'node:assert/strict';
 import process from 'node:process';
 
 export const url = new URL(process.env.BLUEWING_URL ?? 'http://127.0.0.1:8797');
 export const remote = url.protocol === 'https:';
 export const origin = url.origin;
+export const deviceScript =
+  process.env.BLUEWING_TEST_DEVICE ??
+  fileURLToPath(new URL('../renderer/build/device.mjs', import.meta.url));
 if (remote && !/^bluewing-pilot\.[a-z0-9-]+\.workers\.dev$/.test(url.hostname))
   throw new Error('Expected the pilot deployment');
 if (!remote && !['localhost', '127.0.0.1'].includes(url.hostname))

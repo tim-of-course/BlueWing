@@ -373,6 +373,80 @@ function modelRequest(
   };
 }
 
+/** One bounded context for estimating a detail. The takeoff records stay
+ * separate from the cacheable PDF text and vector data. */
+function inspectRegion(session: ProjectSession, args: Fields): Job[] {
+  const job = prepareOne(session, { ...args, kind: 'lines' });
+  const { task, takeoffId } = job;
+  requireThat(task.kind === 'lines', 400, 'Invalid detail');
+  task.includeText = true;
+  const { sheet, bounds } = task;
+  const view = takeoffProject(session.project, takeoffId);
+  const matches = Object.values(view.geometries).filter(
+    (g) => g.sheetId === sheet.id && intersects(g.points, bounds),
+  );
+  const traces = matches.slice(0, 16).map((g) => ({
+    id: g.id,
+    name: g.name.slice(0, 160),
+    kind: g.kind,
+    pointCount: g.points.length,
+    points: g.points.slice(0, 8),
+    measurement: measureGeometry(view, g),
+  }));
+  const ids = new Set(traces.map((g) => g.id));
+  const groups = Object.values(view.groups).filter((g) =>
+    g.geometryIds.some((id) => ids.has(id)),
+  );
+  const visibleGroups = groups.slice(0, 16).map((g) => ({
+    id: g.id,
+    name: g.name.slice(0, 160),
+    traces: g.geometryIds.filter((id) => ids.has(id)),
+  }));
+  const groupIds = new Set(visibleGroups.map((g) => g.id));
+  const uses = Object.values(view.assignments).filter((a) =>
+    groupIds.has(a.groupId),
+  );
+  job.inspection = {
+    sheetName: sheet.name,
+    width: sheet.width,
+    height: sheet.height,
+    bounds,
+    calibration: sheet.calibration ?? null,
+    traces,
+    traceCount: matches.length,
+    groups: visibleGroups,
+    groupCount: groups.length,
+    assignments: uses.slice(0, 24).map((a) => ({
+      id: a.id,
+      groupId: a.groupId,
+      recipeId: a.recipeId,
+      recipe: view.recipes[a.recipeId]?.name.slice(0, 160),
+      direction: a.direction ?? 'add',
+    })),
+    more:
+      matches.length > traces.length ||
+      groups.length > visibleGroups.length ||
+      uses.length > 24 ||
+      traces.some((g) => g.pointCount > g.points.length),
+    coordinates:
+      'Page units from top left, y down. project_read takes this sheetId and bounds for complete traces.',
+  };
+  const jobs = [job];
+  if (args.maxDimension !== undefined) {
+    const readers = new Map<string, ReturnType<typeof overlayReader>>();
+    if (args.mode !== 'plan' || args.highlightIds || args.showSheetAnnotations)
+      readers.set(takeoffId, overlayReader(view));
+    jobs.push(
+      prepareOne(
+        session,
+        { ...args, kind: 'image', mode: args.mode ?? 'combined' },
+        readers,
+      ),
+    );
+  }
+  return jobs;
+}
+
 /** Resolve the whole batch against one observation. Renders can outlive a later commit. */
 export function prepare(
   ledger: Ledger,
@@ -381,6 +455,7 @@ export function prepare(
   work?: Work,
 ): Job[] | ModelUpdate {
   const session = ledger.session;
+  if (args.kind === 'inspect') return inspectRegion(session, args);
   if (args.kind === 'calculate') {
     const job = modelRequest(session, args);
     if (from) {

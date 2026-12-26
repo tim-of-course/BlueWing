@@ -7,7 +7,13 @@ import {
 import type { Sheet } from '../core/types';
 import { PdfAvailabilityError, PdfiumSource } from './pdfium-source';
 import type { PdfRenderBounds } from './worker-protocol';
-import { lines, type Probe } from './vector-lines';
+import {
+  indexLines,
+  queryLines,
+  type Probe,
+  type LineIndex,
+  type LineMatches,
+} from './vector-lines';
 import {
   pdfTitleBlockBounds,
   titleBlockRegion,
@@ -319,20 +325,59 @@ export class PdfiumDocument {
     }
   }
 
-  lines(sheet: Sheet, probe: Probe, check: Check) {
+  // Imported PDFs are immutable. Cache only completed page scans, never native
+  // handles or the result of a range-miss retry. The transform is part of the key.
+  private vectorIndex = new Map<string, LineIndex>();
+  private vectorBytes = 0;
+  async lines(sheet: Sheet, probe: Probe, check: Check): Promise<LineMatches> {
+    const key = JSON.stringify([
+      sheet.pageIndex,
+      sheet.pdfToPage,
+      sheet.height,
+    ]);
+    const prior = this.vectorIndex.get(key);
     const run = async () => {
+      if (prior && !probe.includeText) return { index: prior };
       const page = await this.page(
         sheet.pageIndex,
         check,
         (pending) => pending,
       );
       try {
-        return lines(this.runtime, page, sheet, probe, check);
+        const index = prior ?? indexLines(this.runtime, page, sheet, check);
+        if (!probe.includeText) return { index };
+        const { text, truncated } = this.readText(
+          page,
+          sheet,
+          check,
+          probe.bounds,
+          4000,
+        );
+        return { index, labels: { text, truncated } };
       } finally {
         this.runtime.fn.FPDF_ClosePage(page);
       }
     };
-    return this.source ? this.source.complete(run, () => {}, check) : run();
+    const { index, labels } = this.source
+      ? await this.source.complete(run, () => {}, check)
+      : await run();
+    const previous = this.vectorIndex.get(key);
+    if (previous) {
+      this.vectorIndex.delete(key);
+      this.vectorBytes -= previous.values.byteLength;
+    }
+    this.vectorIndex.set(key, index);
+    this.vectorBytes += index.values.byteLength;
+    while (this.vectorBytes > 12 * 1024 * 1024 || this.vectorIndex.size > 48) {
+      const entry = this.vectorIndex.entries().next().value;
+      if (!entry) break;
+      this.vectorIndex.delete(entry[0]);
+      this.vectorBytes -= entry[1].values.byteLength;
+    }
+    return {
+      ...queryLines(index, probe, check),
+      ...(labels ? { labels } : {}),
+    };
   }
   find(sheet: Sheet, needle: string, check: Check) {
     if (
@@ -427,8 +472,21 @@ export class PdfiumDocument {
     region: PdfRenderBounds,
     limit: number,
   ): Promise<PageText> {
-    const bounds = pdfTitleBlockBounds(sheet, region);
     const page = await this.page(sheet.pageIndex, check, (pending) => pending);
+    try {
+      return this.readText(page, sheet, check, region, limit);
+    } finally {
+      this.runtime.fn.FPDF_ClosePage(page);
+    }
+  }
+  private readText(
+    page: Ptr,
+    sheet: Sheet,
+    check: Check,
+    region: PdfRenderBounds,
+    limit: number,
+  ): PageText {
+    const bounds = pdfTitleBlockBounds(sheet, region);
     const module = this.runtime.fn,
       memoryAccess = this.runtime.mem;
     let text = NULL_PTR,
@@ -481,7 +539,6 @@ export class PdfiumDocument {
     } finally {
       if (memory) memoryAccess.free(memory);
       if (text) module.FPDFText_ClosePage(text);
-      module.FPDF_ClosePage(page);
     }
   }
 

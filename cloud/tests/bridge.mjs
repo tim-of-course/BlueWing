@@ -1,4 +1,5 @@
 import {
+  deviceScript,
   Pilot,
   uuid,
   call,
@@ -11,7 +12,7 @@ import {
 import assert from 'node:assert/strict';
 import process from 'node:process';
 import { spawn } from 'node:child_process';
-import { fileURLToPath, URL } from 'node:url';
+import { URL } from 'node:url';
 
 const browser = new Pilot();
 await browser.login();
@@ -30,12 +31,7 @@ try {
   await browser.api(base + '/edit', 'POST', edit(0, sheet(assetId)));
   device = spawn(
     process.execPath,
-    [
-      fileURLToPath(new URL('../renderer/build/device.mjs', import.meta.url)),
-      origin,
-      projectId,
-      '--listen=0',
-    ],
+    [deviceScript, origin, projectId, '--listen=0'],
     {
       env: { ...process.env, BLUEWING_MCP_TOKEN: token },
       windowsHide: true,
@@ -142,6 +138,20 @@ try {
   assert.equal(privateHead.data.total, 2);
   assert.equal(live.data.total, 1);
   assert.equal(live.modelSync, 'current');
+  const impact = await run(client, 'work_review', {
+    workId,
+    expectedRevision: 1,
+    quantities: true,
+    compute: 'device',
+  });
+  assert.equal(impact.source, 'local');
+  assert.equal(impact.revision, 1);
+  assert.equal(impact.liveRevision, live.revision);
+  assert.equal(impact.data.changed, true);
+  assert.equal(
+    (await run(second, 'estimate', { workId, name: 'coverage' })).data.total,
+    2,
+  );
   await run(client, 'work_submit', {
     submissions: [{ workId, operationId: uuid(), expectedRevision: 1 }],
   });

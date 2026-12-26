@@ -1,8 +1,16 @@
-import { Pilot, uuid, call, connect, sheet, edit, origin } from './pilot.mjs';
+import {
+  deviceScript,
+  Pilot,
+  uuid,
+  call,
+  connect,
+  sheet,
+  edit,
+  origin,
+} from './pilot.mjs';
 import assert from 'node:assert/strict';
 import process from 'node:process';
 import { spawn } from 'node:child_process';
-import { fileURLToPath, URL } from 'node:url';
 import { once } from 'node:events';
 
 const browser = new Pilot();
@@ -22,19 +30,11 @@ try {
   assert.ok(
     !available.includes('project_edit') && available.includes('sheet_render'),
   );
-  device = spawn(
-    process.execPath,
-    [
-      fileURLToPath(new URL('../renderer/build/device.mjs', import.meta.url)),
-      origin,
-      projectId,
-    ],
-    {
-      env: { ...process.env, BLUEWING_MCP_TOKEN: token },
-      windowsHide: true,
-      stdio: ['ignore', 'pipe', 'inherit'],
-    },
-  );
+  device = spawn(process.execPath, [deviceScript, origin, projectId], {
+    env: { ...process.env, BLUEWING_MCP_TOKEN: token },
+    windowsHide: true,
+    stdio: ['ignore', 'pipe', 'inherit'],
+  });
   await new Promise((resolve, reject) => {
     const timer = setTimeout(
       () => reject(new Error('Device failed to connect')),

@@ -155,6 +155,7 @@ async function serve(
     authorization: 'Bearer ' + token,
     accept: req.headers.accept ?? 'application/json, text/event-stream',
     'x-bluewing-local-v1': projectId,
+    'x-bluewing-impact-v1': '1',
   });
   for (const [name, value] of Object.entries(req.headers)) {
     if (
@@ -205,8 +206,10 @@ async function serve(
         'sheet_titles',
         'sheet_find',
         'sheet_lines',
+        'sheet_inspect',
         'estimate',
         'construction_render',
+        'work_review',
       ].includes(call.params?.name ?? '')
     )
       throw error;

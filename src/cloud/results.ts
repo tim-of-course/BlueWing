@@ -7,6 +7,7 @@ export type OutputBlock =
   | { type: 'image'; mimeType: 'image/png'; data: string };
 export interface Prepared {
   version: 1;
+  review?: Record<string, unknown>;
   jobs: Job[];
   deviceOnly: boolean;
   modelSync?: 'snapshot' | 'base' | 'changes' | 'current';
@@ -103,6 +104,7 @@ export async function formatJobs(
           text({
             ...meta,
             sheetId: task.sheet.id,
+            ...job.inspection,
             feetPerUnit: task.sheet.calibration?.feetPerUnit ?? null,
             format:
               '[x1,y1,x2,y2] in page units. Source strokes may be hidden by clipping or later fills. Verify visually.',
@@ -124,7 +126,7 @@ export async function formatJobs(
       } else if (task.kind === 'text' && task.needle) {
         const { hasText, more, matches } = data as Record<string, unknown>;
         hits.push({ sheetId: task.sheet.id, source, hasText, more, matches });
-      } else content.push(text({ ...meta, data }));
+      } else content.push(text({ ...meta, ...input.review, data }));
     }
   }
   const first = jobs[0];
