@@ -89,16 +89,33 @@ export async function signIn(env: Env, request: Request, key: unknown) {
     env.LOGIN_LIMIT,
     request.headers.get('cf-connecting-ip') ?? 'local',
   );
-  const caller = await authenticate(env, 'login', str(key, 'access key'));
+  const loginKey = str(key, 'access key');
+  const caller = await authenticate(env, 'login', loginKey);
   const sid = secret('bws_');
-  await env.DIRECTORY.batch([
+  // Recovery can revoke credentials while a request is in flight. Only issue
+  // a child credential if its parent is still valid at the time of the write.
+  const [, issued] = await env.DIRECTORY.batch([
     env.DIRECTORY.prepare(
       'DELETE FROM credentials WHERE member_id=? AND expires<=unixepoch()',
     ).bind(caller.id),
     env.DIRECTORY.prepare(
-      "INSERT INTO credentials (id,member_id,kind,digest,label,writable,expires) VALUES (?,?,'session',?,'Web',1,?)",
-    ).bind(uid(), caller.id, await hash(sid), now() + month),
+      `INSERT INTO credentials (id,member_id,kind,digest,label,writable,expires)
+       SELECT ?,member_id,'session',?,'Web',1,? FROM credentials
+       WHERE id=? AND member_id=? AND kind='login' AND digest=? AND expires>unixepoch()`,
+    ).bind(
+      uid(),
+      await hash(sid),
+      now() + month,
+      caller.key,
+      caller.id,
+      await hash(loginKey),
+    ),
   ]);
+  requireThat(
+    issued?.meta.changes === 1,
+    401,
+    'Sign in again with your current access key.',
+  );
   return { account: account(caller), cookie: cookie(sid, month) };
 }
 export async function checkProject(
@@ -232,12 +249,13 @@ export async function issueAccess(
   if (writable || draftOnly) requireWrite(actor);
   const credential = uid();
   const token = kind === 'token' ? secret(computeOnly ? 'bwc_' : 'bwm_') : null;
-  await env.DIRECTORY.prepare(
-    'INSERT INTO credentials(id,member_id,kind,digest,label,project_id,writable,expires,compute_only) VALUES(?,?,?,?,?,?,?,?,?)',
+  const issued = await env.DIRECTORY.prepare(
+    `INSERT INTO credentials(id,member_id,kind,digest,label,project_id,writable,expires,compute_only)
+     SELECT ?,member_id,?,?,?,?,?,?,? FROM credentials
+     WHERE id=? AND member_id=? AND kind='session' AND expires>unixepoch()`,
   )
     .bind(
       credential,
-      actor.id,
       kind,
       token ? await hash(token) : null,
       label,
@@ -245,8 +263,15 @@ export async function issueAccess(
       draftOnly ? 2 : writable ? 1 : 0,
       now() + 3 * month,
       computeOnly ? 1 : 0,
+      actor.key,
+      actor.id,
     )
     .run();
+  requireThat(
+    issued.meta.changes === 1,
+    401,
+    'Sign in again to issue a connection.',
+  );
   return { credential, token };
 }
 export async function library(env: Env, actor: Actor) {

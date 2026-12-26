@@ -144,10 +144,31 @@ The checked-in bindings target the existing pilot. Use a Workers paid account wi
 5. Provision remote verification identities once with `node cloud/scripts/owner.mjs --remote --qa` and `node cloud/scripts/owner.mjs --remote --peer`. These use `output/test-owner.txt` and `output/test-peer.txt`. Keep the owner and QA key files out of logs and source control. Use `BLUEWING_URL` for remote browser and integration tests. Never point a test at another deployment with these keys.
 6. Verify OAuth discovery, an unauthenticated rejection, authenticated live reads, a write and retry, a device job, a cloud render with the tab closed, cross-organization denial and a desktop round trip. Check usage and failures in the Workers dashboard. Roll back incompatible code only when the prior version can read the new state.
 
+## Recover a member or owner key
+
+This operation requires direct [Cloudflare D1 operator access](https://developers.cloudflare.com/d1/cli-commands/). Verify the person's identity and confirm the organization before changing anything. For a lost owner login, use the Cloudflare dashboard or Wrangler from `cloud` to look up the organization and member IDs without selecting credential data.
+
+```sql
+SELECT o.name, o.id AS organization, m.name AS member, m.id, m.role
+FROM organizations o JOIN members m ON m.org_id=o.id
+WHERE m.disabled=0 ORDER BY o.name,m.name
+```
+
+From the root, use the **first command to check** the target. The second command makes the change. Substitute `--local` for a local rehearsal.
+
+```sh
+node cloud/scripts/recover.mjs --remote ORGANIZATION_UUID MEMBER_UUID
+node cloud/scripts/recover.mjs --remote ORGANIZATION_UUID MEMBER_UUID --rotate
+```
+
+The script writes a new private file under `output` before replacing the login digest and expiring the selected person's sessions, OAuth grants, MCP and team keys in [one conditional update](https://developers.cloudflare.com/d1/sql-api/sql-statements/). This includes the owner's integrations if you recover the owner. It does not undo accepted edits, invalidate earlier downloads, stop every in-flight request or review membership changes made with a compromised key. Recheck the member list, review recent changes and revoke any unintended access. The new key lasts one year. Deliver it privately and store it in a password manager. Replace the old key in any export procedure. Recreate just the connections still needed. Keep the identified file if a connection fails mid-operation and check its sign-in before repeating the change. The original bootstrap file is now obsolete.
+
+`node cloud/tests/recover.mjs` checks a new temporary editor account with the configured QA organization. It requires Wrangler access even when testing the hosted Worker. It verifies that a different organization cannot be targeted, the old credentials stop working and the account retains access to the same private draft.
+
 ## Data boundaries and operations
 
 - D1 holds the directory, role and connection records, shared library and storage reservations. The capability to edit is checked on writes. Credential modes in `writable` are 0 for read, 1 for live editing and 2 for proposals only. Only 1 can commit live changes. The project object owns revisions and the authoritative journal. The directory's revision is an index and can lag.
 - A signed-in user can export the saved estimate with source PDFs. Owners can retrieve a specific revision. Test the exported copy by importing under a new ID. This does not back up every organization record, workspace, private message or OAuth grant. Hosted copies share the canonical source object. Preserve that object while any asset or retained revision references it, including copies of copies.
-- Inactive personal keys should be revoked in **Cloud → Agents**. The pilot has no public registration or automatic owner recovery. Preserve the original private key outside the worktree. Do not post owner keys in chat or place them in a URL.
+- Inactive personal keys should be revoked in **Cloud → Agents**. The pilot has no public registration or self-service owner recovery. Preserve the current private key outside the worktree. Do not post owner keys in chat or place them in a URL.
 - A request that times out may have committed. Retry an edit with the exact operation ID and payload. For a conflict, inspect the returned revision and affected records before preparing a new edit. Never clear the journal to resolve a stale edit.
 - The rate limits are per location. Keep the renderer pool bounded and check active container time, Durable Object duration, R2 object operations and total stored bytes. Use a new cache version in `src/compute.ts` when changing trusted source rendering semantics. For CPU work placement and per-device trust, see the [device instructions](renderer/README.md).
