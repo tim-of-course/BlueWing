@@ -17,7 +17,6 @@ import {
   now,
   requireThat,
   room,
-  workspace,
   type Actor,
   type Env,
   type Fields,
@@ -26,6 +25,7 @@ import { Devices, type DeviceRoute } from './devices';
 import { append, conversation, paused, unread } from './chat';
 import { attempt, command, Ledger, operation, unwrap } from './ledger';
 import { planView, prepare, query } from './queries';
+import { advanceWork, pull, workCursor, workPage, type Next } from './queue';
 import {
   active,
   allocate,
@@ -229,13 +229,24 @@ export class ProjectRoom extends DurableObject<Env> {
       return jobs;
     });
   }
-  activity(actor: Actor, after: number, waitSeconds = 0) {
+  activity(
+    actor: Actor,
+    after: number,
+    waitSeconds = 0,
+    filter: {
+      queue?: string | undefined;
+      afterWork?: number | undefined;
+      workOffset?: number | undefined;
+    } = {},
+  ) {
     return attempt(async () => {
       let reason = 'current';
       // Do not hold the edit queue or run an interval while a caller waits.
       if (
         waitSeconds &&
         this.ledger.revision === after &&
+        (filter.afterWork === undefined ||
+          workCursor(this.ledger) === filter.afterWork) &&
         !paused(this.ledger, actor) &&
         !unread(this.ledger, actor)
       ) {
@@ -268,7 +279,7 @@ export class ProjectRoom extends DurableObject<Env> {
         await this.ledger.run(() => ({
           revision: this.ledger.session.observation.expectedRevision,
           edits: this.ledger.recent(after),
-          work: active(this.ledger),
+          ...workPage(this.ledger, actor, filter.queue, filter.workOffset),
           devices: this.devices.status(actor),
           compute: this.usage(),
           reason,
@@ -362,12 +373,15 @@ export class ProjectRoom extends DurableObject<Env> {
       return reply;
     });
   }
-  start(actor: Actor, operationId: string, requests: Fields[]) {
+  start(actor: Actor, operationId: string, requests: Fields[], queue?: string) {
     return this.ledger.run(async () => {
       this.checkPause(actor);
       const projectId = this.ledger.session.observation.projectId;
       await checkWriter(this.env, actor, projectId);
-      const op = await operation(actor, operationId, { start: requests });
+      const op = await operation(actor, operationId, {
+        start: requests,
+        queue,
+      });
       const existing = this.ledger.replay(op) as Work[] | undefined;
       if (existing) return existing;
       const open = active(this.ledger);
@@ -378,17 +392,48 @@ export class ProjectRoom extends DurableObject<Env> {
         400,
         'Start 1 to 32 workspaces at once, up to 100 active in a project',
       );
-      const assigned = requests.map((input) => {
+      const order = workCursor(this.ledger) * 32;
+      const assigned = requests.map((input, index) => {
         const info = allocate(this.ledger, actor, fields(input), open);
+        if (queue)
+          info.ticket = {
+            queue,
+            order: order + index,
+            state: 'pending',
+            attempt: 0,
+            handoffRevision: 0,
+            updated: now(),
+          };
         open.push(info);
         return info;
       });
       this.ledger.commit(actor, op, assigned, () => {
+        advanceWork(this.ledger);
         for (const info of assigned)
           this.ledger.kv.put('work:' + info.id, info);
       });
       this.notify(actor, 'work', 'work.start');
       return assigned;
+    });
+  }
+  next(actor: Actor, operationId: string, input: Next, draftRevision?: number) {
+    return this.ledger.run(async () => {
+      this.checkPause(actor);
+      await checkWriter(
+        this.env,
+        actor,
+        this.ledger.session.observation.projectId,
+      );
+      const op = await operation(actor, operationId, { next: input });
+      const { value, changed } = pull(
+        this.ledger,
+        actor,
+        op,
+        input,
+        draftRevision,
+      );
+      if (changed) this.wake('work', actor.id);
+      return value;
     });
   }
   // Seed from the exact immutable checkpoint, even if other agents have merged since start.
@@ -462,7 +507,7 @@ export class ProjectRoom extends DurableObject<Env> {
       return { summary, jobs };
     });
   }
-  merge(actor: Actor, proposal: Submission) {
+  merge(actor: Actor, proposal: Submission, assignment?: number) {
     return this.ledger.run(async () => {
       this.checkPause(actor);
       const { projectId, workId } = proposal.address;
@@ -472,10 +517,17 @@ export class ProjectRoom extends DurableObject<Env> {
         revision: proposal.revision,
         expectedLiveRevision: proposal.expectedLiveRevision,
         rejectDuplicates: proposal.rejectDuplicates,
+        assignment,
       });
       const prior = this.ledger.replay(op) as Submitted | undefined;
       if (prior) return prior;
       const work = requireWork(this.ledger, actor, workId);
+      requireThat(
+        !work.ticket ||
+          (work.ticket.state === 'ready' && work.ticket.attempt === assignment),
+        409,
+        'Report ready with work_next and submit the current attempt.',
+      );
       const session = this.ledger.session;
       const warnings = await reviewPatch(session.project, work, proposal);
       const merged = await command(() =>
@@ -488,29 +540,52 @@ export class ProjectRoom extends DurableObject<Env> {
         changedRecords: proposal.patch.records.length,
         warnings,
       };
-      this.ledger.commit(actor, op, value, () =>
-        this.ledger.kv.delete('work:' + workId),
-      );
+      this.ledger.commit(actor, op, value, () => {
+        advanceWork(this.ledger);
+        this.ledger.kv.delete('work:' + workId);
+      });
       this.notify(actor, merged ? 'revision' : 'work', 'branch.merge');
       return value;
     });
   }
-  discard(actor: Actor, operationId: string, workId: string) {
+  discard(
+    actor: Actor,
+    operationId: string,
+    workId: string,
+    currentRevision: number,
+    expectedRevision?: number,
+    assignment?: number,
+  ) {
     return this.ledger.run(async () => {
       this.checkPause(actor);
       const projectId = this.ledger.session.observation.projectId;
       await checkWriter(this.env, actor, projectId);
-      const op = await operation(actor, operationId, { discard: workId });
+      const op = await operation(actor, operationId, {
+        discard: workId,
+        expectedRevision,
+        assignment,
+      });
       const prior = this.ledger.replay(op) as { discarded: string } | undefined;
       if (prior) return prior;
-      requireWork(this.ledger, actor, workId, true);
-      const value = this.ledger.commit(actor, op, { discarded: workId }, () =>
-        this.ledger.kv.delete('work:' + workId),
+      const work = requireWork(this.ledger, actor, workId, true);
+      requireThat(
+        !work.ticket ||
+          work.owner !== actor.id ||
+          (assignment === work.ticket.attempt &&
+            expectedRevision === currentRevision),
+        409,
+        'Pass the current attempt and exact draft revision before discarding a queued task.',
       );
+      requireThat(
+        expectedRevision === undefined || currentRevision === expectedRevision,
+        409,
+        'Read the draft again before discarding.',
+      );
+      const value = this.ledger.commit(actor, op, { discarded: workId }, () => {
+        advanceWork(this.ledger);
+        this.ledger.kv.delete('work:' + workId);
+      });
       this.notify(actor, 'work', 'work.discard');
-      this.ctx.waitUntil(
-        workspace(this.env, actor, projectId, workId).retire(),
-      );
       return value;
     });
   }
@@ -593,10 +668,28 @@ export class WorkRoom extends DurableObject<Env> {
       );
     });
   }
-  edit(actor: Actor, address: Address, edit: Edit) {
+  next(actor: Actor, projectId: string, operationId: string, input: Next) {
+    return this.ledger.run(async () => {
+      return unwrap(
+        await room(this.env, actor, projectId).next(
+          actor,
+          operationId,
+          input,
+          this.ledger.revision ?? 0,
+        ),
+      );
+    });
+  }
+  edit(actor: Actor, address: Address, edit: Edit, attempt?: number) {
     return this.ledger.run(async () => {
       const work = await this.ensure(actor, address);
       await checkWriter(this.env, actor, address.projectId);
+      requireThat(
+        !work.ticket ||
+          (work.ticket.state === 'claimed' && attempt === work.ticket.attempt),
+        409,
+        'Only the current queue assignment can edit. Pass the attempt from work_next.',
+      );
       requireThat(
         this.ledger.session.observation.expectedRevision ===
           edit.expectedRevision ||
@@ -659,6 +752,7 @@ export class WorkRoom extends DurableObject<Env> {
     expectedRevision: number,
     expectedLiveRevision?: number,
     rejectDuplicates?: boolean,
+    assignment?: number,
   ) {
     return this.ledger.run(async () => {
       integer(expectedRevision, 'expectedRevision');
@@ -667,6 +761,7 @@ export class WorkRoom extends DurableObject<Env> {
         revision: expectedRevision,
         expectedLiveRevision,
         rejectDuplicates,
+        assignment,
       });
       const prior = this.ledger.replay(op) as Submitted | undefined;
       if (prior) return prior;
@@ -700,6 +795,7 @@ export class WorkRoom extends DurableObject<Env> {
       const reply = await room(this.env, actor, address.projectId).merge(
         actor,
         proposal,
+        assignment,
       );
       if (!reply.ok) this.ledger.kv.delete('submitting');
       const value = unwrap(reply);
@@ -710,8 +806,28 @@ export class WorkRoom extends DurableObject<Env> {
       return value;
     });
   }
-  retire() {
-    return this.ctx.storage.setAlarm(Date.now() + 60_000);
+  discard(
+    actor: Actor,
+    address: Address,
+    operationId: string,
+    expectedRevision?: number,
+    assignment?: number,
+  ) {
+    // A discard waits behind any in-flight save, report or submission.
+    return this.ledger.run(async () => {
+      const value = unwrap(
+        await room(this.env, actor, address.projectId).discard(
+          actor,
+          operationId,
+          address.workId,
+          this.ledger.revision ?? 0,
+          expectedRevision,
+          assignment,
+        ),
+      );
+      await this.ctx.storage.setAlarm(Date.now() + 60_000);
+      return value;
+    });
   }
   override async alarm() {
     await this.ctx.storage.deleteAll();

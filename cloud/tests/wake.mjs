@@ -56,6 +56,27 @@ try {
       operationId: uuid(),
     };
     await run('work_edit', saved);
+    const queue = 'Finish inspections';
+    await run('work_start', {
+      queue,
+      operationId: uuid(),
+      agents: ['C', 'D'].map((scope) => ({
+        agent: scope,
+        takeoffId: 'main',
+        scope,
+        sheetId: 'sheet',
+      })),
+    });
+    const pull = { queue, worker: 'Lead', operationId: uuid() };
+    const issued = await run('work_next', pull);
+    const { workId, attempt } = issued.assignment;
+    await run('work_edit', {
+      workId,
+      attempt,
+      expectedRevision: 0,
+      commands: [trace('resume', 25)],
+      operationId: uuid(),
+    });
     let last;
     for (let i = 1; i < 70; i++) {
       last = edit(i, trace('live-' + String(i), 30 + i));
@@ -63,12 +84,38 @@ try {
       assert.equal(result.revision, i + 1);
     }
     await commit(edit(70, { name: 'history.undo' }));
-    writeFileSync(file, JSON.stringify({ id: projectId, a, b, saved, last }));
+    writeFileSync(
+      file,
+      JSON.stringify({ id: projectId, a, b, saved, last, pull, issued }),
+    );
     console.log(
-      'Saved checkpoint 64, live undo at 71, one edited and one unopened workspace on base 1.',
+      'Saved checkpoint 64, live undo at 71, private drafts, one claimed assignment and a pending task on base 1.',
     );
   } else {
-    const { a, b, saved, last } = project;
+    const { a, b, saved, last, pull, issued } = project;
+    assert.deepEqual(await run('work_next', pull), issued);
+    const next = await run('work_next', {
+      ...pull,
+      operationId: uuid(),
+      report: {
+        workId: issued.assignment.workId,
+        attempt: issued.assignment.attempt,
+        expectedRevision: 1,
+        status: 'ready',
+      },
+    });
+    assert.equal(next.assignment.agent, 'D');
+    assert.equal(next.assignment.baseRevision, 1);
+    assert.equal(next.counts.ready, 1);
+    assert.equal(next.counts.claimed, 1);
+    assert.ok(next.workCursor > issued.workCursor);
+    for (const job of [issued.assignment, next.assignment])
+      await run('work_discard', {
+        workId: job.workId,
+        operationId: uuid(),
+        attempt: job.attempt,
+        expectedRevision: job.agent === 'C' ? 1 : 0,
+      });
     const fresh = await pilot.api(base + '?after=1');
     assert.equal(fresh.revision, 71);
     assert.equal(fresh.snapshot.geometries['live-69'], undefined);
@@ -118,7 +165,7 @@ try {
       ['undo', 'redo', 'edit'],
     );
     console.log(
-      'Restored revision 71, redo, receipts, both drafts and their original bases. Merge applied exactly once.',
+      'Restored revision 71, redo, receipts, both drafts, the queue and their original bases. Merge applied exactly once.',
     );
   }
 } finally {

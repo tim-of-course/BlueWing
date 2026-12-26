@@ -32,6 +32,7 @@ import {
 import { compute, tryUpdate, sourceProjects } from './compute';
 import { readImage } from './chat';
 import { unwrap } from './ledger';
+import type { Next } from './queue';
 import { collections, modelCommands, readCommands } from './queries';
 
 const key = z.string().min(1).max(128);
@@ -674,10 +675,13 @@ function createServer(
   );
   tool(
     'activity',
-    'List claims, compute devices, job counts since midnight UTC, Wingman pause/unread status and up to 100 recent edits. While waiting for a colleague, pass the last revision as after and waitSeconds up to 25. Wakes on a commit, scope change or private message. Local counts bridge handoffs.',
+    'List claims, compute devices, job counts today UTC, pause/unread status and recent edits. Filter to your queue for progress and notes. Use nextWorkOffset as workOffset. Let one coordinator pass revision as after, workCursor as afterWork and waitSeconds up to 25 to wake on a commit, assignment change or private message. Local counts bridge handoffs.',
     {
       ...project,
       after: z.int().nonnegative().optional(),
+      queue: key.optional(),
+      afterWork: z.int().nonnegative().optional(),
+      workOffset: z.int().nonnegative().optional(),
       waitSeconds: z.int().min(0).max(25).optional(),
     },
     async (args) =>
@@ -687,6 +691,14 @@ function createServer(
             actor,
             Number(args.after ?? 0),
             Number(args.waitSeconds ?? 0),
+            {
+              queue:
+                args.queue === undefined
+                  ? undefined
+                  : str(args.queue, 'queue', 80),
+              afterWork: args.afterWork as number | undefined,
+              workOffset: args.workOffset as number | undefined,
+            },
           ),
         ),
       ),
@@ -794,10 +806,11 @@ function createServer(
   );
   tool(
     'work_start',
-    'Create up to 32 isolated workspaces on one fixed base. Give each subagent a work ID at revision 0. Claim named scopes or * for an entire sheet. On one sheet, add non-overlapping bounds to split tracing. Each trace belongs to the area containing its bounding box center. The right or lower area owns exact seams. Use a named scope and sheetId with bounds.',
+    'Create up to 32 workspaces on one fixed base. Give each agent a work ID at revision 0 or set queue to pool tasks for work_next (agent labels the task). Claim named scopes or * for an entire sheet. Split one sheet with non-overlapping bounds, scope and sheetId. A trace belongs to the area containing its bounding box center. The right or lower area owns exact seams.',
     {
       ...project,
       operationId: key,
+      queue: z.string().min(1).max(80).optional(),
       agents: z
         .array(
           z.object({
@@ -817,6 +830,7 @@ function createServer(
           actor,
           id(args.operationId),
           args.agents as Fields[],
+          args.queue === undefined ? undefined : str(args.queue, 'queue', 80),
         ),
       );
       return result({
@@ -825,13 +839,67 @@ function createServer(
     },
     true,
   );
+  tool(
+    'work_next',
+    'Claim the next task in your queue using a unique worker name. Pass assignment.workId, revision and attempt to work_edit. Later report ready for review or blocked with a note and claim another in this same call. Set takeNext false to stop. A coordinator can release a stalled or reviewed attempt using its current draft revision. Release preserves edits. Retry with the identical operationId. Stop on null assignment and let one coordinator watch activity.',
+    {
+      ...project,
+      operationId: key,
+      queue: z.string().min(1).max(80),
+      worker: z.string().min(1).max(80),
+      takeNext: z.boolean().optional(),
+      report: z
+        .object({
+          workId: key,
+          expectedRevision: z.int().nonnegative(),
+          attempt: z.int().positive(),
+          status: z.enum(['ready', 'blocked', 'release']),
+          note: z.string().min(1).max(320).optional(),
+        })
+        .optional(),
+    },
+    async (args) => {
+      const op = id(args.operationId);
+      const report = args.report as Next['report'];
+      const input: Next = {
+        queue: str(args.queue, 'queue', 80),
+        worker: str(args.worker, 'worker', 80),
+        takeNext: args.takeNext !== false,
+        ...(report
+          ? {
+              report: {
+                ...report,
+                workId: id(report.workId),
+                ...(report.note !== undefined
+                  ? { note: str(report.note, 'note', 320) }
+                  : {}),
+              },
+            }
+          : {}),
+      };
+      const { projectId, live, head } = objects({
+        ...args,
+        workId: input.report?.workId,
+      });
+      return result(
+        unwrap(
+          report
+            ? await head.next(actor, projectId, op, input)
+            : await live.next(actor, op, input),
+        ),
+      );
+    },
+    true,
+  );
   for (const branch of [false, true]) {
     tool(
       branch ? 'work_edit' : 'project_edit',
       branch
-        ? 'Save an atomic batch on a private workspace. Pass the exact workspace revision and unique operationId.'
+        ? 'Save an atomic batch on a private workspace. Pass the exact workspace revision, unique operationId and, for queued tasks, the attempt from work_next.'
         : 'Save one atomic live edit batch. Use work_start for parallel work. Reuse an operationId only for an identical retry.',
-      branch ? { ...edit, workId: key } : { ...edit, takeoffId: key },
+      branch
+        ? { ...edit, workId: key, attempt: z.int().positive().optional() }
+        : { ...edit, takeoffId: key },
       async (args) => {
         const { head, live, address } = objects(args);
         const edit = {
@@ -843,7 +911,12 @@ function createServer(
         };
         const saved = unwrap(
           branch
-            ? await head.edit(actor, address, edit)
+            ? await head.edit(
+                actor,
+                address,
+                edit,
+                args.attempt as number | undefined,
+              )
             : await live.edit(actor, edit),
         );
         const data = saved.result.data;
@@ -900,7 +973,7 @@ function createServer(
   );
   tool(
     'work_submit',
-    'Submit completed work in order, or use parallel for independent scopes when commit order does not matter. Each merge is atomic and independently retryable. Conflicts leave work open. Optional expectedLiveRevision pins one reviewed proposal. Set rejectDuplicates to stop on possible double counting.',
+    'Submit work in order or use parallel for independent scopes. For queued work pass the ready ticket attempt. Each merge is atomic and independently retryable. Conflicts leave work open. Optional expectedLiveRevision pins one reviewed proposal. Set rejectDuplicates to stop on possible double counting.',
     {
       ...project,
       parallel: z.boolean().optional(),
@@ -912,6 +985,7 @@ function createServer(
             operationId: key,
             expectedLiveRevision: z.int().nonnegative().optional(),
             rejectDuplicates: z.boolean().optional(),
+            attempt: z.int().positive().optional(),
           }),
         )
         .min(1)
@@ -930,6 +1004,7 @@ function createServer(
             ? undefined
             : integer(s.expectedLiveRevision, 'expectedLiveRevision'),
           s.rejectDuplicates as boolean | undefined,
+          s.attempt as number | undefined,
         );
         return { workId: s.workId, ...outcome };
       };
@@ -946,18 +1021,28 @@ function createServer(
   );
   tool(
     'work_discard',
-    'Discard one unmerged workspace and release its claim. Only discard work that is no longer needed.',
-    { ...project, workId: key, operationId: key },
-    async (args) =>
-      result(
+    'Remove an unneeded workspace. For your queued task pass the current attempt and expectedRevision. To keep the draft for another worker use work_next with release instead.',
+    {
+      ...project,
+      workId: key,
+      operationId: key,
+      expectedRevision: z.int().nonnegative().optional(),
+      attempt: z.int().nonnegative().optional(),
+    },
+    async (args) => {
+      const { head, address } = objects(args);
+      return result(
         unwrap(
-          await objects(args).live.discard(
+          await head.discard(
             actor,
+            address,
             id(args.operationId),
-            id(args.workId),
+            args.expectedRevision as number | undefined,
+            args.attempt as number | undefined,
           ),
         ),
-      ),
+      );
+    },
     true,
   );
   return server;

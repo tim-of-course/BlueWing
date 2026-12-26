@@ -7,10 +7,12 @@ import { sheetBounds } from './queries';
 import { takeoffProject } from '../../src/core/takeoffs';
 import { now, requireThat, str, uid, type Actor, type Fields } from './common';
 import type { Ledger } from './ledger';
+import type { Ticket } from './queue';
 import { referencedTargets, dependencySignature } from './dependencies';
 
 export interface Work {
   id: string;
+  ticket?: Ticket;
   owner: string;
   agent: string;
   takeoffId: string;
