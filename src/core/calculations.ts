@@ -1,3 +1,4 @@
+import { csvRow } from './csv';
 import { poolOrders } from './material-orders';
 import { modeledOutputs } from './material-results';
 import { takeoffProject, takeoffContext } from './takeoffs';
@@ -710,104 +711,123 @@ export function exportQuantities(
         ),
       ]),
     ]);
-  return rows
-    .map((row) =>
-      row
-        .map((cell) => `"${String(cell ?? '').replaceAll('"', '""')}"`)
-        .join(','),
-    )
-    .join('\r\n');
+  return rows.map(csvRow).join('\r\n');
+}
+
+function* pieceRows(project: Project, result: CalculationSnapshot) {
+  for (const output of result.outputs) {
+    if (output.role === undefined) continue;
+    const diagnostic = output.diagnostics.join('; ');
+    const common = {
+      projectId: project.id,
+      revision: project.revision,
+      takeoffName: result.context?.name ?? '',
+      takeoffKind: result.context?.kind ?? '',
+      takeoffId: result.context?.takeoffId ?? '',
+      direction: output.direction ?? 'add',
+      outputId: output.outputId,
+      materialId: output.materialId,
+      modeling: output.modeling,
+      category:
+        output.category ?? project.recipes[output.recipeId]?.category ?? '',
+    };
+    for (const source of output.sources) {
+      const geometry = project.geometries[source.geometryId];
+      const groupId = source.groupId ?? output.groupId;
+      const recipeId = source.recipeId ?? output.recipeId;
+      const modeling = source.pieceId ? ('modeled' as const) : output.modeling;
+      const row = {
+        ...common,
+        outputId: source.outputId ?? output.outputId,
+        modeling,
+        recordType: modeling === 'estimate' ? 'estimate' : 'installed',
+        sheet: project.sheets[geometry?.sheetId ?? '']?.name ?? '',
+        geometryId: source.geometryId,
+        location: geometry?.name ?? source.geometryId,
+        group: project.groups[groupId]?.name ?? groupId,
+        assignmentId: source.assignmentId ?? output.assignmentId,
+        assembly: project.recipes[recipeId]?.name ?? recipeId,
+        role: source.pieceRole ?? output.role,
+        pieceId: source.pieceId ?? '',
+        quantity: source.value,
+        cutLength_ft: source.cutLength?.value ?? null,
+        stockLength_ft: source.stockLength?.value ?? null,
+        complete: source.value !== null && output.complete,
+        diagnostic: source.diagnostic ?? diagnostic,
+      };
+      const installed: typeof row & {
+        packedCount?: number;
+        wastePercent?: number;
+        adjustedCount?: number;
+        purchasedCount?: number;
+        purchasedLength_ft?: number;
+      } = row;
+      yield installed;
+    }
+    if (output.packedCount !== undefined && output.stockLength)
+      yield {
+        ...common,
+        recordType: 'stock-purchase',
+        sheet: '',
+        geometryId: '',
+        location: '',
+        group: '',
+        assignmentId: '',
+        assembly: '',
+        role: '',
+        pieceId: '',
+        quantity: null,
+        cutLength_ft: null,
+        stockLength_ft: output.stockLength.value,
+        packedCount: output.packedCount,
+        wastePercent: output.wastePercent,
+        adjustedCount: output.adjustedAmount,
+        purchasedCount: output.purchasedAmount,
+        purchasedLength_ft: output.purchasedAmount * output.stockLength.value,
+        complete: output.complete,
+        diagnostic,
+      };
+  }
 }
 
 export function pieceSchedule(
   project: Project,
   result: CalculationSnapshot = calculateProject(project),
 ) {
-  return result.outputs
-    .filter((output) => output.role !== undefined)
-    .flatMap((output) => {
-      const common = {
-        projectId: project.id,
-        revision: project.revision,
-        takeoffName: result.context?.name ?? '',
-        takeoffKind: result.context?.kind ?? '',
-        takeoffId: result.context?.takeoffId ?? '',
-        direction: output.direction ?? 'add',
-        outputId: output.outputId,
-        materialId: output.materialId,
-        modeling: output.modeling,
-        category:
-          output.category ?? project.recipes[output.recipeId]?.category ?? '',
-      };
-      const installed = output.sources.map((source) => {
-        const geometry = project.geometries[source.geometryId];
-        const groupId = source.groupId ?? output.groupId;
-        const recipeId = source.recipeId ?? output.recipeId;
-        const modeling = source.pieceId
-          ? ('modeled' as const)
-          : output.modeling;
-        return {
-          ...common,
-          outputId: source.outputId ?? output.outputId,
-          modeling,
-          recordType: modeling === 'estimate' ? 'estimate' : 'installed',
-          sheet: project.sheets[geometry?.sheetId ?? '']?.name ?? '',
-          geometryId: source.geometryId,
-          location: geometry?.name ?? source.geometryId,
-          group: project.groups[groupId]?.name ?? groupId,
-          assignmentId: source.assignmentId ?? output.assignmentId,
-          assembly: project.recipes[recipeId]?.name ?? recipeId,
-          role: source.pieceRole ?? output.role ?? '',
-          pieceId: source.pieceId ?? '',
-          quantity: source.value,
-          cutLength_ft: source.cutLength?.value ?? null,
-          stockLength_ft: source.stockLength?.value ?? null,
-          complete: source.value !== null && output.complete,
-          diagnostic: source.diagnostic ?? output.diagnostics.join('; '),
-        };
-      });
-      const rows: ((typeof installed)[number] & {
-        packedCount?: number;
-        wastePercent?: number;
-        adjustedCount?: number;
-        purchasedCount?: number;
-        purchasedLength_ft?: number;
-      })[] = installed;
-      if (output.packedCount !== undefined && output.stockLength)
-        rows.push({
-          ...common,
-          recordType: 'stock-purchase',
-          sheet: '',
-          geometryId: '',
-          location: '',
-          group: '',
-          assignmentId: '',
-          assembly: '',
-          role: '',
-          pieceId: '',
-          quantity: null,
-          cutLength_ft: null,
-          stockLength_ft: output.stockLength.value,
-          packedCount: output.packedCount,
-          wastePercent: output.wastePercent,
-          adjustedCount: output.adjustedAmount,
-          purchasedCount: output.purchasedAmount,
-          purchasedLength_ft: output.purchasedAmount * output.stockLength.value,
-          complete: output.complete,
-          diagnostic: output.diagnostics.join('; '),
-        });
-      return rows;
-    });
+  return Array.from(pieceRows(project, result));
 }
+
+// The table excludes stock purchases. Count all installed and estimated rows
+// from the source lists, but resolve labels and locations only for visible rows.
+export function pieceSchedulePreview(
+  project: Project,
+  result: CalculationSnapshot,
+  limit: number,
+) {
+  let total = 0;
+  for (const output of result.outputs)
+    if (output.role !== undefined) total += output.sources.length;
+  const rows = [];
+  if (limit > 0)
+    for (const row of pieceRows(project, result)) {
+      if (row.recordType === 'stock-purchase') continue;
+      rows.push(row);
+      if (rows.length >= limit) break;
+    }
+  return { total, rows };
+}
+
 export function exportPieces(
   project: Project,
   format: 'csv' | 'json',
   result: CalculationSnapshot = calculateProject(project),
 ): string {
-  const rows = pieceSchedule(project, result);
   if (format === 'json')
     return JSON.stringify(
-      { context: { ...result.context, revision: project.revision }, rows },
+      {
+        context: { ...result.context, revision: project.revision },
+        rows: pieceSchedule(project, result),
+      },
       null,
       2,
     );
@@ -842,11 +862,8 @@ export function exportPieces(
     'complete',
     'diagnostic',
   ] as const;
-  return [keys, ...rows.map((row) => keys.map((key) => row[key]))]
-    .map((row) =>
-      row
-        .map((value) => `"${String(value ?? '').replaceAll('"', '""')}"`)
-        .join(','),
-    )
-    .join('\n');
+  const lines = [csvRow(keys)];
+  for (const row of pieceRows(project, result))
+    lines.push(csvRow(keys.map((key) => row[key])));
+  return lines.join('\n');
 }

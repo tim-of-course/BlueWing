@@ -1,6 +1,6 @@
 import { formatLength } from '../core/length';
 import { createMemo, For, Show } from 'solid-js';
-import { pieceSchedule } from '../core/calculations';
+import { pieceSchedulePreview } from '../core/calculations';
 import type { Project, Quantity } from '../core/types';
 import type { CalculationSnapshot } from '../core/calculation-state';
 
@@ -15,13 +15,11 @@ export default function PieceSchedule(props: {
   project: Project;
   result: CalculationSnapshot;
 }) {
-  const rows = createMemo(() =>
-    pieceSchedule(props.project, props.result).filter(
-      (row) => row.recordType !== 'stock-purchase',
-    ),
+  const preview = createMemo(() =>
+    pieceSchedulePreview(props.project, props.result, 300),
   );
   return (
-    <Show when={rows().length}>
+    <Show when={preview().total}>
       <details class="quantity-output" open>
         <summary>Installed pieces by location</summary>
         <p class="muted">
@@ -42,7 +40,7 @@ export default function PieceSchedule(props: {
           </thead>
           <tbody>
             <For
-              each={rows().slice(0, 300)}
+              each={preview().rows}
               keyed={(row) =>
                 JSON.stringify([
                   row.assignmentId,
@@ -87,10 +85,10 @@ export default function PieceSchedule(props: {
             </For>
           </tbody>
         </table>
-        <Show when={rows().length > 300}>
+        <Show when={preview().total > preview().rows.length}>
           <p class="muted">
-            Showing 300 of {rows().length} pieces. CSV and JSON exports include
-            every piece.
+            Showing {preview().rows.length} of {preview().total} pieces. CSV and
+            JSON exports include every piece.
           </p>
         </Show>
       </details>
