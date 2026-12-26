@@ -925,6 +925,33 @@ void test('activity storage evicts complete turns before trimming details and co
   assert.ok(Buffer.byteLength(JSON.stringify(trimmed)) <= 2 * 1024 * 1024);
 });
 
+void test('a screenshot returning just after a skipped read shares one fresh read', async () => {
+  const { messaging, storage } = fixture();
+  await messaging.bind('one');
+  const image = {
+    id: 'a',
+    name: 'a.png',
+    dataUrl: 'data:image/png;base64,',
+    path: 'a.png',
+    width: 100,
+    height: 100,
+  };
+  let reads = 0;
+  storage.readImage = () => Promise.resolve(String(++reads));
+  const scrolling = new AbortController();
+  const skipped = messaging.loadImage(image, scrolling.signal);
+  scrolling.abort();
+  // Let the queue skip the read before its promise settles.
+  await Promise.resolve();
+  const returning = messaging.loadImage(image);
+  await skipped;
+  const duplicate = messaging.loadImage(image);
+  assert.deepEqual(await Promise.all([returning, duplicate]), [
+    image.dataUrl + '1',
+    image.dataUrl + '1',
+  ]);
+});
+
 void test('scrolling skips queued screenshots and switching projects discards late reads', async () => {
   const { messaging, storage } = fixture();
   await messaging.bind('one');

@@ -220,14 +220,17 @@ export class Messaging {
       if (
         project !== this.imageReads ||
         consumers.every((item) => item?.aborted)
-      )
+      ) {
+        // A returning thumbnail must not join the skipped read before finish runs.
+        project.delete(path);
         return '';
+      }
       const data = await read(path);
       return project === this.imageReads ? data : '';
     });
     project.set(path, { result, consumers });
     const finish = () => {
-      project.delete(path);
+      if (project.get(path)?.result === result) project.delete(path);
     };
     this.imageQueue = result.then(finish, finish);
     return dataUrl + (await result);
