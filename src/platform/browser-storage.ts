@@ -53,6 +53,9 @@ interface StoredMetadata {
 }
 
 export class BrowserStorage extends StagedStorage implements ProjectStorage {
+  get acceptsFrozenProjects() {
+    return this.save === BrowserStorage.prototype.save;
+  }
   private database: IDBDatabase | undefined;
   private path = '';
   async open(path: string, create: boolean): Promise<void> {

@@ -26,6 +26,9 @@ export type NativeInvoke = <T>(
 ) => Promise<T>;
 
 export class NativeStorage extends StagedStorage implements ProjectStorage {
+  get acceptsFrozenProjects() {
+    return this.save === NativeStorage.prototype.save;
+  }
   constructor(private readonly call: NativeInvoke = invoke) {
     super();
   }

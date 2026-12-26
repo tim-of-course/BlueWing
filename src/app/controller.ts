@@ -376,7 +376,8 @@ export function createWorkspace(
         (session ? app.activeTakeoffId : undefined) === publishedTakeoffId
       )
         return;
-      const current = app.project;
+      const current =
+        session?.workspaceView(app.activeTakeoffId ?? undefined) ?? null;
       publishedSession = session;
       publishedRevision = revision;
       const switchedTakeoff = publishedTakeoffId !== current?.takeoffId;

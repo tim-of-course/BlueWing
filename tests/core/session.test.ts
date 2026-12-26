@@ -118,6 +118,72 @@ void test('save precedes publication, snapshots and submitted requests are isola
   });
 });
 
+void test('path edits and history preserve immutable snapshots until save succeeds', async () => {
+  const initial = project();
+  initial.sheets.s = {
+    id: 's',
+    name: 'Plan',
+    assetId: 'pdf',
+    pageIndex: 0,
+    width: 100,
+    height: 100,
+  };
+  const path = (id: string) => ({
+    id,
+    name: id,
+    sheetId: 's',
+    kind: 'path' as const,
+    points: [
+      { x: 0, y: 0 },
+      { x: 10, y: 0 },
+    ],
+  });
+  initial.geometries.a = path('a');
+  let save = Promise.resolve();
+  const session = new ProjectSession(initial, {
+    acceptsFrozenProjects: true,
+    save: (before, after) => {
+      assert.ok(Object.isFrozen(before.geometries.a?.points));
+      assert.ok(Object.isFrozen(after.takeoffs.main?.owned));
+      return save;
+    },
+  });
+  const send = (name: string, payload = {}) =>
+    session.dispatch(request(session, { name, payload }));
+  const first = session.workspaceView();
+  const result = await send('batch', {
+    commands: [{ name: 'geometry.put', payload: path('b') }],
+  });
+  result.project.geometries.a?.points.pop();
+  assert.equal(first.geometries.a, session.workspaceView().geometries.a);
+  assert.deepEqual(first.takeoffs.main?.owned, {});
+  const added = session.workspaceView();
+  assert.deepEqual(added.takeoffs.main?.owned.geometries, ['a', 'b']);
+  const move = () => send('geometry.move', { ids: ['a', 'a'], dx: 2, dy: 0 });
+  await move();
+  assert.equal(session.workspaceView().geometries.b, added.geometries.b);
+  assert.deepEqual(added.geometries.a, path('a'));
+  await send('history.undo');
+  const accepted = session.project;
+  const history = session.history;
+  let rejectSave: ((error: Error) => void) | undefined;
+  save = new Promise<void>((_, reject) => {
+    rejectSave = reject;
+  });
+  const pending = move();
+  await Promise.resolve();
+  assert.deepEqual(session.project, accepted);
+  assert.deepEqual(session.history, history);
+  rejectSave?.(new Error('disk full'));
+  await assert.rejects(pending, /disk full/);
+  assert.deepEqual(session.project, accepted);
+  assert.deepEqual(session.history, history);
+  save = Promise.resolve();
+  await send('history.redo');
+  assert.equal(session.project.geometries.a?.points[0]?.x, 2);
+  assert.equal(session.workspaceView().geometries.b, added.geometries.b);
+});
+
 void test('adapter and subscriber code cannot corrupt accepted state or report a committed edit as failed', async () => {
   const session = new ProjectSession(project(), {
     save: (before, after) => {

@@ -1192,7 +1192,8 @@ export function validateProject(
   )
     throw new Error('Exactly one Main takeoff is required');
   if (project.takeoffId === undefined) {
-    for (const [id, takeoff] of Object.entries(project.takeoffs)) {
+    const takeoffs = Object.entries(project.takeoffs);
+    for (const [id, takeoff] of takeoffs) {
       if (
         takeoff.id !== id ||
         !id ||
@@ -1205,7 +1206,11 @@ export function validateProject(
         takeoff.mainTakeoffId !== mainId(project)
       )
         throw new Error('Change order must reference Main');
-      validateTakeoffView(takeoffProject(project, id));
+      validateTakeoffView(
+        takeoffs.length === 1
+          ? { ...project, takeoffId: id }
+          : takeoffProject(project, id),
+      );
     }
     for (const collection of ownedCollections) {
       const ids = Object.values(project.takeoffs).flatMap(
@@ -1797,7 +1802,11 @@ export function executeCommandOnDraft(
     )
       pruneObjectInputs(next);
   }
-  if (definition.mutates && !next.takeoffId)
+  if (
+    definition.mutates &&
+    !next.takeoffId &&
+    !(call.name === 'project.rename' && Object.isFrozen(next.takeoffs))
+  )
     for (const takeoff of Object.values(next.takeoffs))
       for (const collection of ownedCollections)
         if (takeoff.owned[collection])
