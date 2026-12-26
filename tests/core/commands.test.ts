@@ -3,14 +3,91 @@ import { test } from 'node:test';
 import {
   commandRegistry,
   executeCommand,
+  usesTakeoffView,
   validateCommand,
 } from '../../src/core/commands';
 import { createProject } from '../../src/core/geometry';
 import { calculateProject } from '../../src/core/calculations';
 import { starterAssemblies } from '../../src/core/assemblies';
 import { ProjectSession } from '../../src/core/session';
+import type { CommandCall, Project } from '../../src/core/types';
+import { recordChanges } from '../../src/platform/storage-model';
 
-void test('registry examples validate and mutating examples execute in an open project', async () => {
+// The registry test supplies a valid starting project for every example.
+// Compare the batch with independent projections, including JSON key order.
+async function compareBatch(initial: Project, example: CommandCall) {
+  const prefix = {
+    name: 'group.put',
+    payload: { id: 'probe', name: 'Before', geometryIds: [] },
+  };
+  const suffix = {
+    name: 'group.members',
+    payload: { id: 'probe', geometryIds: ['room-1'] },
+  };
+  const commands = [prefix, example, suffix];
+  const saves: unknown[] = [];
+  const batch = new ProjectSession(initial, {
+    save(previous, next) {
+      saves.push(recordChanges(previous, next, this));
+      return Promise.resolve();
+    },
+  });
+  const dispatch = (children: CommandCall[]) =>
+    batch.dispatch({
+      ...batch.observation,
+      name: 'batch',
+      payload: { commands: children },
+    });
+  // Replay generated copy IDs on both paths.
+  const uuid = Object.getOwnPropertyDescriptor(crypto, 'randomUUID');
+  let id = 0;
+  crypto.randomUUID = () =>
+    `00000000-0000-4000-8000-${String(++id).padStart(12, '0')}`;
+  try {
+    const first = executeCommand(initial, prefix, false);
+    const child = executeCommand(first.project, example, false);
+    const last = executeCommand(child.project, suffix, false);
+    const data = [first.data, child.data, last.data];
+    const expected = last.project;
+    expected.revision++;
+    for (const failure of [
+      { name: example.name, payload: { unexpected: true } },
+      { name: 'geometry.delete', payload: { id: 'missing' } },
+    ]) {
+      let reason = '';
+      assert.throws(
+        () => executeCommand(child.project, failure, false),
+        (error: Error) => {
+          reason = error.message;
+          return true;
+        },
+      );
+      id = 0;
+      await assert.rejects(dispatch([prefix, example, failure, suffix]), {
+        index: 2,
+        command: failure.name,
+        message: `commands[2] (${failure.name}): ${reason}`,
+      });
+    }
+    assert.deepEqual(batch.project, initial);
+    assert.equal(batch.canUndo, false);
+    assert.equal(saves.length, 0);
+    id = 0;
+    const result = await dispatch(commands);
+    assert.deepEqual(result.data, data, example.name);
+    assert.equal(
+      JSON.stringify(result.project),
+      JSON.stringify(expected),
+      example.name,
+    );
+    assert.deepEqual(saves, [recordChanges(initial, expected)], example.name);
+  } finally {
+    if (uuid) Object.defineProperty(crypto, 'randomUUID', uuid);
+    else Reflect.deleteProperty(crypto, 'randomUUID');
+  }
+}
+
+void test('registry mutations execute and scoped batches match fresh takeoff views', async () => {
   const project = createProject('Command help');
   // An imported sheet, an area trace, and three already-imported library templates.
   project.sheets['sheet-2'] = {
@@ -66,6 +143,12 @@ void test('registry examples validate and mutating examples execute in an open p
       const definition = commandRegistry.find((entry) => entry.name === name);
       assert.ok(definition, name);
       for (const example of definition.examples) {
+        if (
+          definition.mutates &&
+          usesTakeoffView(example) &&
+          !['batch', 'history.undo', 'history.redo'].includes(name)
+        )
+          await compareBatch(session.project, example);
         const request = {
           ...session.observation,
           ...example,

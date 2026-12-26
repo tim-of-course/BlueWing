@@ -5,6 +5,7 @@ import {
 import type { CommandCall, Project, Takeoff } from './types';
 import type { CommandDefinition } from './commands';
 import { newId } from './geometry';
+import { sameValue } from './merge';
 import type { WallCondition } from './construction-types';
 
 export const ownedCollections = [
@@ -82,7 +83,25 @@ export function takeoffProject(
   }
   return view;
 }
+const mergedFields = new Set<string>([
+  ...ownedCollections,
+  'takeoffId',
+  'construction',
+  'review',
+  'sheets',
+]);
+
 export function mergeTakeoff(project: Project, view: Project): void {
+  // Shared fields must still match the root. Never silently discard a
+  // new field or a replacement that this merge doesn't know how to apply.
+  for (const key of new Set([...Object.keys(project), ...Object.keys(view)])) {
+    if (
+      !mergedFields.has(key) &&
+      (Object.hasOwn(project, key) !== Object.hasOwn(view, key) ||
+        !sameValue(Reflect.get(project, key), Reflect.get(view, key)))
+    )
+      throw new Error(`Unsupported takeoff field change: ${key}`);
+  }
   const id = required(view.takeoffId);
   const takeoff = requireTakeoff(project, id);
   const fallbackOwner = mainId(project);
@@ -96,7 +115,8 @@ export function mergeTakeoff(project: Project, view: Project): void {
     )) {
       if (project[collection][key] && (owners.get(key) ?? fallbackOwner) !== id)
         throw new Error('Entity belongs to another takeoff');
-      Object.assign(project[collection], { [key]: value });
+      if (project[collection][key] !== value)
+        Object.assign(project[collection], { [key]: value });
     }
     takeoff.owned[collection] = Object.keys(view[collection]);
   }
@@ -118,63 +138,41 @@ function mergeExtensions(project: Project, view: Project, takeoff: Takeoff) {
   }
 }
 
-/** Records already belong to the private draft. Mirror map edits in child
- * order too, so deleting and recreating an ID moves it past other takeoffs'
- * records. Only the ordered ownership lists need a full pass at the end. */
-export function batchTakeoff(project: Project, id?: string) {
-  const view = takeoffProject(project, id);
-  const takeoff = takeoffContext(view);
-  let dirty = false;
-  let collision = false;
-  let reproject = false;
-  for (const collection of ownedCollections) {
-    const root = project[collection];
-    Object.assign(view, {
-      [collection]: new Proxy(view[collection], {
-        set(records, key: string, value: object) {
-          if (
-            !Object.hasOwn(records, key) &&
-            root[key] &&
-            (Object.hasOwn(root, key) || takeoff.kind !== 'main')
-          )
-            collision = true;
-          else Reflect.set(root, key, value);
-          return Reflect.set(records, key, value);
-        },
-        deleteProperty(records, key) {
-          const owned = Object.hasOwn(records, key);
-          const deleted = Reflect.deleteProperty(records, key);
-          if (owned && deleted) {
-            // Like mergeTakeoff, retain records shadowing inherited names.
-            // Removing their ownership makes them visible to Main again.
-            if (Reflect.has(records, key)) reproject = true;
-            else Reflect.deleteProperty(root, key);
-          }
-          return deleted;
-        },
-      }),
-    });
-  }
-  return {
-    view,
-    finishMutation() {
-      // The command's own error must take precedence over a collision.
-      if (collision) throw new Error('Entity belongs to another takeoff');
-      dirty = true;
-      mergeExtensions(project, view, takeoff);
-      if (reproject) this.flush();
-    },
-    get needsProjection() {
-      return reproject;
-    },
-    flush() {
-      if (dirty)
-        for (const collection of ownedCollections)
-          takeoff.owned[collection] = Object.keys(view[collection]);
-      dirty = false;
-    },
+/** Only defer a merge when the command cannot delete records or introduce
+ * an unchecked ID. Other commands merge at their own child index, preserving
+ * collision errors and insertion order across deletes and recreations. */
+export function canDeferMerge(
+  project: Project,
+  view: Project,
+  call: CommandCall,
+) {
+  const put = (collection: (typeof ownedCollections)[number]) => {
+    const { id } = call.payload as { id: string };
+    return !project[collection][id] || Object.hasOwn(view[collection], id);
   };
+  switch (call.name) {
+    case 'geometry.put':
+      return put('geometries');
+    case 'group.put':
+      return put('groups');
+    case 'recipe.put':
+    case 'assembly.put':
+      return put('recipes');
+    case 'assignment.put':
+      return put('assignments');
+    case 'geometry.move':
+    case 'group.members':
+    case 'sheet.calibrate':
+    case 'sheet.scale':
+    case 'construction.alignment.put':
+    case 'construction.alignment.match':
+    case 'construction.alignment.delete':
+      return true;
+    default:
+      return false;
+  }
 }
+
 const str = { type: 'string' as const };
 type TakeoffExample = [
   name: string,

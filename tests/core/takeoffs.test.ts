@@ -358,6 +358,7 @@ void test('projection and merge retain record order and assign unlisted records 
   ]);
 
   const view = structuredClone(before);
+  view.groups = { ...view.groups };
   Reflect.deleteProperty(view.groups, 'first');
   view.groups.new = { id: 'new', name: 'New', geometryIds: [] };
   mergeTakeoff(project, view);
@@ -373,6 +374,17 @@ void test('projection and merge retain record order and assign unlisted records 
     'last',
     'new',
   ]);
+});
+
+void test('merging a view rejects unsupported top-level changes before applying records', () => {
+  const project = createProject('Job');
+  const view = takeoffProject(project);
+  view.groups = { added: { id: 'added', name: 'Added', geometryIds: [] } };
+  Object.assign(view, { newField: true });
+  assert.throws(() => {
+    mergeTakeoff(project, view);
+  }, /Unsupported takeoff field change: newField/);
+  assert.deepEqual(project.groups, {});
 });
 
 void test('ownership rejects cross-takeoff writes/references and phases reject deductions', async () => {

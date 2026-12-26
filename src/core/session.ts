@@ -22,7 +22,12 @@ import {
   type MergeConflict,
 } from './merge';
 import { quantityChanges } from './quantity-changes';
-import { batchTakeoff, mainId, takeoffProject } from './takeoffs';
+import {
+  canDeferMerge,
+  mainId,
+  mergeTakeoff,
+  takeoffProject,
+} from './takeoffs';
 import type {
   BranchInfo,
   BranchWrite,
@@ -930,47 +935,50 @@ export class ProjectSession {
         ? this.#takeoffCalculations.get(request.takeoffId ?? '')
         : this.#calculation;
     let calculationChanged = false;
-    let batch: ReturnType<typeof batchTakeoff> | undefined;
+    let view: Project | undefined;
+    let dirty = false;
+    const flush = () => {
+      if (dirty && view) mergeTakeoff(next, view);
+      dirty = false;
+      view = undefined;
+    };
     const readCalculation = () =>
       (calculation ??= calculateSnapshot(
-        batch?.view ?? takeoffProject(next, request.takeoffId),
+        view ?? takeoffProject(next, request.takeoffId),
       ));
     const execute = (call: CommandCall, validateResult: boolean) => {
       const { mutates } = validateCommand(call);
       if (!validateResult) {
-        if (!usesTakeoffView(call) || call.name === 'takeoff.inspect') {
-          batch?.flush();
-          batch = undefined;
-        } else {
-          batch ??= batchTakeoff(next, call.takeoffId);
-          // Construction reports include the takeoff's ownership lists.
-          if (
-            call.name === 'construction.inspect' ||
-            call.name === 'construction.export'
-          )
-            batch.flush();
-        }
+        // These reports include ownership lists from the merged project.
+        if (
+          !usesTakeoffView(call) ||
+          [
+            'takeoff.inspect',
+            'construction.inspect',
+            'construction.export',
+          ].includes(call.name)
+        )
+          flush();
+        else view ??= takeoffProject(next, call.takeoffId);
       }
+      const defer = view && mutates && canDeferMerge(next, view, call);
       if (
         mutates &&
-        changesCalculation(
-          batch?.view ?? takeoffProject(next, call.takeoffId),
-          call,
-        )
+        changesCalculation(view ?? takeoffProject(next, call.takeoffId), call)
       ) {
         calculationChanged = true;
         calculation = undefined;
       }
       const result = executeCommandOnDraft(
-        batch?.view ?? next,
+        view ?? next,
         call,
         validateResult,
         readCalculation,
         request.origin,
       );
-      if (result.changed && batch) {
-        batch.finishMutation();
-        if (batch.needsProjection) batch = undefined;
+      if (result.changed && view) {
+        dirty = true;
+        if (!defer) flush();
       }
       return result;
     };
@@ -1012,7 +1020,7 @@ export class ProjectSession {
             );
           }
         }
-        batch?.flush();
+        flush();
         validateProject(next);
         return { changed, data: results };
       }
