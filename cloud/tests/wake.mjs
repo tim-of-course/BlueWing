@@ -1,4 +1,5 @@
 // Run "prepare", restart wrangler (or roll out the new Worker), then "verify".
+// Run "receipt" at least a minute later to retry after draft cleanup.
 // Only synthetic project and receipt IDs are carried across the restart.
 import { readFileSync, writeFileSync, mkdirSync } from 'node:fs';
 import { URL } from 'node:url';
@@ -23,7 +24,10 @@ const pilot = new Pilot();
 await pilot.login();
 let client, credential;
 try {
-  assert.ok(['prepare', 'verify'].includes(phase), 'Choose prepare or verify.');
+  assert.ok(
+    ['prepare', 'verify', 'receipt'].includes(phase),
+    'Choose prepare, verify or receipt.',
+  );
   const project =
     phase === 'prepare'
       ? await pilot.create('Restore ' + uuid().slice(0, 6))
@@ -35,7 +39,24 @@ try {
   client = await connect(access.token);
   const run = (name, args = {}) => call(client, name, { projectId, ...args });
   const commit = (command) => pilot.api(base + '/edit', 'POST', command);
-  if (phase === 'prepare') {
+  if (phase === 'receipt') {
+    const { submits, merged } = project;
+    assert.ok(submits?.length && merged);
+    assert.deepEqual(
+      await run('work_submit', { submissions: submits }),
+      merged,
+    );
+    const collision = await run('work_submit', {
+      submissions: [{ ...submits[0], expectedRevision: 2 }],
+    });
+    assert.equal(collision.reports[0].status, 409);
+    const view = await run('project_read');
+    assert.equal(view.revision, 73);
+    assert.equal(view.counts.geometries, 70);
+    console.log(
+      'The live receipt survived cleanup. A replay returned exactly once and a changed payload failed.',
+    );
+  } else if (phase === 'prepare') {
     const asset = uuid();
     await pilot.upload(projectId, asset);
     await commit(edit(0, sheet(asset)));
@@ -176,6 +197,7 @@ try {
       delta.changes.map((c) => c.action),
       ['undo', 'redo', 'edit'],
     );
+    writeFileSync(file, JSON.stringify({ id: projectId, submits, merged }));
     console.log(
       'Restored revision 71, redo, receipts, both drafts, the queue and their original bases. Merge applied exactly once.',
     );

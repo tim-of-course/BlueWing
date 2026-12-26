@@ -18,6 +18,7 @@ export interface Env {
   LOCAL_RENDERER?: string;
   MEMBERSHIP_JOURNAL?: string;
   SOURCE_REUSE?: string;
+  WORKSPACE_STORAGE?: string;
 }
 export interface Actor extends Account {
   key: string;

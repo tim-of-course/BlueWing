@@ -205,6 +205,9 @@ export function verifyEdit(edit: Edit, agent: boolean) {
 export class Ledger {
   readonly kv: SyncKvStorage;
   private active: ProjectSession | undefined;
+  // Only a draft may borrow revision zero. Its parent journal is immutable.
+  // Retain the base as text between reads, without a second live object graph.
+  private pinned?: string;
   private sizes: number[] = [];
   private sizeBound = 0;
   private tail = Promise.resolve();
@@ -229,7 +232,27 @@ export class Ledger {
   get revision() {
     return this.kv.get<number>('revision');
   }
-  initialize(project: Project) {
+  get needsBase() {
+    return (
+      !this.active &&
+      !this.pinned &&
+      (this.revision === undefined || this.kv.get('baseRevision') !== undefined)
+    );
+  }
+  seedWorkspace(base: Project, link: boolean) {
+    const project = { ...base, revision: 0 };
+    if (this.revision === undefined) {
+      this.initialize(project, link ? base.revision : undefined);
+      return;
+    }
+    requireThat(
+      this.kv.get<number>('baseRevision') === base.revision,
+      409,
+      'Workspace is pinned to another project revision',
+    );
+    this.pinned = JSON.stringify(project);
+  }
+  initialize(project: Project, baseRevision?: number) {
     if (this.revision !== undefined) return;
     requireThat(
       project.revision === 0,
@@ -239,9 +262,11 @@ export class Ledger {
     const session = new ProjectSession(project);
     const initial = session.serializeProject();
     this.storage.transactionSync(() => {
-      write(this.kv, 'snapshot:0', initial);
+      if (baseRevision === undefined) write(this.kv, 'snapshot:0', initial);
+      else this.kv.put('baseRevision', baseRevision);
       this.kv.put('revision', 0);
     });
+    if (baseRevision !== undefined) this.pinned = initial;
     this.sizeBound = initial.length;
     this.sizes = [];
     this.active = session;
@@ -268,7 +293,11 @@ export class Ledger {
     if (revision === this.active?.observation.expectedRevision)
       return this.active.project;
     const start = revision - (revision % checkpointInterval);
-    const project = read(this.kv, 'snapshot:' + String(start)) as Project;
+    const project = (
+      start === 0 && this.pinned
+        ? (JSON.parse(this.pinned) as unknown)
+        : read(this.kv, 'snapshot:' + String(start))
+    ) as Project;
     for (let i = start + 1; i <= revision; i++) {
       const edit = unpackRevision(
         read(this.kv, 'edit:' + String(i)) as JournalChange,

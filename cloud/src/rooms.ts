@@ -30,7 +30,14 @@ import {
 import { Devices, type DeviceRoute } from './devices';
 import type { ExtractedPage, PageLookup } from './compute';
 import { append, conversation, paused, unread } from './chat';
-import { attempt, command, Ledger, operation, unwrap } from './ledger';
+import {
+  attempt,
+  command,
+  Ledger,
+  operation,
+  unwrap,
+  type Operation,
+} from './ledger';
 import { planView, prepare, query } from './queries';
 import { advanceWork, pull, workCursor, workPage, type Next } from './queue';
 import {
@@ -477,9 +484,20 @@ export class ProjectRoom extends DurableObject<Env> {
     });
   }
   // Seed from the exact immutable checkpoint, even if other agents have merged since start.
-  base(actor: Actor, workId: string, includeProject: boolean) {
+  base(
+    actor: Actor,
+    workId: string,
+    includeProject: boolean,
+    submit?: Operation,
+  ) {
     return this.ledger.run(() => {
       this.checkPause(actor);
+      // The project's receipt was written atomically with the merge. It
+      // survives lost replies, workspace eviction and cleanup of closed drafts.
+      const submitted = submit
+        ? (this.ledger.replay(submit) as Submitted | undefined)
+        : undefined;
+      if (submitted) return { submitted };
       const work = requireWork(this.ledger, actor, workId);
       const base = includeProject
         ? this.ledger.snapshot(work.baseRevision)
@@ -676,15 +694,25 @@ export class WorkRoom extends DurableObject<Env> {
     this.ctx.storage,
     this.env.MEMBERSHIP_JOURNAL === 'compact',
   );
-  private async ensure(actor: Actor, address: Address): Promise<Work> {
-    const { base, work } = unwrap(
+  private async open(actor: Actor, address: Address, submit?: Operation) {
+    const state = unwrap(
       await room(this.env, actor, address.projectId).base(
         actor,
         address.workId,
-        this.ledger.revision === undefined,
+        this.ledger.needsBase,
+        submit,
       ),
     );
-    if (base) this.ledger.initialize({ ...base, revision: 0 });
+    if (state.base)
+      this.ledger.seedWorkspace(
+        state.base,
+        this.env.WORKSPACE_STORAGE === 'pinned',
+      );
+    return state;
+  }
+  private async ensure(actor: Actor, address: Address): Promise<Work> {
+    const { work } = await this.open(actor, address);
+    requireThat(work, 404, 'Unknown or closed workspace');
     return work;
   }
   query(actor: Actor, address: Address, args: Fields) {
@@ -858,15 +886,12 @@ export class WorkRoom extends DurableObject<Env> {
       });
       const prior = this.ledger.replay(op) as Submitted | undefined;
       if (prior) return prior;
-      // Persist the intent before crossing object boundaries. A lost reply can
-      // be retried against the project's atomic receipt, even after it closed.
-      let work = this.ledger.kv.get<Work>('submitting');
-      if (!work) work = await this.ensure(actor, address);
-      requireThat(
-        work.owner === actor.id,
-        403,
-        'Workspace belongs to another editor',
-      );
+      const { work, submitted } = await this.open(actor, address, op);
+      if (submitted) {
+        if (this.ledger.revision !== undefined)
+          await this.ctx.storage.setAlarm(Date.now() + 60_000);
+        return submitted;
+      }
       const session = this.ledger.session;
       requireThat(
         expectedRevision === session.observation.expectedRevision,
@@ -884,18 +909,13 @@ export class WorkRoom extends DurableObject<Env> {
         proposal.expectedLiveRevision = expectedLiveRevision;
       if (rejectDuplicates !== undefined)
         proposal.rejectDuplicates = rejectDuplicates;
-      this.ledger.kv.put('submitting', work);
       const reply = await room(this.env, actor, address.projectId).merge(
         actor,
         proposal,
         assignment,
       );
-      if (!reply.ok) this.ledger.kv.delete('submitting');
       const value = unwrap(reply);
-      this.ledger.commit(actor, op, value, () =>
-        this.ledger.kv.delete('submitting'),
-      );
-      await this.ctx.storage.setAlarm(Date.now() + 7 * 86400000);
+      await this.ctx.storage.setAlarm(Date.now() + 60_000);
       return value;
     });
   }
