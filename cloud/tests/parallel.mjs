@@ -182,6 +182,64 @@ try {
     'Replay, fixed bases, duplicate claims and calibration conflict verified.',
     projectId,
   );
+  // One malformed operation must not hide already committed siblings. A
+  // large set of warnings must leave room for all 32 receipts too.
+  const bulky = (
+    await run('work_start', { operationId: uuid(), agents: [claim(2)] })
+  ).work[0].workId;
+  await run('work_edit', {
+    workId: bulky,
+    expectedRevision: 0,
+    operationId: uuid(),
+    commands: Array.from({ length: 21 }, (_, i) =>
+      trace('collision-' + String(i) + '-' + 'a'.repeat(98), 457),
+    ),
+  });
+  const approved = { workId: bulky, expectedRevision: 1, operationId: uuid() };
+  const bad = { ...approved, operationId: 'invalid operation ID' };
+  const submitted = await run('work_submit', { submissions: [approved, bad] });
+  assert.equal(submitted.reports[0].ok, true);
+  assert.equal(submitted.reports[1].status, 400);
+  const one = submitted.reports[0].value;
+  assert.equal(one.warnings.length, 20);
+  const large = await run('work_submit', {
+    parallel: true,
+    submissions: Array.from({ length: 32 }, () => approved),
+  });
+  assert.ok(JSON.stringify(large).length <= 100000);
+  assert.equal(large.reports.length, 32);
+  for (const item of large.reports) {
+    assert.equal(item.ok, true);
+    assert.equal(item.value.revision, one.revision);
+    assert.equal(item.value.warningCount, 20);
+    assert.ok(item.value.warnings.length);
+    assert.equal(item.detailsOmitted, true);
+  }
+  assert.deepEqual(
+    (await run('work_submit', { submissions: [approved] })).reports[0].value,
+    one,
+  );
+  assert.equal((await run('project_read', {})).counts.geometries, count + 21);
+  const tooLong = await run(
+    'project_edit',
+    {
+      operationId: uuid(),
+      takeoffId: 'main',
+      expectedRevision: one.revision,
+      commands: [
+        {
+          name: 'project.rename',
+          payload: { name: 'Broken', ['wrong'.repeat(9000)]: true },
+        },
+      ],
+    },
+    true,
+  );
+  assert.equal(tooLong.status, 400);
+  assert.equal(tooLong.detailsOmitted, true);
+  assert.match(tooLong.error, /Unknown field/);
+  assert.equal((await run('project_read', {})).revision, one.revision);
+  console.log('Mixed and oversize merge reports preserved every receipt.');
 } finally {
   await client?.close();
   await browser.revoke(credential);

@@ -46,7 +46,7 @@ import {
   type PageLookup,
 } from './compute';
 import { readImage } from './chat';
-import { unwrap } from './ledger';
+import { attempt, unwrap } from './ledger';
 import type { Next, QueueView } from './queue';
 import { collections, modelCommands, readCommands } from './queries';
 
@@ -294,21 +294,32 @@ function createServer(
               name,
               error instanceof Error ? error.stack : 'Unknown',
             );
+          const failure = {
+            status: known ? error.status : 500,
+            ...(known && error.status === 429 ? { retryAfterSeconds: 60 } : {}),
+            error: known
+              ? error.message
+              : 'Unable to finish. Retry with the same operation ID.',
+          };
+          // Truncating encoded JSON leaves an unreadable failure. Keep the
+          // status and retry advice even for an extremely long bad field.
+          const text = JSON.stringify({
+            ...failure,
+            details: known ? error.details : undefined,
+          });
           return {
             isError: true,
             content: [
               {
                 type: 'text',
-                text: JSON.stringify({
-                  status: known ? error.status : 500,
-                  ...(known && error.status === 429
-                    ? { retryAfterSeconds: 60 }
-                    : {}),
-                  error: known
-                    ? error.message
-                    : 'Unable to finish. Retry with the same operation ID.',
-                  details: known ? error.details : undefined,
-                }).slice(0, 40000),
+                text:
+                  text.length <= 40000
+                    ? text
+                    : JSON.stringify({
+                        ...failure,
+                        error: failure.error.slice(0, 4000),
+                        detailsOmitted: true,
+                      }),
               },
             ],
           };
@@ -1310,19 +1321,48 @@ function createServer(
     async (args) => {
       const submissions = args.submissions as Fields[];
       const report = async (s: Fields) => {
-        const { head, address } = objects({ ...args, workId: s.workId });
-        const outcome = await head.submit(
-          actor,
-          address,
-          id(s.operationId),
-          integer(s.expectedRevision, 'expectedRevision'),
-          s.expectedLiveRevision === undefined
-            ? undefined
-            : integer(s.expectedLiveRevision, 'expectedLiveRevision'),
-          s.rejectDuplicates as boolean | undefined,
-          s.attempt as number | undefined,
-        );
-        return { workId: s.workId, ...outcome };
+        // Even an invalid ID or a lost room response belongs to one item.
+        // Never turn its siblings' committed revisions into a batch error.
+        const outcome = await attempt(async () => {
+          const { head, address } = objects({ ...args, workId: s.workId });
+          return unwrap(
+            await head.submit(
+              actor,
+              address,
+              id(s.operationId),
+              integer(s.expectedRevision, 'expectedRevision'),
+              s.expectedLiveRevision === undefined
+                ? undefined
+                : integer(s.expectedLiveRevision, 'expectedLiveRevision'),
+              s.rejectDuplicates as boolean | undefined,
+              s.attempt as number | undefined,
+            ),
+          );
+        });
+        const item = { workId: s.workId, ...outcome };
+        // Reserve space for every other receipt under the tool's output cap.
+        if (JSON.stringify(item).length * submissions.length <= 96000)
+          return item;
+        if (!outcome.ok)
+          return {
+            workId: s.workId,
+            ok: false,
+            status: outcome.status,
+            message: outcome.message.slice(0, 240),
+            detailsOmitted: true,
+          };
+        return {
+          workId: s.workId,
+          ok: true,
+          detailsOmitted: true,
+          value: {
+            ...outcome.value,
+            warningCount: outcome.value.warnings.length,
+            warnings: [
+              'Possible duplicates. For details replay this submission alone with its original operation ID.',
+            ],
+          },
+        };
       };
       const reports = [];
       const width = args.parallel ? 6 : 1;

@@ -148,9 +148,11 @@ export async function signIn(env: Env, request: Request, key: unknown) {
 }
 function transientDirectoryError(error: unknown) {
   if (!(error instanceof Error) || error instanceof Problem) return false;
+  const cause =
+    error.cause instanceof Error ? error.cause.message : error.cause;
   // D1's documented retryable storage and transport failures only.
   return /Network connection lost|storage caused object to be reset|reset because its code was updated/.test(
-    error.message + ' ' + String(error.cause ?? ''),
+    error.message + ' ' + (typeof cause === 'string' ? cause : ''),
   );
 }
 export async function checkProject(
