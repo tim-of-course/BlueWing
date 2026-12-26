@@ -12,7 +12,7 @@ import {
 } from './access';
 import { assetApi } from './assets';
 import { imageApi } from './chat';
-import { copyProject, importProject } from './transfers';
+import { copyProject, importProject, storageReport } from './transfers';
 import {
   body,
   failure,
@@ -113,6 +113,8 @@ async function api(request: Request, env: Env, url: URL) {
   }
   if (path === '/api/projects' && method === 'POST')
     return create(env, actor, request);
+  if (path === '/api/storage' && method === 'GET')
+    return storageReport(env, actor);
   if (
     path.startsWith('/api/imports/') &&
     (method === 'POST' || method === 'DELETE')

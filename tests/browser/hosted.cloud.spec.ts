@@ -731,6 +731,67 @@ test('the web uploader indexes only original bytes and reuses them across import
   await page.getByRole('button', { name: 'Sign out' }).click();
 });
 
+test('team storage shows stopped transfers and only discards after confirmation', async ({
+  page,
+  baseURL,
+}) => {
+  const path = String(baseURL).startsWith('https:')
+    ? 'output/test-owner.txt'
+    : 'output/local-owner.txt';
+  const id = crypto.randomUUID();
+  const name = 'Interrupted ' + id.slice(0, 8);
+  await page.goto('/');
+  await page
+    .getByLabel('Personal access key')
+    .fill((await readFile(path, 'utf8')).trim());
+  await page.getByRole('button', { name: 'Sign in' }).click();
+  await expect(
+    page.getByRole('button', { name: 'Create project', exact: true }),
+  ).toBeVisible();
+  await page.evaluate(
+    async ({ id, name }) => {
+      const post = async (path: string, body: unknown) => {
+        const response = await fetch('/api/' + path, {
+          method: 'POST',
+          headers: {
+            'x-bluewing-api': '1',
+            'content-type': 'application/json',
+          },
+          body: JSON.stringify(body),
+        });
+        if (!response.ok) throw new Error(await response.text());
+      };
+      await post('imports/' + id, { begin: true, name });
+      await post(
+        'projects/' + id + '/assets/' + crypto.randomUUID() + '/start',
+        { name: 'Interrupted.pdf', bytes: 4096 },
+      );
+    },
+    { id, name },
+  );
+  const cloud = page.getByRole('button', { name: /^Cloud( · Live)?$/ });
+  await cloud.click();
+  const modal = page.getByRole('dialog', { name: 'Cloud workspace' });
+  await modal.getByRole('button', { name: 'Team', exact: true }).click();
+  await modal.locator('summary').filter({ hasText: 'Storage details' }).click();
+  const row = modal.locator('.cloud-row').filter({ hasText: name });
+  await expect(row).toContainText('4 KiB');
+  await row.getByRole('button', { name: 'Discard import' }).click();
+  const exists = () =>
+    page.evaluate(async (id) => {
+      const info = (await (await fetch('/api/storage')).json()) as {
+        unfinished: { id: string }[];
+      };
+      return info.unfinished.some((item) => item.id === id);
+    }, id);
+  expect(await exists()).toBe(true);
+  await row.getByRole('button', { name: 'Confirm discard' }).click();
+  await expect(row).toHaveCount(0);
+  await expect(modal.getByText(/Original PDFs/)).toBeVisible();
+  expect(await exists()).toBe(false);
+  await modal.getByRole('button', { name: 'Sign out' }).click();
+});
+
 test('a silent project socket reconnects and catches up without reopening the editor', async ({
   page,
   baseURL,

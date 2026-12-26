@@ -12,6 +12,23 @@ export interface Account extends Member {
   orgId: string;
   orgName: string;
 }
+export interface StorageReport {
+  totals: {
+    originals: number;
+    reused: number;
+    uploading: number;
+    importing: number;
+    attachments: number;
+  };
+  unfinished: Array<{
+    id: string;
+    name: string;
+    created: number;
+    former: 0 | 1;
+    bytes: number;
+  }>;
+  more: boolean;
+}
 export interface ProjectInfo {
   id: string;
   name: string;

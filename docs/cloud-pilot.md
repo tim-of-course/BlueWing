@@ -88,6 +88,12 @@ Before uploading a PDF or importing a desktop estimate, the browser hashes the o
 
 An authorized agent can reuse a server-rendered plan crop or extracted line result from the same original and page transform across those estimates. Combined views, takeoff overlays and device output are excluded. A pair of browser imports of the same 9 MiB PDF under different names used two upload parts in total in each browser test. Each export still contains the full PDF.
 
+### Check organization storage
+
+Open **Cloud → Team → Storage details** for original PDFs, Wingman attachments, reserved PDF uploads and unfinished desktop imports. Shared originals count once. The savings line shows the total bytes that additional copies would have required. These figures track the organization's allocation and exclude cached crops and project records.
+
+If a tab closed during a desktop import, check that the import has stopped in all tabs. Select **Discard import**, then **Confirm discard**. This permanently releases that unpublished project's private files. Your local `.bluewing` file, other projects and linked originals remain intact. Active members can discard only their own imports. An owner can also clear imports left by a removed member. Closing and reopening the section refreshes the list.
+
 ## Approve agent work without granting live edits
 
 - **Read only** supports queries, plans and estimates. **Propose changes** also supports `work_start`, `work_next`, `work_edit` and `wingman_send`. It can edit proposal drafts belonging to your identity and finish queued assignments. It cannot alter a regular editor's workspace, publish changes or discard drafts. The **Edit live project** level permits direct writes and submissions. These levels are available for bearer keys and OAuth. Viewers can grant read-only access.
@@ -317,7 +323,7 @@ Also allow for [D1](https://developers.cloudflare.com/d1/platform/pricing/), [KV
 
 ## Limits and release gates
 
-- The pilot has a 50 GiB source and attachment allowance per organization, a 768 MiB per-PDF cap and an 8 million serialized-character project cap excluding PDF bytes. Accepted originals are retained for history. A failed desktop import requests cleanup of its own unpublished data. A browser crash can interrupt cleanup. Desktop import and export require browser storage and free space. Use current-format files and keep the originals.
+- The pilot has a 50 GiB source and attachment allowance per organization, a 768 MiB per-PDF cap and an 8 million serialized-character project cap excluding PDF bytes. Accepted originals are retained for history. A failed desktop import requests cleanup of its own unpublished data. A browser crash can interrupt cleanup. [Discard a stopped import](#check-organization-storage) to release its files. Desktop import and export require browser storage and free space. Use current-format files and keep the originals.
 - Up to 100 active workspaces per project. A single batch accepts up to 300 commands, subject to input size and command-specific checks. Coordinate scope names carefully. Review flags shared count points, retraced portions of straight paths and coincident area outlines. Close parallel traces, approximate overlaps, a missed door or a wrong assembly still need estimating review.
 - The hosted pool is deliberately small. Burst queues and [location-based rate limits](https://developers.cloudflare.com/workers/runtime-apis/bindings/rate-limit/) can return busy responses. Respect `Retry-After` or `retryAfterSeconds` on a rate limit. Retry writes with their original operation IDs. These limits are not a hard monthly spending cap. Avoid continuous no-op polling. Large or malformed sources can exceed CPU, time or [isolate memory limits](https://developers.cloudflare.com/workers/platform/limits/).
 - Before wider release, validate several real customer-sized drawing sets with permission, verify subscription clients, rehearse disaster recovery for identity and full service history, and establish a verified identity recovery process, data retention, deletion, migration and billing controls. This pilot uses personal access keys. It does not provide corporate SSO, contractual availability, offline collaboration or automatic off-site backups.

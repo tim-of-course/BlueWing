@@ -15,7 +15,7 @@ import { api, bindMember, CloudError, retry } from './api';
 import { transfer } from './portable';
 import { CloudStorage, type Panel } from './storage';
 import AgentDrafts from './AgentDrafts';
-import type { Directory, Usage } from './protocol';
+import type { Directory, StorageReport, Usage } from './protocol';
 import './hosted.css';
 
 function reason(error: unknown) {
@@ -77,11 +77,111 @@ function Login(props: { error: string }) {
   );
 }
 function formatBytes(count: number) {
+  if (!count) return '0 B';
   const scale = count >= 2 ** 30 ? 30 : count >= 2 ** 20 ? 20 : 10;
   return (
     (count / 2 ** scale).toLocaleString(undefined, {
       maximumFractionDigits: 1,
     }) + (scale === 30 ? ' GiB' : scale === 20 ? ' MiB' : ' KiB')
+  );
+}
+function StorageDetails(props: { refresh: () => Promise<unknown> }) {
+  const [report, setReport] = createSignal<StorageReport>();
+  const [pending, setPending] = createSignal(false);
+  const [confirm, setConfirm] = createSignal('');
+  const [error, setError] = createSignal('');
+  const update = async (discard?: string) => {
+    if (pending()) return;
+    setPending(true);
+    setError('');
+    setConfirm('');
+    try {
+      if (discard) {
+        await retry(() => api('imports/' + discard, 'DELETE'));
+        await props.refresh();
+      }
+      setReport(await api<StorageReport>('storage'));
+    } catch (e) {
+      setReport(undefined);
+      setError(reason(e));
+    } finally {
+      setPending(false);
+    }
+  };
+  return (
+    <details
+      onToggle={(e) => {
+        if (e.currentTarget.open) void update();
+      }}
+    >
+      <summary>Storage details</summary>
+      <Show when={pending()}>
+        <small role="status">Updating storage…</small>
+      </Show>
+      <Show when={error()}>
+        <small class="cloud-error" role="alert">
+          {error()}
+        </small>
+      </Show>
+      <Show when={report()} keyed>
+        {(data) => (
+          <>
+            <small>
+              Original PDFs {formatBytes(data.totals.originals)} · Wingman
+              attachments {formatBytes(data.totals.attachments)}
+              <br />
+              Pending PDF uploads {formatBytes(data.totals.uploading)} ·
+              Unfinished imports {formatBytes(data.totals.importing)}
+            </small>
+            <Show when={data.totals.reused > 0}>
+              <small>
+                Shared originals save {formatBytes(data.totals.reused)} across
+                projects.
+              </small>
+            </Show>
+            <Show when={data.unfinished.length > 0}>
+              <strong>Unfinished imports you can discard</strong>
+              <small>
+                Only discard a stopped import. This permanently removes its
+                uploaded files and leaves the original .bluewing file unchanged.
+              </small>
+              <div class="cloud-list">
+                <For each={data.unfinished}>
+                  {(item) => (
+                    <div class="cloud-row">
+                      <div>
+                        <strong>{item.name}</strong>
+                        <small>
+                          {item.former ? 'Former member' : 'Yours'} ·{' '}
+                          {new Date(item.created * 1000).toLocaleDateString()} ·{' '}
+                          {formatBytes(item.bytes)}
+                        </small>
+                      </div>
+                      <button
+                        type="button"
+                        class="danger"
+                        disabled={pending()}
+                        onClick={() => {
+                          if (confirm() === item.id) void update(item.id);
+                          else setConfirm(item.id);
+                        }}
+                      >
+                        {confirm() === item.id
+                          ? 'Confirm discard'
+                          : 'Discard import'}
+                      </button>
+                    </div>
+                  )}
+                </For>
+              </div>
+              <Show when={data.more}>
+                <small>Showing the 25 largest unfinished imports.</small>
+              </Show>
+            </Show>
+          </>
+        )}
+      </Show>
+    </details>
   );
 }
 function CloudMenu(props: {
@@ -722,6 +822,7 @@ function CloudMenu(props: {
                   Members share projects, source PDFs, and the organization’s
                   assembly library. Viewers have read-only access.
                 </p>
+                <StorageDetails refresh={refresh} />
                 <details>
                   <summary>
                     Cloud jobs today ·{' '}

@@ -15,6 +15,47 @@ import {
   type Env,
 } from './common';
 import { command, unwrap } from './ledger';
+import type { StorageReport } from '../../src/cloud/protocol';
+
+// Cancelling an import invalidates all its uploads. While a member is
+// active, nobody else may interrupt their work. A removed member cannot
+// return to release those reservations, so the owner can clean them up.
+const canDiscard = `(p.creator=? OR (?='owner' AND EXISTS(
+  SELECT 1 FROM members m WHERE m.id=p.creator AND m.org_id=p.org_id AND m.disabled=1
+)))`;
+
+export async function storageReport(env: Env, actor: Actor) {
+  requireThat(actor.kind === 'session', 403, 'Open storage in the editor.');
+  const [files, staged] = await env.DIRECTORY.batch([
+    env.DIRECTORY.prepare(
+      `SELECT
+        COALESCE(sum(a.bytes) FILTER (WHERE a.source_project_id IS NULL AND p.ready=1 AND a.ready=1),0) AS originals,
+        COALESCE(sum(a.bytes) FILTER (WHERE a.source_project_id IS NOT NULL AND p.ready=1 AND a.ready=1),0) AS reused,
+        COALESCE(sum(a.bytes) FILTER (WHERE a.source_project_id IS NULL AND p.ready=1 AND a.ready=0),0) AS uploading,
+        COALESCE(sum(a.bytes) FILTER (WHERE a.source_project_id IS NULL AND p.ready<>1),0) AS importing,
+        (SELECT COALESCE(sum(f.bytes),0) FROM attachments f JOIN projects p2 ON f.project_id=p2.id WHERE p2.org_id=?) AS attachments
+      FROM projects p JOIN assets a ON p.id=a.project_id
+      WHERE p.org_id=? AND (a.ready=1 OR a.created>unixepoch()-604800)`,
+    ).bind(actor.orgId, actor.orgId),
+    env.DIRECTORY.prepare(
+      `SELECT p.id,p.name,p.created,p.creator<>? AS former,sum(a.bytes) AS bytes
+      FROM projects p JOIN assets a ON a.project_id=p.id
+      WHERE p.org_id=? AND p.ready IN (0,3) AND p.revision=-1 AND ${canDiscard}
+        AND a.source_project_id IS NULL AND (a.ready=1 OR a.created>unixepoch()-604800)
+      GROUP BY p.id ORDER BY bytes DESC,p.id LIMIT 26`,
+    ).bind(actor.id, actor.orgId, actor.id, actor.role),
+  ]);
+  const totals = files?.results[0] as StorageReport['totals'] | undefined;
+  requireThat(totals && staged, 503, 'Storage details are unavailable.');
+  return json({
+    totals,
+    unfinished: staged.results.slice(
+      0,
+      25,
+    ) as unknown as StorageReport['unfinished'],
+    more: staged.results.length > 25,
+  } satisfies StorageReport);
+}
 
 /** Fork a saved project at an exact revision. Source IDs come only from the
  * authorized snapshot, never from the caller. Reserve a distinct unpublished
@@ -110,14 +151,15 @@ export async function copyProject(
  * the reserved UUID so a partially initialized room cannot be reused. */
 async function cancelImport(env: Env, actor: Actor, projectId: string) {
   const result = await env.DIRECTORY.prepare(
-    'UPDATE projects SET ready=3 WHERE id=? AND org_id=? AND creator=? AND revision=-1 AND ready IN (0,3)',
+    `UPDATE projects AS p SET ready=3 WHERE p.id=? AND p.org_id=? AND ${canDiscard}
+      AND p.revision=-1 AND p.ready IN (0,3)`,
   )
-    .bind(projectId, actor.orgId, actor.id)
+    .bind(projectId, actor.orgId, actor.id, actor.role)
     .run();
   requireThat(
     result.meta.changes === 1,
     409,
-    'Only your unpublished imports can be cancelled',
+    'Only eligible unpublished imports can be cancelled',
   );
   const rows = await env.DIRECTORY.prepare(
     'SELECT id,upload_id AS uploadId FROM assets WHERE project_id=? AND source_project_id IS NULL',
