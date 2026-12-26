@@ -12,7 +12,7 @@ import { survey } from '../../src/cloud/survey';
 import type { ProjectSession } from '../../src/core/session';
 import { measureGeometry } from '../../src/core/geometry';
 import { titleBlockRegion } from '../../src/pdf/page-text';
-import { required, takeoffProject } from '../../src/core/takeoffs';
+import { required } from '../../src/core/takeoffs';
 import type { Sheet, Project, Point, CommandCall } from '../../src/core/types';
 import { fields, integer, requireThat, str, type Fields } from './common';
 import { command, type Ledger } from './ledger';
@@ -138,10 +138,8 @@ function records(view: Project, collection: string): { id: string }[] {
   );
   return Object.values(data[collection] ?? {});
 }
-export async function query(
-  session: ProjectSession,
-  args: Fields,
-): Promise<unknown> {
+export async function query(ledger: Ledger, args: Fields): Promise<unknown> {
+  const session = ledger.session;
   const info = context(session, args);
   if (args.name) {
     const name = str(args.name, 'read command');
@@ -156,7 +154,7 @@ export async function query(
     );
     return { ...info, data: result.data };
   }
-  const view = takeoffProject(session.project, info.takeoffId);
+  const view = ledger.readTakeoff(info.takeoffId);
   const { offset, limit } = page(args);
   if (!args.collection) {
     const sheets = orderedSheets(session);
@@ -384,15 +382,27 @@ function modelRequest(
   };
 }
 
+// Drop the category index with its detached takeoff view. No cached pixels
+// or query results are shared between callers.
+const overlays = new WeakMap<Project, ReturnType<typeof overlayReader>>();
+function overlayFor(view: Project) {
+  let read = overlays.get(view);
+  if (!read) {
+    read = overlayReader(view);
+    overlays.set(view, read);
+  }
+  return read;
+}
+
 /** One bounded context for estimating a detail. The takeoff records stay
  * separate from the cacheable PDF text and vector data. */
-function inspectRegion(session: ProjectSession, args: Fields): Job[] {
-  const job = prepareOne(session, { ...args, kind: 'lines' });
+function inspectRegion(ledger: Ledger, args: Fields): Job[] {
+  const job = prepareOne(ledger, { ...args, kind: 'lines' });
   const { task, takeoffId } = job;
   requireThat(task.kind === 'lines', 400, 'Invalid detail');
   task.includeText = true;
   const { sheet, bounds } = task;
-  const view = takeoffProject(session.project, takeoffId);
+  const view = ledger.readTakeoff(takeoffId);
   const matches = Object.values(view.geometries).filter(
     (g) => g.sheetId === sheet.id && intersects(g.points, bounds),
   );
@@ -446,10 +456,10 @@ function inspectRegion(session: ProjectSession, args: Fields): Job[] {
   if (args.maxDimension !== undefined || args.maxImageBytes !== undefined) {
     const readers = new Map<string, ReturnType<typeof overlayReader>>();
     if (args.mode !== 'plan' || args.highlightIds || args.showSheetAnnotations)
-      readers.set(takeoffId, overlayReader(view));
+      readers.set(takeoffId, overlayFor(view));
     jobs.push(
       prepareOne(
-        session,
+        ledger,
         { ...args, kind: 'image', mode: args.mode ?? 'combined' },
         readers,
       ),
@@ -482,7 +492,7 @@ export function prepare(
   work?: Work,
 ): Job[] | ModelUpdate {
   const session = ledger.session;
-  if (args.kind === 'inspect') return inspectRegion(session, args);
+  if (args.kind === 'inspect') return inspectRegion(ledger, args);
   if (args.kind === 'survey') {
     const info = context(session, args);
     requireThat(
@@ -561,26 +571,27 @@ export function prepare(
       sheets.length ? 'Offset is past the last sheet.' : 'No sheets to search.',
     );
     return sheets.slice(offset, offset + limit).map(({ id }, i) => ({
-      ...prepareOne(session, { ...args, kind: 'text', sheetId: id }),
+      ...prepareOne(ledger, { ...args, kind: 'text', sheetId: id }),
       ...(i === 0 ? { searchPage: { offset, total: sheets.length } } : {}),
     }));
   }
   const readers = new Map<string, ReturnType<typeof overlayReader>>();
   if (Array.isArray(args.regions))
     return args.regions.map((region: unknown) =>
-      prepareOne(session, { ...args, ...fields(region) }, readers),
+      prepareOne(ledger, { ...args, ...fields(region) }, readers),
     );
   if (Array.isArray(args.sheetIds))
     return args.sheetIds.map((sheetId: unknown) =>
-      prepareOne(session, { ...args, sheetId }),
+      prepareOne(ledger, { ...args, sheetId }),
     );
-  return [prepareOne(session, args)];
+  return [prepareOne(ledger, args)];
 }
 function prepareOne(
-  session: ProjectSession,
+  ledger: Ledger,
   args: Fields,
   readers?: Map<string, ReturnType<typeof overlayReader>>,
 ): Job {
+  const session = ledger.session;
   const info = context(session, args);
   const sheet = sheetFor(session, args);
   const bounds = args.titleBlock
@@ -670,7 +681,7 @@ function prepareOne(
   ) {
     let read = readers?.get(info.takeoffId);
     if (!read) {
-      read = overlayReader(takeoffProject(session.project, info.takeoffId));
+      read = overlayFor(ledger.readTakeoff(info.takeoffId));
       readers?.set(info.takeoffId, read);
     }
     job.task.overlay = read(

@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { createProject } from '../../src/core/geometry.ts';
 import { Problem } from '../src/common.ts';
 import { Ledger, unwrap } from '../src/ledger.ts';
+import { query, prepare } from '../src/queries.ts';
 
 // Count the actual KV writes. The integration test in wake.mjs also checks
 // the same handoff through Wrangler, across restart and draft cleanup.
@@ -120,4 +121,81 @@ test('drafts retain legacy full snapshots independently of the new pin setting',
   const wrong = new Ledger(store(), true);
   wrong.seedWorkspace(JSON.stringify(project), 34, true);
   assert.throws(() => wrong.snapshot(0), /Incorrect parent revision/);
+});
+test('live readers, regions and overlays stay on one takeoff and revision', async () => {
+  const ledger = new Ledger(store(), true);
+  const source = createProject('Views');
+  source.sheets.plan = {
+    id: 'plan',
+    assetId: 'file',
+    name: 'Plan',
+    pageIndex: 0,
+    width: 612,
+    height: 396,
+  };
+  source.geometries.wall = {
+    id: 'wall',
+    name: 'Wall',
+    sheetId: 'plan',
+    kind: 'path',
+    points: [
+      { x: 5, y: 10 },
+      { x: 64, y: 10 },
+    ],
+  };
+  ledger.initialize(source);
+  const change = async (name, payload = {}) =>
+    unwrap(
+      await ledger.run(() =>
+        ledger.edit(actor, {
+          operationId: crypto.randomUUID(),
+          expectedRevision: ledger.revision,
+          name,
+          payload,
+        }),
+      ),
+    );
+  const crop = (takeoffId = 'main') =>
+    prepare(ledger, {
+      takeoffId,
+      sheetId: 'plan',
+      kind: 'image',
+      mode: 'combined',
+    })[0].task.overlay.geometries.map((g) => g.id);
+  const inspect = () =>
+    prepare(ledger, { kind: 'inspect', sheetId: 'plan' })[0].inspection
+      .traceCount;
+  const first = ledger.readTakeoff('main');
+  assert.deepEqual(crop(), ['wall']);
+  assert.equal((await query(ledger, {})).counts.geometries, 1);
+  assert.equal(ledger.readTakeoff('main'), first);
+  await change('takeoff.create', {
+    id: 'extra',
+    name: 'Extra',
+    kind: 'change-order',
+  });
+  assert.notEqual(ledger.readTakeoff('main'), first);
+  assert.deepEqual(crop('extra'), []);
+  assert.deepEqual(crop(), ['wall']);
+  await change('geometry.put', { ...source.geometries.wall, id: 'second' });
+  assert.equal(inspect(), 2);
+  assert.deepEqual(crop(), ['wall', 'second']);
+  assert.equal(
+    (await query(ledger, { takeoffId: 'extra' })).counts.geometries,
+    0,
+  );
+  assert.equal((await query(ledger, { collection: 'geometries' })).total, 2);
+  await change('history.undo');
+  assert.equal(inspect(), 1);
+  assert.deepEqual(crop(), ['wall']);
+  await change('history.redo');
+  assert.equal(inspect(), 2);
+  await assert.rejects(query(ledger, { revision: 1 }), /stale/);
+  const draft = new Ledger(store(), true);
+  draft.seedWorkspace(
+    ledger.exportBase(ledger.revision),
+    ledger.revision,
+    true,
+  );
+  assert.notEqual(draft.readTakeoff('main'), draft.readTakeoff('main'));
 });

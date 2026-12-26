@@ -12,6 +12,7 @@ import {
   type RevisionChange,
 } from '../../src/core/session';
 import type { Project, CommandCall } from '../../src/core/types';
+import { takeoffProject } from '../../src/core/takeoffs';
 import type { Edit, EditResult, ProjectSync } from '../../src/cloud/protocol';
 import {
   fields,
@@ -209,6 +210,7 @@ export class Ledger {
   // Retain the base as text between reads, without a second live object graph.
   private pinned?: { revision: number; text: string };
   private exported: { revision: number; text: string } | undefined;
+  private viewed: Project | undefined;
   private sizes: number[] = [];
   private sizeBound = 0;
   private tail = Promise.resolve();
@@ -292,6 +294,22 @@ export class Ledger {
   private changes(after: number, compact: boolean): JournalChange[] {
     const updates = this.session.changesSince(after);
     return compact ? updates.map((entry) => packRevision(entry)) : updates;
+  }
+  /** Detached, read-only input for queries within this room. Never pass this
+   * to an edit. RPC copies the selected rows across the room boundary. */
+  readTakeoff(id: string) {
+    const session = this.session;
+    const cached = this.viewed;
+    if (
+      cached?.takeoffId === id &&
+      cached.revision === session.observation.expectedRevision
+    )
+      return cached;
+    const view = takeoffProject(session.project, id);
+    // A burst of readers often inspects the same takeoff, region by region.
+    // Avoid retaining another copy in each pinned draft or for large jobs.
+    if (!this.pinned && this.sizeBound <= 1_000_000) this.viewed = view;
+    return view;
   }
   // A helper which already has this head needs only the accepted suffix.
   // Never serve an unbounded history scan on behalf of a cache hint.
@@ -491,6 +509,7 @@ export class Ledger {
     const saved = this.revision;
     this.storage.transactionSync(() => {
       if (saved !== revision) {
+        this.viewed = undefined;
         const entry = session.lastChange;
         requireThat(
           saved !== undefined &&

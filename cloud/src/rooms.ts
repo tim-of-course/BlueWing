@@ -240,7 +240,7 @@ export class ProjectRoom extends DurableObject<Env> {
     });
   }
   query(args: Fields) {
-    return this.ledger.run(() => query(this.ledger.session, args));
+    return this.ledger.run(() => query(this.ledger, args));
   }
   prepare(actor: Actor, args: Fields, from?: ModelBase, local = false) {
     return this.ledger.run(() => {
@@ -812,7 +812,7 @@ export class WorkRoom extends DurableObject<Env> {
   query(actor: Actor, address: Address, args: Fields) {
     return this.ledger.run(async () => {
       const work = await this.ensure(actor, address);
-      return query(this.ledger.session, { ...args, takeoffId: work.takeoffId });
+      return query(this.ledger, { ...args, takeoffId: work.takeoffId });
     });
   }
   changedRecords(
