@@ -149,7 +149,18 @@ try {
       await delay(Math.max(0, start + r * cadence - Date.now()));
     const began = Date.now();
     const resume = stall && r % 12 === 1;
-    await run(0, 'work_start', { operationId: uuid(), queue, agents: plans });
+    const assignedPlan = await run(0, 'work_start', {
+      operationId: uuid(),
+      queue,
+      agents: plans,
+      ...(compact ? { countsOnly: true } : {}),
+    });
+    if (compact)
+      assert.deepEqual(assignedPlan, {
+        queue,
+        created: count,
+        baseRevision: revision,
+      });
     if (r % 8 === 3) {
       await run(0, 'project_edit', {
         operationId: uuid(),
@@ -311,7 +322,22 @@ try {
       });
       return { ...submission, rejectDuplicates: true, operationId: uuid() };
     });
-    const active = await run(0, 'activity', { queue });
+    const active = await run(0, 'activity', {
+      queue,
+      ...(compact ? { queueView: 'tickets' } : {}),
+    });
+    if (compact) {
+      for (const { workId, attempt, expectedRevision } of submissions)
+        assert.ok(
+          active.tickets.some(
+            (t) =>
+              t.workId === workId &&
+              t.status === 'ready' &&
+              t.attempt === attempt &&
+              t.expectedRevision === expectedRevision,
+          ),
+        );
+    }
     assert.equal(active.counts.ready, count);
     const batch = { parallel: true, submissions };
     const merged = await run(0, 'work_submit', batch);
