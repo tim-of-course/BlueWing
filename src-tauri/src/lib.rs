@@ -23,12 +23,13 @@ const WINDOWS_WEBVIEW2_BROWSER_ARGS: &str = concat!(
     " --disable-backgrounding-occluded-windows",
 );
 
+#[derive(Default)]
 struct Native {
     database: Option<storage::Database>,
     snapshots: storage::Snapshots,
-    cache: cache::Cache,
 }
 type Shared = Mutex<Native>;
+type WebCache = Mutex<cache::Cache>;
 #[tauri::command]
 fn database_open(state: State<Shared>, path: String, create: bool) -> Result<(), String> {
     let mut s = state.lock().unwrap();
@@ -219,22 +220,19 @@ fn app_data_export(key: String, data: String) -> Result<String, String> {
 }
 #[tauri::command]
 fn cache_stage(
-    state: State<Shared>,
+    state: State<WebCache>,
     version: String,
     files: Vec<cache::CacheFile>,
 ) -> Result<(), String> {
-    state.lock().unwrap().cache.stage(&version, files)
+    state.lock().unwrap().stage(&version, files)
 }
 #[tauri::command]
-fn cache_info(state: State<Shared>, window: tauri::WebviewWindow) -> Result<Value, String> {
+fn cache_info(state: State<WebCache>, window: tauri::WebviewWindow) -> Result<Value, String> {
     let url = window.url().map_err(|error| error.to_string())?;
     let state = state.lock().unwrap();
-    let mut info = serde_json::to_value(state.cache.info()).map_err(|error| error.to_string())?;
-    let (source, version) = running_frontend(
-        &url,
-        window.config().build.dev_url.as_ref(),
-        &state.cache.active,
-    );
+    let mut info = serde_json::to_value(state.info()).map_err(|error| error.to_string())?;
+    let (source, version) =
+        running_frontend(&url, window.config().build.dev_url.as_ref(), &state.active);
     info["runningSource"] = json!(source);
     info["runningVersion"] = json!(version);
     info["runningUrl"] = json!(url.as_str());
@@ -259,20 +257,20 @@ fn running_frontend<'a>(
 #[tauri::command]
 fn cache_activate(
     state: State<Shared>,
+    cache: State<WebCache>,
     bridge: State<Arc<transport::Bridge>>,
     version: String,
 ) -> Result<(), String> {
-    let mut s = state.lock().unwrap();
-    if s.database.is_some() {
+    if state.lock().unwrap().database.is_some() {
         return Err("Close the project before activating a web update".into());
     }
-    s.cache.activate(&version)?;
+    cache.lock().unwrap().activate(&version)?;
     bridge.ready.store(false, Ordering::SeqCst);
     Ok(())
 }
 #[tauri::command]
 fn bridge_ready(
-    state: State<Shared>,
+    state: State<WebCache>,
     bridge: State<Arc<transport::Bridge>>,
     window: tauri::WebviewWindow,
 ) -> Result<Value, String> {
@@ -285,11 +283,8 @@ fn bridge_ready(
             "bluewing"
         });
     let state = state.lock().unwrap();
-    let (source, version) = running_frontend(
-        &url,
-        window.config().build.dev_url.as_ref(),
-        &state.cache.active,
-    );
+    let (source, version) =
+        running_frontend(&url, window.config().build.dev_url.as_ref(), &state.active);
     let info = json!({"bridgeVersion":9,"webVersion":version,"webSource":source,"cliPath":cli,
         "dataDir":bridge.data_dir,"shell": if cfg!(windows) { "powershell" } else { "posix" }});
     bridge.ready.store(true, Ordering::SeqCst);
@@ -313,11 +308,7 @@ fn cli_respond(
 fn setup_desktop(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     let data_dir = transport::data_dir()?;
     let cache = cache::Cache::new(&data_dir)?;
-    app.manage(Mutex::new(Native {
-        database: None,
-        snapshots: storage::Snapshots::new(),
-        cache,
-    }));
+    app.manage(Mutex::new(cache));
     let bridge = transport::Bridge::start(app.handle().clone())?;
     #[cfg(windows)]
     let webview_data_dir = webview2_data_directory(
@@ -352,9 +343,9 @@ fn setup_desktop(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>>
             }
         })
         .on_web_resource_request(move |request, response| {
-            let state = handle.state::<Shared>();
+            let state = handle.state::<WebCache>();
             let s = state.lock().unwrap();
-            if let Some(resource) = s.cache.resource(request.uri().path()) {
+            if let Some(resource) = s.resource(request.uri().path()) {
                 let (status, data, mime) = match resource {
                     Ok((data, mime)) => (200, data, mime),
                     Err(_) => (
@@ -399,36 +390,108 @@ fn should_show_startup_dialog(has_data_dir_override: bool, is_ci: bool) -> bool 
     !has_data_dir_override && !is_ci
 }
 
+// Tauri starts async command bodies in independently spawned tasks. Queue the
+// invoke at dispatch instead, before argument decoding or any scheduling.
+fn is_storage(command: &str) -> bool {
+    command.starts_with("database_")
+        || command.starts_with("file_snapshot_")
+        || command == "cache_activate"
+}
+
+struct StorageThread<R: tauri::Runtime> {
+    sender: Mutex<Option<std::sync::mpsc::Sender<tauri::ipc::Invoke<R>>>>,
+    thread: Mutex<Option<std::thread::JoinHandle<()>>>,
+}
+
+impl<R: tauri::Runtime> StorageThread<R> {
+    fn start() -> Self {
+        let (sender, receiver) = std::sync::mpsc::channel::<tauri::ipc::Invoke<R>>();
+        let thread = std::thread::spawn(move || {
+            let handle: fn(tauri::ipc::Invoke<R>) -> bool = tauri::generate_handler![
+                database_open,
+                database_close,
+                database_backup,
+                database_query,
+                database_transaction,
+                database_snapshot_blob,
+                database_read_blob,
+                file_snapshot_open,
+                file_snapshot_read,
+                file_snapshot_release,
+                cache_activate
+            ];
+            for invoke in receiver {
+                let resolver = invoke.resolver.clone();
+                let window = invoke.message.webview();
+                let command = invoke.message.command().to_owned();
+                match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| handle(invoke))) {
+                    Ok(true) => (),
+                    Ok(false) => resolver.reject(format!("Command {command} not found")),
+                    Err(_) => {
+                        window.state::<Shared>().clear_poison();
+                        resolver.reject("Storage command panicked");
+                    }
+                }
+            }
+        });
+        Self {
+            sender: Mutex::new(Some(sender)),
+            thread: Mutex::new(Some(thread)),
+        }
+    }
+
+    fn shutdown(&self) {
+        // Disconnect first so all accepted commands finish before the WAL checkpoint.
+        self.sender.lock().unwrap().take();
+        if let Some(thread) = self.thread.lock().unwrap().take() {
+            thread.join().unwrap();
+        }
+    }
+}
+
+fn enqueue_storage<R: tauri::Runtime>(invoke: tauri::ipc::Invoke<R>) -> bool {
+    let window = invoke.message.webview();
+    let worker = window.state::<StorageThread<R>>();
+    let sender = worker.sender.lock().unwrap();
+    let rejected = match sender.as_ref() {
+        Some(sender) => match sender.send(invoke) {
+            Ok(()) => return true,
+            Err(error) => error.0,
+        },
+        None => invoke,
+    };
+    drop(sender);
+    rejected.resolver.reject("Storage thread stopped");
+    true
+}
+
 pub fn run() {
     let result = tauri::Builder::default()
         .manage(Arc::new(page_cache::Writes::default()))
         .plugin(tauri_plugin_dialog::init())
-        .invoke_handler(tauri::generate_handler![
-            database_open,
-            database_close,
-            database_backup,
-            database_query,
-            database_transaction,
-            database_snapshot_blob,
-            database_read_blob,
-            file_snapshot_open,
-            file_snapshot_read,
-            file_snapshot_release,
-            app_data_read,
-            app_data_write,
-            app_data_export,
-            read_file,
-            write_file,
-            write_file_bytes,
-            page_cache::page_cache_read,
-            page_cache::page_cache_exists,
-            page_cache::page_cache_write,
-            cache_stage,
-            cache_info,
-            cache_activate,
-            bridge_ready,
-            cli_respond
-        ])
+        .manage(Shared::default())
+        .manage(StorageThread::<tauri::Wry>::start())
+        .invoke_handler(|invoke| {
+            if is_storage(invoke.message.command()) {
+                return enqueue_storage(invoke);
+            }
+            let handle: fn(tauri::ipc::Invoke) -> bool = tauri::generate_handler![
+                app_data_read,
+                app_data_write,
+                app_data_export,
+                read_file,
+                write_file,
+                write_file_bytes,
+                page_cache::page_cache_read,
+                page_cache::page_cache_exists,
+                page_cache::page_cache_write,
+                cache_stage,
+                cache_info,
+                bridge_ready,
+                cli_respond
+            ];
+            handle(invoke)
+        })
         .setup(|app| {
             if let Err(error) = setup_desktop(app) {
                 let message = format!("Unable to start Bluewing desktop: {error}");
@@ -453,7 +516,15 @@ pub fn run() {
             }
             Ok(())
         })
-        .run(tauri::generate_context!());
+        .build(tauri::generate_context!())
+        .map(|app| {
+            app.run(|app, event| {
+                if matches!(event, tauri::RunEvent::Exit) {
+                    app.state::<StorageThread<tauri::Wry>>().shutdown();
+                    database_close(app.state());
+                }
+            })
+        });
     if let Err(error) = result {
         eprintln!("Unable to start Bluewing desktop: {error}");
         std::process::exit(1);
@@ -463,6 +534,134 @@ pub fn run() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // The mock webview links Windows menus (TaskDialogIndirect). Tauri links
+    // the common-controls v6 manifest only into binaries, not library tests.
+    #[cfg(all(windows, target_env = "msvc"))]
+    #[link(name = "resource", kind = "static")]
+    unsafe extern "C" {}
+
+    use tauri::ipc::{CallbackFn, InvokeResponse};
+    use tauri::test::{MockRuntime, mock_builder, mock_context, noop_assets};
+
+    fn storage_app() -> tauri::WebviewWindow<MockRuntime> {
+        let app = mock_builder()
+            .manage(Shared::default())
+            .manage(StorageThread::<MockRuntime>::start())
+            .invoke_handler(enqueue_storage)
+            .build(mock_context(noop_assets()))
+            .unwrap();
+        tauri::WebviewWindowBuilder::new(&app, "main", Default::default())
+            .build()
+            .unwrap()
+    }
+
+    fn issue(
+        window: &tauri::WebviewWindow<MockRuntime>,
+        command: &str,
+        body: Value,
+    ) -> std::sync::mpsc::Receiver<Result<Value, Value>> {
+        assert!(is_storage(command));
+        let (tx, rx) = std::sync::mpsc::channel();
+        window.as_ref().clone().on_message(
+            tauri::webview::InvokeRequest {
+                cmd: command.into(),
+                callback: CallbackFn(0),
+                error: CallbackFn(1),
+                url: if cfg!(windows) {
+                    "http://tauri.localhost"
+                } else {
+                    "tauri://localhost"
+                }
+                .parse()
+                .unwrap(),
+                body: body.into(),
+                headers: Default::default(),
+                invoke_key: tauri::test::INVOKE_KEY.into(),
+            },
+            Box::new(move |_, _, response, _, _| {
+                tx.send(match response {
+                    InvokeResponse::Ok(body) => Ok(body.deserialize().unwrap()),
+                    InvokeResponse::Err(error) => Err(error.0),
+                })
+                .unwrap();
+            }),
+        );
+        rx
+    }
+
+    #[test]
+    fn queued_reads_see_each_write_and_close_runs_last() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("ordered.bluewing");
+        let window = storage_app();
+        let open = issue(&window, "database_open", json!({"path":path,"create":true}));
+        let write = |sql: String| {
+            issue(
+                &window,
+                "database_transaction",
+                json!({"statements":[{"sql":sql,"params":[]}]}),
+            )
+        };
+        let read = || {
+            issue(
+                &window,
+                "database_query",
+                json!({"sql":"SELECT COUNT(*) AS n FROM t","params":[]}),
+            )
+        };
+        let create = write("CREATE TABLE t(i INTEGER PRIMARY KEY)".into());
+        let results: Vec<_> = (1..=100)
+            .map(|i| (write(format!("INSERT INTO t VALUES({i})")), read()))
+            .collect();
+        let duplicate = write("INSERT INTO t VALUES(1)".into());
+        let last = read();
+        let close = issue(&window, "database_close", json!({}));
+        let closed = read();
+        window.state::<StorageThread<MockRuntime>>().shutdown();
+        assert_eq!(open.recv().unwrap(), Ok(Value::Null));
+        assert_eq!(create.recv().unwrap(), Ok(Value::Null));
+        for (i, (write, read)) in results.into_iter().enumerate() {
+            assert_eq!(write.recv().unwrap(), Ok(Value::Null));
+            assert_eq!(read.recv().unwrap(), Ok(json!([{"n":i+1}])));
+        }
+        assert!(
+            duplicate
+                .recv()
+                .unwrap()
+                .unwrap_err()
+                .as_str()
+                .unwrap()
+                .contains("UNIQUE")
+        );
+        assert_eq!(last.recv().unwrap(), Ok(json!([{"n":100}])));
+        assert_eq!(close.recv().unwrap(), Ok(Value::Null));
+        assert_eq!(closed.recv().unwrap(), Err(json!("No open database")));
+        let db = storage::Database::open(&path, false).unwrap();
+        assert_eq!(
+            db.query("SELECT COUNT(*) AS n FROM t", vec![]).unwrap()[0]["n"],
+            100
+        );
+    }
+
+    #[test]
+    fn panicking_command_rejects_and_worker_continues() {
+        let window = storage_app();
+        // Poison the database mutex so the first command panics on lock().unwrap().
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let state = window.state::<Shared>();
+            let _guard = state.lock().unwrap();
+            panic!("test panic");
+        }));
+        let failed = issue(&window, "database_close", json!({}));
+        let next = issue(&window, "database_close", json!({}));
+        window.state::<StorageThread<MockRuntime>>().shutdown();
+        assert_eq!(
+            failed.recv().unwrap(),
+            Err(json!("Storage command panicked"))
+        );
+        assert_eq!(next.recv().unwrap(), Ok(Value::Null));
+    }
 
     #[test]
     fn webview2_data_directory_isolates_overridden_instances() {
