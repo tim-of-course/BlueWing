@@ -8,6 +8,8 @@ export type OutputBlock =
   | { type: 'image'; mimeType: 'image/png' | 'image/jpeg'; data: string };
 export interface Prepared {
   version: 1;
+  /** A committed work assignment precedes this optional local inspection. */
+  claimFirst?: boolean;
   search?: { terms: string[]; matchAll: boolean };
   review?: Record<string, unknown>;
   jobs: Job[];

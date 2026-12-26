@@ -243,12 +243,16 @@ try {
     payload: { id: 'remote', name: 'Wrong area', geometryIds: ['seam'] },
   };
   const { workId } = next.work[0];
-  await run('work_edit', {
+  const badReceipt = await run('work_edit', {
     workId,
     expectedRevision: 0,
     operationId: uuid(),
+    review: true,
     commands: [badGroup],
   });
+  assert.equal(badReceipt.revision, 1);
+  assert.equal(badReceipt.reviewError.status, 409);
+  assert.equal((await run('project_read', { workId })).revision, 1);
   assert.equal(
     (await run('work_review', { workId, expectedRevision: 1 }, true)).status,
     409,
@@ -270,13 +274,23 @@ try {
     },
   });
   const picks = await Promise.all(
-    cells.map((_, i) =>
-      run('work_next', {
+    cells.map(async (_, i) => {
+      const pull = {
         queue,
         worker: 'Estimator ' + i,
         operationId: uuid(),
-      }),
-    ),
+        inspect: { compute: 'device' },
+      };
+      const result = await client.callTool({
+        name: 'work_next',
+        arguments: { projectId, ...pull },
+      });
+      assert.ok(!result.isError);
+      const receipt = JSON.parse(result.content[0].text);
+      assert.equal(JSON.parse(result.content[1].text).status, 503);
+      assert.deepEqual(await run('work_next', pull), receipt);
+      return receipt;
+    }),
   );
   assert.equal(cells.length, 3);
   assert.equal(cells[0].bounds.x, 128.75);

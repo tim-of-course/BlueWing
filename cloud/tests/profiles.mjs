@@ -108,20 +108,51 @@ try {
       columns: 1,
     },
   });
-  const { assignment } = await call(tracer, 'work_next', {
+  const pull = {
     queue,
     worker: 'A',
     operationId: uuid(),
+    inspect: { limit: 5, maxDimension: 768, compute: 'device' },
+  };
+  const attached = await tracer.callTool({
+    name: 'work_next',
+    arguments: pull,
   });
+  assert.equal(Boolean(attached.isError), false);
+  assert.equal(attached.content.length, 4);
+  assert.ok(!attached._meta?.['bluewing.local/jobs']);
+  const { assignment } = JSON.parse(attached.content[0].text);
+  const inspected = JSON.parse(attached.content[1].text);
+  assert.equal(inspected.source, 'local');
+  assert.equal(inspected.workId, assignment.workId);
+  assert.equal(inspected.revision, 0);
+  assert.deepEqual(inspected.bounds, assignment.bounds);
+  assert.equal(JSON.parse(attached.content[2].text).mode, 'combined');
+  assert.ok(attached.content[3].data.startsWith('iVBOR'));
+  const direct = await as(full, 'trace');
+  const repeat = await direct.callTool({ name: 'work_next', arguments: pull });
+  assert.deepEqual(
+    JSON.parse(repeat.content[0].text),
+    JSON.parse(attached.content[0].text),
+  );
+  assert.equal(JSON.parse(repeat.content[1].text).source, 'helper');
+  assert.equal(repeat.content[3].data, attached.content[3].data);
   const { workId, attempt } = assignment;
   assert.equal(work[0].workId, workId);
-  await call(tracer, 'work_edit', {
+  const save = {
     operationId: uuid(),
     workId,
     attempt,
     expectedRevision: 0,
+    review: true,
     commands: [trace('dot', 30)],
-  });
+  };
+  const checked = await call(tracer, 'work_edit', save);
+  assert.equal(checked.revision, 1);
+  assert.equal(checked.review.revision, 1);
+  assert.equal(checked.review.liveRevision, 1);
+  assert.deepEqual(checked.review.warnings, []);
+  assert.equal((await call(tracer, 'work_edit', save)).replayed, true);
   await call(tracer, 'work_next', {
     queue,
     worker: 'A',
@@ -134,6 +165,7 @@ try {
     expectedRevision: 1,
   });
   assert.equal(review.liveRevision, 1);
+  assert.deepEqual(checked.review, review);
   const merged = await call(planner, 'work_submit', {
     submissions: [
       {
@@ -146,6 +178,12 @@ try {
     ],
   });
   assert.equal(merged.reports[0].ok, true);
+  const retry = await tracer.callTool({ name: 'work_next', arguments: pull });
+  assert.deepEqual(
+    JSON.parse(retry.content[0].text),
+    JSON.parse(attached.content[0].text),
+  );
+  assert.equal(JSON.parse(retry.content[1].text).status, 404);
   const after = await call(planner, 'estimate', { name: 'coverage' });
   assert.equal(after.modelSync, 'changes');
   assert.equal(after.data.total, 1);

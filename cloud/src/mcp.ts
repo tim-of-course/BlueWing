@@ -125,6 +125,7 @@ function createServer(
   localImpact = false,
   localSearch = false,
   localSurvey = false,
+  localClaims = false,
 ) {
   const view = profileName ? toolProfiles[profileName] : undefined;
   const binding = view && actor.projectId;
@@ -216,7 +217,12 @@ function createServer(
           if (args.projectId !== undefined) {
             const projectId = id(args.projectId);
             const access = await checkProject(env, actor, projectId);
-            if (access.linked && name.startsWith('sheet_')) args.linked = true;
+            if (
+              access.linked &&
+              (name.startsWith('sheet_') ||
+                (name === 'work_next' && args.inspect))
+            )
+              args.linked = true;
             if (!name.startsWith('wingman_') && name !== 'activity') {
               const state = await room(env, actor, projectId).contact(
                 actor,
@@ -236,7 +242,8 @@ function createServer(
               if (
                 !bridge &&
                 !state.personal &&
-                'compute' in shape &&
+                ('compute' in shape ||
+                  (name === 'work_next' && args.inspect)) &&
                 (args.compute ?? 'auto') === 'auto'
               )
                 args.compute = 'cloud';
@@ -324,6 +331,7 @@ function createServer(
       bridge &&
       (args.kind !== 'search' || localSearch) &&
       (args.kind !== 'survey' || localSurvey) &&
+      (!args.claimFirst || localClaims) &&
       ((!review && args.kind !== 'inspect') || localImpact) &&
       args.compute !== 'cloud' &&
       args.compute !== 'team';
@@ -390,6 +398,7 @@ function createServer(
     const input: Prepared = {
       version: 1,
       jobs,
+      ...(args.claimFirst ? { claimFirst: true } : {}),
       ...(args.kind === 'search'
         ? {
             search: {
@@ -999,13 +1008,20 @@ function createServer(
   );
   tool(
     'work_next',
-    'Claim a queued draft using a unique worker name. Pass workId, revision and attempt to work_edit. Report ready or blocked with a note, optionally taking the next task. A release keeps edits. Optional leaseSeconds allows a fresh pull to reclaim stalled work after expiry. Renew with status renew, leaseSeconds and takeNext false. On null assignment let one coordinator watch activity and retry at nextExpiry (Unix seconds) without a report. Use a new operationId for each pull, the same one for an identical retry.',
+    'Claim a draft with a unique worker name. Set inspect to {} for its first sheet inspection, adding maxDimension for a crop. The claim comes first, even on inspection failure. Pass workId, revision and attempt to work_edit. Report ready or blocked, optionally taking more work. Release keeps edits. Optional leaseSeconds permits takeover after expiry. Renew with status renew, leaseSeconds and takeNext false. If empty, use activity and retry at nextExpiry (Unix seconds) without a report. Use a new operationId per pull, the same one on retry.',
     {
       ...project,
       operationId: key,
       queue: z.string().min(1).max(80),
       worker: z.string().min(1).max(80),
       takeNext: z.boolean().optional(),
+      inspect: z
+        .strictObject({
+          maxDimension: z.int().min(64).max(2048).optional(),
+          limit: z.int().min(1).max(100).optional(),
+          compute: z.enum(['auto', 'device', 'cloud']).optional(),
+        })
+        .optional(),
       leaseSeconds: z.int().min(15).max(86_400).optional(),
       report: z
         .object({
@@ -1020,10 +1036,12 @@ function createServer(
     async (args) => {
       const op = id(args.operationId);
       const report = args.report as Next['report'];
+      const inspect = args.inspect as Next['inspect'];
       const input: Next = {
         queue: str(args.queue, 'queue', 80),
         worker: str(args.worker, 'worker', 80),
         takeNext: args.takeNext !== false,
+        ...(inspect ? { inspect } : {}),
         ...(args.leaseSeconds !== undefined
           ? {
               leaseSeconds: integer(
@@ -1062,7 +1080,51 @@ function createServer(
           await draft.next(actor, projectId, op, input, handoff),
         );
       }
-      return result(receipt);
+      // A claim is already durable. A declined device or unavailable crop
+      // may never turn it into a failed claim or cause an automatic re-pull.
+      const committed = result(receipt);
+      if (!inspect || !('assignment' in receipt) || !receipt.assignment)
+        return committed;
+      const { sheetId, workId, viewBounds, bounds, revision } =
+        receipt.assignment;
+      try {
+        requireThat(
+          sheetId,
+          400,
+          'The assignment has no sheet. Use project_read to select one.',
+        );
+        const view = await execute({
+          ...inspect,
+          projectId,
+          workId,
+          sheetId,
+          revision,
+          bounds: viewBounds ?? bounds,
+          compute: inspect.compute ?? args.compute,
+          linked: args.linked,
+          kind: 'inspect',
+          claimFirst: true,
+        });
+        view.content.unshift(...committed.content);
+        return view;
+      } catch (error) {
+        // A revoked caller must receive no further project data.
+        if (
+          error instanceof Problem &&
+          (error.status === 403 || error.status === 401)
+        )
+          throw error;
+        committed.content.push(
+          ...result({
+            inspectionError:
+              error instanceof Problem
+                ? error.message
+                : 'Inspection unavailable. Use sheet_inspect on the assigned workId.',
+            status: error instanceof Problem ? error.status : 503,
+          }).content,
+        );
+        return committed;
+      }
     },
     true,
   );
@@ -1070,10 +1132,15 @@ function createServer(
     tool(
       branch ? 'work_edit' : 'project_edit',
       branch
-        ? 'Save an atomic batch on a private workspace. Pass the exact workspace revision, unique operationId and, for queued tasks, the attempt from work_next.'
+        ? 'Save an atomic batch on a private workspace. Pass its exact revision, unique operationId and the attempt from work_next for queued tasks. Set review true for a fresh conflict and overlap check after saving. A reviewError still means the edit is saved.'
         : 'Save one atomic live edit batch. Use work_start for parallel work. Reuse an operationId only for an identical retry.',
       branch
-        ? { ...edit, workId: key, attempt: z.int().positive().optional() }
+        ? {
+            ...edit,
+            workId: key,
+            attempt: z.int().positive().optional(),
+            review: z.boolean().optional(),
+          }
         : { ...edit, takeoffId: key },
       async (args) => {
         const { head, live, address } = objects(args);
@@ -1095,7 +1162,7 @@ function createServer(
             : await live.edit(actor, edit),
         );
         const data = saved.result.data;
-        return result({
+        const receipt = {
           revision: saved.revision,
           changed: saved.result.changed,
           mergedFrom: saved.result.mergedFromRevision,
@@ -1104,7 +1171,30 @@ function createServer(
             JSON.stringify(data).length > 80000
               ? 'Saved. Read the updated records with project_read.'
               : data,
-        });
+        };
+        if (!branch || !args.review) return result(receipt);
+        try {
+          const { summary } = unwrap(
+            await head.review(actor, address, saved.revision),
+          );
+          return result({ ...receipt, review: summary });
+        } catch (error) {
+          if (
+            error instanceof Problem &&
+            (error.status === 401 || error.status === 403)
+          )
+            throw error;
+          return result({
+            ...receipt,
+            reviewError: {
+              status: error instanceof Problem ? error.status : 503,
+              message:
+                error instanceof Problem
+                  ? error.message
+                  : 'Check the saved draft with work_review.',
+            },
+          });
+        }
       },
       true,
     );
@@ -1267,6 +1357,7 @@ export async function mcp(
         request.headers.get('x-bluewing-impact-v1') === '1',
         request.headers.get('x-bluewing-search-v1') === '1',
         request.headers.get('x-bluewing-survey-v1') === '1',
+        request.headers.get('x-bluewing-claims-v1') === '1',
       ),
     { legacy: 'stateless', maxRequestBodySize: 1_500_000 },
   );

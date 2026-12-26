@@ -18,6 +18,11 @@ export type Next = {
   queue: string;
   worker: string;
   takeNext: boolean;
+  inspect?: {
+    compute?: 'auto' | 'device' | 'cloud';
+    maxDimension?: number;
+    limit?: number;
+  };
   leaseSeconds?: number;
   report?: {
     workId: string;

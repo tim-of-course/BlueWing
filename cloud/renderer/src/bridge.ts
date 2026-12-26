@@ -72,10 +72,35 @@ async function complete(
       });
       return { bytes: Uint8Array.from(output).buffer, source: 'local' };
     });
-    result.content.push(...(message.result?.content ?? []));
+    const extra = message.result?.content ?? [];
+    if (wire.claimFirst && extra[0]) {
+      result.content.unshift(extra[0]);
+      result.content.push(...extra.slice(1));
+    } else result.content.push(...extra);
     return JSON.stringify({ ...message, result });
   } catch (error) {
     const limited = error instanceof OutputLimit;
+    if (wire.claimFirst) {
+      const [receipt, ...rest] = message.result?.content ?? [];
+      if (!receipt) throw new Error('Missing claim receipt');
+      return JSON.stringify({
+        ...message,
+        result: {
+          content: [
+            receipt,
+            {
+              type: 'text',
+              text: JSON.stringify({
+                inspectionError:
+                  'Local inspection unavailable. Retry sheet_inspect for this assignment.',
+                status: limited ? 413 : 503,
+              }),
+            },
+            ...rest,
+          ],
+        },
+      });
+    }
     const revision = wire.update?.revision ?? wire.jobs[0]?.revision;
     if (!limited && !wire.deviceOnly && revision !== undefined)
       throw new Fallback(revision);
@@ -171,6 +196,7 @@ async function serve(
     'x-bluewing-search-v1': '1',
     'x-bluewing-survey-v1': '1',
     'x-bluewing-members-v1': '1',
+    'x-bluewing-claims-v1': '1',
   });
   for (const [name, value] of Object.entries(req.headers)) {
     if (
