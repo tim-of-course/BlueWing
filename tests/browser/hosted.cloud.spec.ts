@@ -91,9 +91,9 @@ test('signed-in editor, browser device, MCP, live sync and reopen share the same
   const projectId = await modal.getByLabel('Project access').inputValue();
   expect(projectId).toMatch(/^[a-f0-9-]{36}$/);
   await modal.getByLabel('Key name').fill(name);
-  await modal.getByLabel('Allow edits').check();
+  await modal.getByLabel('Key permission').selectOption('draft');
   await modal.getByRole('button', { name: 'Create key' }).click();
-  const token = await modal.getByLabel(/Copy this private key/).inputValue();
+  let token = await modal.getByLabel(/Copy this private key/).inputValue();
   await modal.getByRole('button', { name: 'Close', exact: true }).click();
   const mcp = async (tool: string, args: Record<string, unknown>) => {
     const response = await request.post('/mcp', {
@@ -317,11 +317,66 @@ test('signed-in editor, browser device, MCP, live sync and reopen share the same
       ]),
     },
   });
-  await mcp('work_discard', { workId, operationId: crypto.randomUUID() });
+  await page.getByRole('button', { name: 'Cloud · Live' }).click();
+  await modal.getByRole('button', { name: 'Agents', exact: true }).click();
+  await modal.getByText('Review agent drafts', { exact: true }).click();
+  const review = modal.getByRole('button', { name: 'Review', exact: true });
+  await review.click();
+  await expect(modal.getByLabel('Proposed changes')).toContainText('Partition');
+  const picture = modal.getByRole('img', { name: 'Draft comparison' });
+  await modal.getByRole('button', { name: 'Show proposed' }).click();
+  await expect(picture).toBeVisible();
+  await expect
+    .poll(() => picture.evaluate((el) => (el as HTMLImageElement).naturalWidth))
+    .toBeGreaterThan(0);
+  const proposedUrl = await picture.getAttribute('src');
+  await modal.getByRole('button', { name: 'Show current' }).click();
+  await expect(picture).not.toHaveAttribute('src', String(proposedUrl));
+  await modal.getByRole('button', { name: 'Show proposed' }).click();
+  await modal.getByRole('button', { name: 'Check quantities' }).click();
+  await expect(modal.getByLabel('Quantity impact')).toContainText(
+    /\d+ material changes/,
+  );
+  if (process.env.BLUEWING_SCREENSHOTS)
+    await page.screenshot({ path: 'tmp/draft-review-' + browserName + '.png' });
+  await mcp('work_edit', {
+    workId,
+    operationId: crypto.randomUUID(),
+    expectedRevision: 1,
+    commands: [
+      {
+        name: 'geometry.put',
+        payload: {
+          id: 'test-count',
+          sheetId,
+          name: 'Late count',
+          kind: 'count',
+          points: [{ x: 125, y: 77 }],
+        },
+      },
+    ],
+  });
+  const apply = modal.getByRole('button', { name: 'Apply draft' });
+  await apply.click();
+  await expect(modal.getByRole('alert')).toContainText(/latest workspace/);
+  await review.click();
+  await expect(modal.getByLabel('Proposed changes')).toContainText(
+    'Late count',
+  );
+  await apply.click();
+  await expect(
+    modal.getByText('Draft applied.', { exact: true }),
+  ).toBeVisible();
+  const label = 'Full access ' + crypto.randomUUID().slice(0, 8);
+  await modal.getByLabel('Key name').fill(label);
+  await modal.getByLabel('Key permission').selectOption('edit');
+  await modal.getByRole('button', { name: 'Create key' }).click();
+  token = await modal.getByLabel(/Copy this private key/).inputValue();
+  await modal.getByRole('button', { name: 'Close', exact: true }).click();
   const result = await mcp('project_edit', {
     takeoffId: 'main',
     operationId: crypto.randomUUID(),
-    expectedRevision: render.revision,
+    expectedRevision: Number(render.revision) + 1,
     commands: [
       { name: 'project.rename', payload: { name: name + ' updated' } },
     ],
@@ -435,11 +490,18 @@ test('signed-in editor, browser device, MCP, live sync and reopen share the same
   await expect(modal.getByLabel('Project access')).not.toHaveValue(projectId);
   const row = modal
     .locator('.cloud-row')
-    .filter({ hasText: name })
+    .filter({ has: page.getByText(name, { exact: true }) })
     .filter({ has: page.getByRole('button', { name: 'Revoke' }) });
   await row.getByRole('button', { name: 'Revoke' }).click();
   await modal.getByRole('button', { name: 'Confirm revoke' }).click();
   await expect(row).toHaveCount(0);
+  const full = modal
+    .locator('.cloud-row')
+    .filter({ has: page.getByText(label, { exact: true }) })
+    .filter({ has: page.getByRole('button', { name: 'Revoke' }) });
+  await full.getByRole('button', { name: 'Revoke' }).click();
+  await full.getByRole('button', { name: 'Confirm revoke' }).click();
+  await expect(full).toHaveCount(0);
   await modal.getByRole('button', { name: 'Team', exact: true }).click();
   await modal
     .locator('summary')

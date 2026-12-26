@@ -83,7 +83,7 @@ async function authorize(env: Env, req: Request) {
       <form method="post" action="/authorize"><input type="hidden" name="handle" value="${escape(consent.handle)}">
         <label>Share<select name="projectId">${options}<option value="">All organization projects</option></select></label>
         <p>The app can read estimates, plan images and text, your Wingman messages and attachments in these projects, and the organization’s assembly library. It can request calculations on connected devices or in the cloud.</p>
-        ${canWrite(actor) ? '<label><input type="checkbox" name="write" value="yes"> Allow project edits and agent workspaces</label>' : ''}
+        ${canWrite(actor) ? '<label>Access<select name="write"><option value="no">Read only</option><option value="draft">Propose changes</option><option value="yes">Edit live projects</option></select></label><p>Propose changes lets agents save private drafts and send Wingman messages. Review drafts in Bluewing before applying them.</p>' : ''}
         <p><small>Requested scopes · ${escape(details.scope.join(', ') || 'Bluewing')}<br>Revoke this connection in Bluewing at any time.</small></p>
         <button name="decision" value="approve">Allow</button> <button name="decision" value="deny">Deny</button>
       </form>`,
@@ -131,6 +131,8 @@ async function authorize(env: Env, req: Request) {
     label,
     project ? id(project) : null,
     writable,
+    false,
+    form.get('write') === 'draft',
   );
   const { redirectTo } = await oauth.completeAuthorization({
     request: auth,

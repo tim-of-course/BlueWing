@@ -98,7 +98,9 @@ export function pull(
     400,
     'Report work or ask for the next assignment.',
   );
-  const items = roster(active(ledger), actor.id, queue);
+  const items = roster(active(ledger), actor.id, queue).filter(
+    (item) => !actor.draftOnly || item.proposal,
+  );
   const changed: Queued[] = [];
   if (report) {
     const current = items.find((item) => item.id === report.workId);

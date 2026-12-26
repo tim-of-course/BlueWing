@@ -3,6 +3,7 @@ import type { Job, ModelBase, ModelUpdate } from '../../src/cloud/jobs';
 import {
   emptyUsage,
   type Edit,
+  type DraftReview,
   type Usage,
   type JobSource,
   type SharedPlan,
@@ -164,7 +165,7 @@ export class ProjectRoom extends DurableObject<Env> {
     return this.ledger.run(async () => {
       const projectId = this.ledger.session.observation.projectId;
       if (actor.kind !== 'session')
-        await checkWriter(this.env, actor, projectId);
+        await checkWriter(this.env, actor, projectId, 'draft');
       const message = await append(
         this.ledger,
         actor,
@@ -377,7 +378,7 @@ export class ProjectRoom extends DurableObject<Env> {
     return this.ledger.run(async () => {
       this.checkPause(actor);
       const projectId = this.ledger.session.observation.projectId;
-      await checkWriter(this.env, actor, projectId);
+      await checkWriter(this.env, actor, projectId, 'draft');
       const op = await operation(actor, operationId, {
         start: requests,
         queue,
@@ -416,6 +417,16 @@ export class ProjectRoom extends DurableObject<Env> {
       return assigned;
     });
   }
+  inbox(actor: Actor) {
+    return this.ledger.run(() => {
+      requireThat(
+        actor.kind === 'session',
+        403,
+        'Open the editor to review agent drafts.',
+      );
+      return active(this.ledger).filter((item) => item.owner === actor.id);
+    });
+  }
   next(actor: Actor, operationId: string, input: Next, draftRevision?: number) {
     return this.ledger.run(async () => {
       this.checkPause(actor);
@@ -423,6 +434,7 @@ export class ProjectRoom extends DurableObject<Env> {
         this.env,
         actor,
         this.ledger.session.observation.projectId,
+        'draft',
       );
       const op = await operation(actor, operationId, { next: input });
       const { value, changed } = pull(
@@ -522,6 +534,11 @@ export class ProjectRoom extends DurableObject<Env> {
       const prior = this.ledger.replay(op) as Submitted | undefined;
       if (prior) return prior;
       const work = requireWork(this.ledger, actor, workId);
+      requireThat(
+        !work.proposal || proposal.expectedLiveRevision !== undefined,
+        409,
+        'Review this proposal against a specific live revision before accepting.',
+      );
       requireThat(
         !work.ticket ||
           (work.ticket.state === 'ready' && work.ticket.attempt === assignment),
@@ -683,7 +700,12 @@ export class WorkRoom extends DurableObject<Env> {
   edit(actor: Actor, address: Address, edit: Edit, attempt?: number) {
     return this.ledger.run(async () => {
       const work = await this.ensure(actor, address);
-      await checkWriter(this.env, actor, address.projectId);
+      await checkWriter(this.env, actor, address.projectId, 'draft');
+      requireThat(
+        !actor.draftOnly || work.proposal,
+        403,
+        'This connection can edit proposed workspaces only.',
+      );
       requireThat(
         !work.ticket ||
           (work.ticket.state === 'claimed' && attempt === work.ticket.attempt),
@@ -709,6 +731,7 @@ export class WorkRoom extends DurableObject<Env> {
               checkWorkArea(work, sheet, change.changes);
             }
           : undefined,
+        'draft',
       );
     });
   }
@@ -743,6 +766,38 @@ export class WorkRoom extends DurableObject<Env> {
           quantities,
         ),
       );
+    });
+  }
+  inspectDraft(actor: Actor, address: Address) {
+    return this.ledger.run(async (): Promise<DraftReview> => {
+      requireThat(
+        actor.kind === 'session',
+        403,
+        'Open the editor to review agent drafts.',
+      );
+      const work = await this.ensure(actor, address);
+      const proposal = await submission(
+        address,
+        work,
+        'review',
+        this.ledger.snapshot(0),
+        this.ledger.session.project,
+      );
+      const common = { work, revision: proposal.revision };
+      const reply = await room(this.env, actor, address.projectId).review(
+        actor,
+        proposal,
+      );
+      if (!reply.ok && reply.status === 409)
+        return { ...common, conflict: reply.message };
+      const { summary } = unwrap(reply);
+      return {
+        ...common,
+        liveRevision: summary.liveRevision,
+        warnings: summary.warnings,
+        changed: summary.changed,
+        patch: proposal.patch,
+      };
     });
   }
   submit(

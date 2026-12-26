@@ -12,6 +12,7 @@ import { referencedTargets, dependencySignature } from './dependencies';
 
 export interface Work {
   id: string;
+  proposal?: boolean;
   ticket?: Ticket;
   owner: string;
   agent: string;
@@ -127,6 +128,7 @@ export function allocate(
   );
   return {
     id: uid(),
+    ...(actor.draftOnly ? { proposal: true } : {}),
     owner: actor.id,
     agent: str(input.agent, 'agent', 80),
     takeoffId,

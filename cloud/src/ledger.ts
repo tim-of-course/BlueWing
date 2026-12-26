@@ -471,8 +471,9 @@ export class Ledger {
     actor: Actor,
     edit: Edit,
     beforeCommit?: (change: RevisionChange) => Promise<void> | void,
+    scope: 'draft' | 'live' = 'live',
   ): Promise<EditResult> {
-    requireWrite(actor);
+    requireWrite(actor, scope);
     verifyEdit(edit, actor.kind !== 'session');
     const op = await operation(actor, edit.operationId, edit);
     const prior = this.replay(op) as EditResult | undefined;

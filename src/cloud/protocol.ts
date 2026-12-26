@@ -1,4 +1,4 @@
-import type { RevisionChange, HistoryItem } from '../core/session';
+import type { RevisionChange, HistoryItem, Changes } from '../core/session';
 import type { CommandCall, CommandResult, Project } from '../core/types';
 
 export type Role = 'owner' | 'editor' | 'viewer';
@@ -17,12 +17,39 @@ export interface ProjectInfo {
   revision: number;
   updated: number;
 }
+export interface AgentDraft {
+  id: string;
+  agent: string;
+  takeoffId: string;
+  scope: string;
+  sheetId?: string;
+  baseRevision: number;
+  ticket?: {
+    queue: string;
+    state: string;
+    attempt: number;
+    note?: string;
+    worker?: string;
+  };
+}
+export type DraftReview = {
+  work: AgentDraft;
+  revision: number;
+} & (
+  | { conflict: string }
+  | {
+      liveRevision: number;
+      changed: boolean;
+      warnings: string[];
+      patch: Changes;
+    }
+);
 export interface Connection {
   id: string;
   kind: 'token' | 'grant';
   label: string;
   projectId: string | null;
-  writable: number;
+  writable: 0 | 1 | 2;
   computeOnly: number;
   expires: number;
 }

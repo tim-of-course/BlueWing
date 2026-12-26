@@ -192,3 +192,39 @@
   border-top: 1px solid #30394b;
   padding-top: 14px;
 }
+.cloud-drafts .draft-review {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 9px;
+  padding: 12px;
+  border: 1px solid #33465d;
+  border-radius: 8px;
+  overflow-wrap: anywhere;
+}
+.draft-review ul {
+  max-height: 138px;
+  overflow: auto;
+  margin: 0;
+  padding: 0 0 0 18px;
+  line-height: 1.6;
+  font-size: 12px;
+}
+.draft-review figure {
+  margin: 0;
+  text-align: center;
+}
+.draft-review img {
+  display: block;
+  width: 100%;
+  max-height: 270px;
+  object-fit: contain;
+  background: #fff;
+  border-radius: 4px;
+}
+.draft-review figcaption {
+  font-size: 12px;
+  margin-top: 5px;
+}
+.draft-caution {
+  color: #ffd395;
+}

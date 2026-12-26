@@ -22,6 +22,7 @@ export interface Actor extends Account {
   kind: 'session' | 'token' | 'grant';
   projectId: string | null;
   writable: boolean;
+  draftOnly: boolean;
   computeOnly: number;
 }
 export type Fields = Record<string, unknown>;
@@ -46,8 +47,17 @@ export function requireThat(
 export function canWrite(actor: Actor) {
   return actor.writable && actor.role !== 'viewer';
 }
-export function requireWrite(actor: Actor) {
-  requireThat(canWrite(actor), 403, 'This connection is read only');
+export function canPropose(actor: Actor) {
+  return actor.role !== 'viewer' && (actor.writable || actor.draftOnly);
+}
+export function requireWrite(actor: Actor, scope: 'live' | 'draft' = 'live') {
+  requireThat(
+    scope === 'draft' ? canPropose(actor) : canWrite(actor),
+    403,
+    actor.draftOnly
+      ? 'This connection can propose changes only.'
+      : 'This connection is read only',
+  );
 }
 export const now = () => Math.floor(Date.now() / 1000);
 export const uid = () => crypto.randomUUID();

@@ -15,6 +15,7 @@ import type { ModelBase, Job } from '../../src/cloud/jobs';
 import type { JobSource } from '../../src/cloud/protocol';
 import { checkProject, checkReader, library, listProjects } from './access';
 import {
+  canPropose,
   canWrite,
   checkTree,
   fields,
@@ -155,7 +156,13 @@ function createServer(
     ) => Promise<CallToolResult> | CallToolResult,
     write = false,
   ) {
-    if (write && !canWrite(actor)) return;
+    const proposalTool = [
+      'work_start',
+      'work_next',
+      'work_edit',
+      'wingman_send',
+    ].includes(name);
+    if (write && !(proposalTool ? canPropose(actor) : canWrite(actor))) return;
     server.registerTool(
       name,
       {
@@ -430,6 +437,13 @@ function createServer(
       return result({
         organization: actor.orgName,
         canEdit: canWrite(actor),
+        canPropose: canPropose(actor),
+        ...(actor.draftOnly
+          ? {
+              approval:
+                'Submit proposals to the member in Cloud → Agents. Finish any queued item as ready. Leave the private draft open for review.',
+            }
+          : {}),
         projects: projects.slice(0, limit),
         next: projects.length > limit ? offset + limit : null,
       });

@@ -63,6 +63,7 @@ With the two local processes running, use `node cloud/tests/NAME.mjs` for the fo
 
 | Name                                    | Coverage                                                                                                                                                                                                   |
 | --------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `proposals`                             | Proposal-only tool visibility, scoped drafts, approval on pinned revisions, queue state, discard, duplicates and replay. Use `node cloud/tests/auth.mjs --draft` to verify this permission on OAuth too.   |
 | `original`                              | Verify multipart digests, a local file, a wrong same-size file, both agent routes and a project copy.                                                                                                      |
 | `allowance`                             | Owner-only changes, race for the last cloud slot, identical request coalescing, continued edits and device compute at zero                                                                                 |
 | `scan`                                  | PNG and JPEG output, shared transforms, cache isolation and inspection on noisy synthetic paper                                                                                                            |
@@ -141,7 +142,7 @@ The checked-in bindings target the existing pilot. Use a Workers paid account wi
 
 ## Data boundaries and operations
 
-- D1 holds the directory, role and connection records, shared library and storage reservations. The capability to edit is checked on writes. The project object owns revisions and the authoritative journal. The directory's revision is an index and can lag.
+- D1 holds the directory, role and connection records, shared library and storage reservations. The capability to edit is checked on writes. Credential modes in `writable` are 0 for read, 1 for live editing and 2 for proposals only. Only 1 can commit live changes. The project object owns revisions and the authoritative journal. The directory's revision is an index and can lag.
 - A signed-in user can export the saved estimate with source PDFs. Owners can retrieve a specific revision. Test the exported copy by importing under a new ID. This does not back up every organization record, workspace, private message or OAuth grant. Hosted copies share the canonical source object. Preserve that object while any asset or retained revision references it, including copies of copies.
 - Inactive personal keys should be revoked in **Cloud → Agents**. The pilot has no public registration or automatic owner recovery. Preserve the original private key outside the worktree. Do not post owner keys in chat or place them in a URL.
 - A request that times out may have committed. Retry an edit with the exact operation ID and payload. For a conflict, inspect the returned revision and affected records before preparing a new edit. Never clear the journal to resolve a stale edit.

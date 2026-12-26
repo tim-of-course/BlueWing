@@ -14,6 +14,7 @@ import ModalForm from '../components/ModalForm';
 import { api, bindMember, CloudError, retry } from './api';
 import { transfer } from './portable';
 import { CloudStorage, type Panel } from './storage';
+import AgentDrafts from './AgentDrafts';
 import type { Directory, Usage } from './protocol';
 import './hosted.css';
 
@@ -510,6 +511,15 @@ function CloudMenu(props: {
                     </div>
                   )}
                 </Show>
+                <Show when={user().role !== 'viewer' && projectId()} keyed>
+                  {(id) => (
+                    <AgentDrafts
+                      cloud={cloud}
+                      projectId={id}
+                      liveRevision={props.controller.project()?.revision}
+                    />
+                  )}
+                </Show>
                 <h3>Device compute</h3>
                 <label class="cloud-check">
                   <input
@@ -603,7 +613,8 @@ function CloudMenu(props: {
                         {
                           label: data.get('label'),
                           projectId: scope() || null,
-                          writable: data.has('write'),
+                          writable: data.get('access') === 'edit',
+                          draftOnly: data.get('access') === 'draft',
                           computeOnly: teamKey(),
                         },
                       );
@@ -635,14 +646,15 @@ function CloudMenu(props: {
                     </select>
                   </div>
                   <div class="cloud-row">
-                    <label class="cloud-check">
-                      <input
-                        type="checkbox"
-                        name="write"
-                        disabled={teamKey() || user().role === 'viewer'}
-                      />
-                      Allow edits
-                    </label>
+                    <select
+                      name="access"
+                      aria-label="Key permission"
+                      disabled={teamKey() || user().role === 'viewer'}
+                    >
+                      <option value="read">Read only</option>
+                      <option value="draft">Propose changes</option>
+                      <option value="edit">Edit live project</option>
+                    </select>
                     <Show when={user().role === 'owner' && scope()}>
                       <label class="cloud-check">
                         <input
@@ -681,9 +693,11 @@ function CloudMenu(props: {
                             ·{' '}
                             {c.computeOnly
                               ? 'Team helper'
-                              : c.writable
-                                ? 'Edit'
-                                : 'Read only'}{' '}
+                              : c.writable === 2
+                                ? 'Propose changes'
+                                : c.writable === 1
+                                  ? 'Edit live'
+                                  : 'Read only'}{' '}
                             · Expires{' '}
                             {new Date(c.expires * 1000).toLocaleDateString()}
                           </small>

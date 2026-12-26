@@ -55,9 +55,14 @@ export async function authenticate(
     WHERE c.${kind === 'grant' ? 'id' : 'digest'}=? AND c.kind=? AND c.expires>unixepoch() AND m.disabled=0`,
   )
     .bind(digest, kind)
-    .first<Omit<Actor, 'writable'> & { writable: number }>();
+    .first<Omit<Actor, 'writable' | 'draftOnly'> & { writable: number }>();
   requireThat(result, 401, 'Sign in again or request a fresh access key.');
-  return { ...result, writable: result.writable === 1 };
+  // 0 read, 1 edit, 2 propose. Older Workers grant live edits only for 1.
+  return {
+    ...result,
+    writable: result.writable === 1,
+    draftOnly: result.writable === 2,
+  };
 }
 export async function session(env: Env, request: Request) {
   const cookie = request.headers
@@ -120,15 +125,20 @@ export async function checkProject(
   return result;
 }
 /** Recheck inside the mutation queue. A request may have waited behind other writers. */
-export async function checkWriter(env: Env, actor: Actor, projectId: string) {
-  requireWrite(actor);
+export async function checkWriter(
+  env: Env,
+  actor: Actor,
+  projectId: string,
+  scope: 'live' | 'draft' = 'live',
+) {
+  requireWrite(actor, scope);
   const valid = await env.DIRECTORY.prepare(
     `SELECT 1 FROM credentials c JOIN members m ON m.id=c.member_id
     JOIN projects p ON p.org_id=m.org_id
     WHERE p.id=? AND p.ready=1 AND m.org_id=? AND m.id=? AND c.id=? AND m.disabled=0 AND m.role!='viewer'
-    AND c.writable=1 AND (c.project_id IS NULL OR c.project_id=p.id) AND c.expires>unixepoch()`,
+    AND c.writable=? AND c.compute_only=0 AND (c.project_id IS NULL OR c.project_id=p.id) AND c.expires>unixepoch()`,
   )
-    .bind(projectId, actor.orgId, actor.id, actor.key)
+    .bind(projectId, actor.orgId, actor.id, actor.key, actor.draftOnly ? 2 : 1)
     .first();
   requireThat(valid, 403, 'Write access is no longer available');
 }
@@ -205,7 +215,13 @@ export async function issueAccess(
   projectId: string | null,
   writable: boolean,
   computeOnly = false,
+  draftOnly = false,
 ) {
+  requireThat(
+    !draftOnly || (!computeOnly && !writable),
+    400,
+    'Choose only one permission for the connection',
+  );
   if (computeOnly)
     requireThat(
       actor.role === 'owner' && kind === 'token' && projectId && !writable,
@@ -213,7 +229,7 @@ export async function issueAccess(
       'Only owners can create a read-only team helper key for one project',
     );
   if (projectId) await checkProject(env, actor, projectId);
-  if (writable) requireWrite(actor);
+  if (writable || draftOnly) requireWrite(actor);
   const credential = uid();
   const token = kind === 'token' ? secret(computeOnly ? 'bwc_' : 'bwm_') : null;
   await env.DIRECTORY.prepare(
@@ -226,7 +242,7 @@ export async function issueAccess(
       token ? await hash(token) : null,
       label,
       projectId,
-      writable ? 1 : 0,
+      draftOnly ? 2 : writable ? 1 : 0,
       now() + 3 * month,
       computeOnly ? 1 : 0,
     )
@@ -272,6 +288,7 @@ export async function accountApi(
       value.projectId ? id(value.projectId) : null,
       value.writable === true,
       value.computeOnly === true,
+      value.draftOnly === true,
     );
     return json(result, 201);
   }

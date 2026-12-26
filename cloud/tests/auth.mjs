@@ -2,7 +2,9 @@ import { Pilot, uuid, call, connect, origin, edit } from './pilot.mjs';
 import assert from 'node:assert/strict';
 import { randomBytes, createHash } from 'node:crypto';
 import { URL, URLSearchParams } from 'node:url';
+import process from 'node:process';
 
+const draft = process.argv.includes('--draft');
 const user = new Pilot();
 await user.login();
 const path = '/api/account';
@@ -68,6 +70,7 @@ const form = await page.text();
 const handle = form.match(/name="handle" value="([^"]+)"/)?.[1];
 if (!handle) throw new Error('No consent handle on page');
 assert.ok(!form.includes('<consent>'));
+assert.ok(form.includes('value="draft"'));
 const cookies = page.headers
   .getSetCookie()
   .map((h) => h.split(';')[0])
@@ -81,7 +84,7 @@ const consent = await req(
       handle,
       decision: 'approve',
       projectId: project.id,
-      write: 'yes',
+      write: draft ? 'draft' : 'yes',
     }),
   },
   302,
@@ -123,7 +126,13 @@ assert.deepEqual(
 const visible = await call(client, 'project_list');
 assert.equal(visible.projects.length, 1);
 assert.equal(visible.projects[0].id, project.id);
-assert.ok(visible.canEdit);
+assert.equal(visible.canEdit, !draft);
+assert.ok(visible.canPropose);
+assert.equal(
+  descriptors.some((t) => t.name === 'project_edit'),
+  !draft,
+);
+assert.ok(descriptors.some((t) => t.name === 'work_edit'));
 console.log(
   'OAuth metadata, dynamic registration, consent, PKCE and project scope verified.',
 );
@@ -193,6 +202,12 @@ try {
     403,
   );
   const legacy = await viewer.access(project.id, false);
+  await viewer.api(
+    '/api/connections',
+    'POST',
+    { label: 'Proposals', draftOnly: true },
+    403,
+  );
   const tools = await (
     await req(endpoint, {
       ...rpc,

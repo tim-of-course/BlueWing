@@ -24,6 +24,7 @@ import {
   requireWrite,
   room,
   str,
+  workspace,
   type Actor,
   type Env,
 } from './common';
@@ -127,6 +128,47 @@ async function api(request: Request, env: Env, url: URL) {
   if (action === 'copy' && method === 'POST')
     return copyProject(env, actor, projectId, request);
   const object = room(env, actor, projectId);
+  if (action === 'proposals' && method === 'GET') {
+    requireWrite(actor);
+    return json(unwrap(await object.inbox(actor)));
+  }
+  const proposal = /^proposals\/([^/]+)(?:\/(apply|discard))?$/.exec(action);
+  if (proposal) {
+    requireWrite(actor);
+    const workId = id(proposal[1]);
+    const address = { projectId, workId };
+    const draft = workspace(env, actor, projectId, workId);
+    if (!proposal[2] && method === 'GET')
+      return json(unwrap(await draft.inspectDraft(actor, address)));
+    requireThat(proposal[2] && method === 'POST', 405, 'Invalid review action');
+    const value = await body(request, 2048);
+    const operationId = id(value.operationId);
+    const revision = integer(value.expectedRevision, 'draft revision');
+    const attempt =
+      value.attempt === undefined
+        ? undefined
+        : integer(value.attempt, 'assignment attempt');
+    if (proposal[2] === 'discard')
+      return json(
+        unwrap(
+          await draft.discard(actor, address, operationId, revision, attempt),
+        ),
+      );
+    const liveRevision = integer(value.expectedLiveRevision, 'live revision');
+    return json(
+      unwrap(
+        await draft.submit(
+          actor,
+          address,
+          operationId,
+          revision,
+          liveRevision,
+          value.acceptWarnings !== true,
+          attempt,
+        ),
+      ),
+    );
+  }
   if (action.startsWith('images/'))
     return imageApi(env, actor, projectId, id(action.slice(7)), request);
   if (action === 'messages' && method === 'GET') {

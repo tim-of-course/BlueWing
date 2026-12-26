@@ -257,6 +257,21 @@ export class CloudStorage implements ProjectStorage {
   catchUp() {
     this.current?.refresh(true);
   }
+  draftContext(id: string, revision: number) {
+    const active = this.current;
+    if (
+      !active ||
+      !this.pdf ||
+      active.observation.projectId !== id ||
+      active.observation.expectedRevision !== revision
+    ) {
+      this.refresh();
+      throw new Error(
+        'The project changed. Wait for the latest edits and review again.',
+      );
+    }
+    return { project: active.project, pdf: this.pdf };
+  }
   refresh() {
     this.current?.refresh();
   }

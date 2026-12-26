@@ -6,7 +6,7 @@ function bytes(data: unknown) {
   return new TextEncoder().encode(JSON.stringify(data));
 }
 
-async function execute(
+export async function execute(
   pdf: PdfDocuments,
   task: ComputeTask,
   signal: AbortSignal,
