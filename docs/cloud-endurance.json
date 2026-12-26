@@ -988,5 +988,202 @@
         }
       }
     }
-  ]
+  ],
+  "releaseChecks": {
+    "machine": "Intel Core i9-14900K, Windows 11, Node 22.22.3",
+    "helper": "Published bluewing-device.zip, two worker threads, no local copy of the PDF, no editor open",
+    "workload": "Same setup as tuned desktop routes. Measured with --measure-device in the final deployed build after queue changes.",
+    "measurements": [
+      {
+        "route": "relay",
+        "checkpoint": "250dc2f",
+        "harness": "03fca0c",
+        "start": "2026-12-26T16:34:49.016Z",
+        "end": "2026-12-26T17:06:36.566Z",
+        "calls": 4368,
+        "reconnects": 104,
+        "leaseRecoveries": 8,
+        "retries": 0,
+        "jobs": {
+          "day": "2026-12-26",
+          "web": 0,
+          "helper": 1344,
+          "team": 0,
+          "cloud": 0,
+          "cache": 0,
+          "local": 0
+        },
+        "toolsMs": {
+          "work_start": {
+            "n": 96,
+            "median": 295,
+            "p95": 392,
+            "max": 551
+          },
+          "work_next": {
+            "n": 2408,
+            "median": 533,
+            "p95": 932,
+            "max": 1345
+          },
+          "sheet_render": {
+            "n": 1152,
+            "median": 705,
+            "p95": 1193,
+            "max": 1884
+          },
+          "work_edit": {
+            "n": 104,
+            "median": 349,
+            "p95": 634,
+            "max": 806
+          },
+          "work_review": {
+            "n": 104,
+            "median": 512,
+            "p95": 838,
+            "max": 1111
+          },
+          "activity": {
+            "n": 97,
+            "median": 112,
+            "p95": 159,
+            "max": 181
+          },
+          "work_submit": {
+            "n": 192,
+            "median": 1202,
+            "p95": 1676,
+            "max": 1947
+          },
+          "project_read": {
+            "n": 107,
+            "median": 129,
+            "p95": 176,
+            "max": 266
+          },
+          "estimate": {
+            "n": 96,
+            "median": 311,
+            "p95": 448,
+            "max": 518
+          },
+          "project_edit": {
+            "n": 12,
+            "median": 288,
+            "p95": 364,
+            "max": 364
+          }
+        },
+        "roundMs": {
+          "median": 5631,
+          "p95": 18801,
+          "medianActive": 5544,
+          "p95Active": 6540
+        },
+        "process": {
+          "elapsedMs": 1904572,
+          "userCpuMs": 34875,
+          "systemCpuMs": 5359,
+          "peakRssKiB": 258964,
+          "finalRssKiB": 242152
+        }
+      },
+      {
+        "route": "desktop",
+        "checkpoint": "250dc2f",
+        "harness": "03fca0c",
+        "start": "2026-12-26T17:07:44.924Z",
+        "end": "2026-12-26T17:39:34.567Z",
+        "calls": 4368,
+        "reconnects": 104,
+        "leaseRecoveries": 8,
+        "retries": 0,
+        "jobs": {
+          "day": "2026-12-26",
+          "web": 0,
+          "helper": 0,
+          "team": 0,
+          "cloud": 0,
+          "cache": 0,
+          "local": 1344
+        },
+        "toolsMs": {
+          "work_start": {
+            "n": 96,
+            "median": 352,
+            "p95": 516,
+            "max": 600
+          },
+          "work_next": {
+            "n": 2408,
+            "median": 687,
+            "p95": 1222,
+            "max": 1946
+          },
+          "sheet_render": {
+            "n": 1152,
+            "median": 389,
+            "p95": 561,
+            "max": 2921
+          },
+          "work_edit": {
+            "n": 104,
+            "median": 342,
+            "p95": 696,
+            "max": 1046
+          },
+          "work_review": {
+            "n": 104,
+            "median": 840,
+            "p95": 1342,
+            "max": 1571
+          },
+          "activity": {
+            "n": 97,
+            "median": 122,
+            "p95": 159,
+            "max": 187
+          },
+          "work_submit": {
+            "n": 192,
+            "median": 1259,
+            "p95": 2110,
+            "max": 3375
+          },
+          "project_read": {
+            "n": 107,
+            "median": 150,
+            "p95": 209,
+            "max": 320
+          },
+          "estimate": {
+            "n": 96,
+            "median": 218,
+            "p95": 277,
+            "max": 324
+          },
+          "project_edit": {
+            "n": 12,
+            "median": 278,
+            "p95": 351,
+            "max": 351
+          }
+        },
+        "roundMs": {
+          "median": 5919,
+          "p95": 19217,
+          "medianActive": 5827,
+          "p95Active": 6910
+        },
+        "process": {
+          "elapsedMs": 1906097,
+          "userCpuMs": 47218,
+          "systemCpuMs": 9921,
+          "peakRssKiB": 269044,
+          "finalRssKiB": 261920
+        }
+      }
+    ]
+  }
 }

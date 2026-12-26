@@ -11,7 +11,7 @@ For a desktop agent pool, use a single [helper on the same computer](#check-your
 - [Connect an AI app and try the sample](#first-ten-minutes)
 - [Choose where compute runs](#choose-where-compute-runs) and [control the organization’s usage](#cap-cloud-jobs-across-an-organization)
 - [Divide a plan among agents](#divide-one-sheet-automatically), [recover a stopped worker](#keep-a-smaller-pool-of-agents-busy) and [review proposals](#approve-agent-work-without-granting-live-edits)
-- [Inspect the six live workload trials](#continuous-12-agent-run), [estimate a month](#monthly-sensitivity-to-agent-volume) and [compare AWS Lambda](#would-aws-lower-the-render-bill)
+- [Inspect the six live workload trials](#continuous-12-agent-run), [check the PC load](#what-the-pc-actually-did), [estimate a month](#monthly-sensitivity-to-agent-volume) and [compare AWS Lambda](#would-aws-lower-the-render-bill)
 
 ## First ten minutes
 
@@ -420,6 +420,23 @@ Keep the project ledger, device connections and originals on Cloudflare for this
 An [AWS Lambda](https://aws.amazon.com/lambda/pricing/) experiment would need to beat about **208 ms average billed time at 4 GB**, or **332 ms at 2.5 GB**, to improve on that raw price. Divide the renderer cost by the hosted job count, deduct $0.20 per million requests and divide by memory times $0.0000166667 per GB-second. Assume one standard x86 invocation per hosted job and no change in cache reuse. [Memory also controls CPU allocation](https://docs.aws.amazon.com/lambda/latest/dg/gettingstarted-limits.html). Neither the CPU timer nor the user’s end-to-end latency is a substitute for Lambda billed time.
 
 With 1,280 runs, the tuned Cloudflare renderer adds about **$16.74** after its included usage. If the AWS account has its full one million requests and 400,000 GB-seconds included, Lambda at 4 GB would add about **$9.97 at 200 ms** or **$34.85 at 500 ms**. This is a sensitivity calculation, with no AWS deployment, network charges, gateway, logging or additional document reads. Before moving the renderer, replay the same PDF ranges, overlays and previews, including cold starts. Compare total cost and p95 tool latency. A client that already handles the entire job leaves no cloud rendering bill to move.
+
+### What the PC actually did
+
+The final checks repeated both tuned device routes on the deployed build (`250dc2f`). A calculation arriving behind a burst of crops can now wait briefly on that helper. The server bounds the combined size of large models waiting in that project. A separate test filled a single device slot with a crop and confirmed that a calculation on 3,000 traces waited and completed on the device.
+
+Each repeat finished with **1,152 distinct new traces, 9,216 modeled pieces and no hosted compute jobs**. In each, 12 clients made 4,368 successful MCP calls and the same computer handled all 1,344 images and calculations. Neither run required an open Bluewing tab or a copy of the original PDF on disk.
+
+| Route               | Extra retries |    Crop, ms | Active round, ms | Helper CPU | Mean, one logical CPU | Peak resident memory |
+| ------------------- | ------------: | ----------: | ---------------: | ---------: | --------------------: | -------------------: |
+| Public MCP + helper |             0 | 705 / 1,193 |    5,544 / 6,540 |     40.2 s |                  2.1% |              253 MiB |
+| Direct desktop      |             0 |   389 / 561 |    5,827 / 6,910 |     57.1 s |                  3.0% |              263 MiB |
+
+Direct desktop cut the p95 crop time by about half in this pair. The median active round still took 5.83 seconds over desktop and 5.54 seconds through the public endpoint. Claims, revision reads, saves and submissions still cross the network. These sequential trials do not isolate network conditions.
+
+The public route needed four extra retries during the earlier trial and none on this repeat. This is one successful run after the queue change. It cannot establish what caused the earlier retries.
+
+The two latency columns show median / p95. The retries column excludes the 104 intentional reconnects in each trial. The [measurements](cloud-endurance.json) cover a Windows 11 PC with an Intel Core i9-14900K and the default two-thread helper on Node 22.22.3. The [test probe](../cloud/tests/device-usage.mjs) reads [process CPU and peak resident memory](https://nodejs.org/docs/latest-v22.x/api/process.html#processresourceusage) once near shutdown. CPU includes startup and worker threads. Divide CPU seconds by elapsed seconds for the mean fraction of **one** logical CPU across the paced interval. A burst can use both threads. The measurements omit the MCP clients, browser and model. Large scans, higher-resolution images and multiple projects can consume considerably more memory.
 
 ### Size the fallback renderer
 
