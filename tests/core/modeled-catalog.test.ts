@@ -264,6 +264,11 @@ void test('first-fit descending reuses offcuts independent of cut order', () => 
   assert.equal(packedStickCount([...cuts].reverse(), 10), 3);
   assert.deepEqual(cuts, [4, 3, 6, 4, 6]);
   assert.equal(packedStickCount([6, 6, 6], 10), 3);
+  assert.equal(packedStickCount([8, 9, 7], 10), 3);
+  assert.equal(packedStickCount([8, 9, 7, 2], 10), 3);
+  assert.equal(packedStickCount([5, 5], 10), 1);
+  assert.equal(packedStickCount([5 + 1e-9, 5 + 1e-9], 10), 1);
+  assert.equal(packedStickCount([5 + 1e-8, 5 + 1e-8], 10), 2);
   assert.equal(packedStickCount([0.1, 0.1, 0.1], 0.3), 1);
 });
 

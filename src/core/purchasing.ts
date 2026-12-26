@@ -21,12 +21,16 @@ export function kickerStockLength(cut: number, lengths: number[]): number {
 
 /** First fit in stick-opening order, longest cuts first. */
 export function packedStickCount(cuts: number[], stockLength: number): number {
+  const tolerance = Math.min(3.28e-8, stockLength * 1e-9);
+  // Full-height studs often need one stick per cut. If even the shortest
+  // cut cannot share a stick with itself, no pair can fit.
+  if (cuts.every((length) => length - tolerance > stockLength - length))
+    return cuts.length;
   const lengths = [...cuts].sort((a, b) => b - a);
   // Each subtree records the largest offcut in that range of sticks. Finding
   // the first fit stays logarithmic even at the 100,000-piece generation limit.
   const leaves = 2 ** Math.ceil(Math.log2(Math.max(1, lengths.length)));
   const remaining = new Float64Array(2 * leaves);
-  const tolerance = Math.min(3.28e-8, stockLength * 1e-9);
   let count = 0;
   for (const length of lengths) {
     // Endpoints are in world coordinates. Allow roundoff at a tight joint,
