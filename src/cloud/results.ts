@@ -7,6 +7,7 @@ export type OutputBlock =
   | { type: 'image'; mimeType: 'image/png' | 'image/jpeg'; data: string };
 export interface Prepared {
   version: 1;
+  search?: { terms: string[]; matchAll: boolean };
   review?: Record<string, unknown>;
   jobs: Job[];
   deviceOnly: boolean;
@@ -39,6 +40,73 @@ function text(data: unknown): OutputBlock {
   return { type: 'text', text: value };
 }
 
+const compact = (value: string) => value.replace(/\s+/gu, ' ').trim();
+
+/** Search terms are intentionally separate from the page jobs. Cold readers
+ * share an extraction and later searches can use cached text. Only matches
+ * and coverage warnings are sent into the model context. */
+function summarizeSearch(query: NonNullable<Prepared['search']>) {
+  const terms = [...new Set(query.terms.map((s) => compact(s).toLowerCase()))];
+  const matches: unknown[] = [];
+  const review: unknown[] = [];
+  const sources: Partial<Record<JobSource, number>> = {};
+  return {
+    collect(
+      sheet: { id: string; name: string },
+      source: JobSource,
+      raw: unknown,
+    ) {
+      const data = raw as { text: string; truncated: boolean };
+      const body = compact(data.text);
+      const lower = body.toLowerCase();
+      const name = compact(sheet.name).toLowerCase();
+      sources[source] = (sources[source] ?? 0) + 1;
+      if (!body || data.truncated)
+        review.push({
+          sheetId: sheet.id,
+          reason: body ? 'truncated' : 'no readable text',
+        });
+      let at = Infinity;
+      const found = terms.filter((term) => {
+        const index = lower.indexOf(term);
+        if (index >= 0) at = Math.min(at, index);
+        return index >= 0 || name.includes(term);
+      });
+      if (!found.length || (query.matchAll && found.length < terms.length))
+        return;
+      const start = Math.max(at - 65, 0);
+      matches.push({
+        sheetId: sheet.id,
+        name: sheet.name.slice(0, 160),
+        terms: found,
+        ...(Number.isFinite(at)
+          ? { excerpt: body.slice(start, start + 180) }
+          : { nameOnly: true }),
+      });
+    },
+    finish(
+      first: Job | ModelUpdate,
+      workId: string | undefined,
+      checked: number,
+    ) {
+      const page = first.searchPage;
+      if (!page) throw new Error('Missing search page');
+      const after = page.offset + checked;
+      return text({
+        projectId: first.projectId,
+        workId,
+        revision: first.revision,
+        ...page,
+        checked,
+        next: after < page.total ? after : null,
+        sources,
+        matches,
+        review,
+      });
+    },
+  };
+}
+
 /** Keep MCP output, including pixel transforms, identical across transports.
  * The loopback transport can supply pixels entirely on the caller's computer. */
 export async function formatJobs<T extends Job | ModelUpdate>(
@@ -46,6 +114,7 @@ export async function formatJobs<T extends Job | ModelUpdate>(
   execute: (job: T) => Promise<Output>,
 ) {
   const { jobs, workId } = input;
+  const search = input.search ? summarizeSearch(input.search) : undefined;
   const content: OutputBlock[] = [];
   const hits = [];
   let total = 0;
@@ -119,7 +188,9 @@ export async function formatJobs<T extends Job | ModelUpdate>(
         );
       } else {
         const data: unknown = JSON.parse(new TextDecoder().decode(bytes));
-        if (task.kind === 'lines') {
+        if (search && task.kind === 'text') {
+          search.collect(task.sheet, source, data);
+        } else if (task.kind === 'lines') {
           content.push(
             text({
               ...meta,
@@ -151,6 +222,7 @@ export async function formatJobs<T extends Job | ModelUpdate>(
     }
   }
   const first = jobs[0];
+  if (search && first) content.push(search.finish(first, workId, jobs.length));
   if (
     first?.task.kind === 'text' &&
     (first.task.needle || first.task.titleBlock)

@@ -1,18 +1,14 @@
 import {
-  deviceScript,
+  openLoopback,
   Pilot,
   uuid,
   call,
   connect,
   sheet,
   edit,
-  origin,
   trace,
 } from './pilot.mjs';
 import assert from 'node:assert/strict';
-import process from 'node:process';
-import { spawn } from 'node:child_process';
-import { URL } from 'node:url';
 
 const browser = new Pilot();
 await browser.login();
@@ -30,34 +26,9 @@ try {
   const assetId = uuid();
   await browser.upload(projectId, assetId);
   await browser.api(base + '/edit', 'POST', edit(0, sheet(assetId)));
-  device = spawn(
-    process.execPath,
-    [deviceScript, origin, projectId, '--listen=0'],
-    {
-      env: { ...process.env, BLUEWING_MCP_TOKEN: token },
-      windowsHide: true,
-      stdio: ['ignore', 'pipe', 'inherit'],
-    },
-  );
-  const endpoint = await new Promise((resolve, reject) => {
-    const timer = setTimeout(
-      () => reject(new Error('Bridge failed to connect')),
-      15000,
-    );
-    device.once('exit', () => {
-      clearTimeout(timer);
-      reject(new Error('Helper exited'));
-    });
-    let log = '';
-    device.stdout.on('data', (chunk) => {
-      log += chunk.toString();
-      const url = log.match(/http:\/\/127\.0\.0\.1:\d+\/mcp/)?.[0];
-      if (url) {
-        clearTimeout(timer);
-        resolve(new URL(url));
-      }
-    });
-  });
+  const bridge = await openLoopback(projectId, token);
+  device = bridge.device;
+  const endpoint = bridge.endpoint;
   const headers = {
     authorization: 'Bearer ' + token,
     'content-type': 'application/json',
@@ -102,6 +73,33 @@ try {
   assert.ok(jpeg.image.startsWith('/9j/'));
   assert.equal(find.sheets[0].matches.length, 1);
   assert.equal(find.sheets[0].source, 'local');
+  const screen = {
+    terms: ['fLoOR    PLAN', 'A2.0'],
+    matchAll: true,
+    compute: 'device',
+  };
+  const localSearch = await run(client, 'sheet_search', screen);
+  assert.equal(localSearch.checked, 1);
+  assert.deepEqual(localSearch.sources, { local: 1 });
+  assert.equal(localSearch.next, null);
+  assert.equal(localSearch.matches[0].sheetId, 'sheet');
+  assert.match(localSearch.matches[0].excerpt, /FLOOR PLAN/i);
+  assert.deepEqual(localSearch.review, []);
+  const personal = await run(remoteClient, 'sheet_search', screen);
+  assert.deepEqual(personal.sources, { helper: 1 });
+  assert.deepEqual(personal.matches, localSearch.matches);
+  const cold = await run(client, 'sheet_search', {
+    ...screen,
+    compute: 'cloud',
+  });
+  assert.deepEqual(cold.matches, localSearch.matches);
+  const warm = await run(remoteClient, 'sheet_search', {
+    ...screen,
+    compute: 'cloud',
+    terms: ['unlisted tag', 'A2.0'],
+  });
+  assert.deepEqual(warm.matches, []);
+  assert.deepEqual(warm.sources, { cache: 1 });
   const publicResult = await run(client, 'sheet_render', {
     regions,
     compute: 'cloud',
@@ -116,6 +114,17 @@ try {
     operationId: uuid(),
   });
   assert.equal((await run(second, 'project_read')).counts.geometries, 1);
+  assert.equal(
+    (
+      await call(
+        second,
+        'sheet_search',
+        { projectId, ...screen, revision: localSearch.revision },
+        true,
+      )
+    ).status,
+    409,
+  );
   const estimate = await run(second, 'estimate', { name: 'coverage' });
   assert.equal(estimate.source, 'local');
   assert.equal(estimate.data.total, 1);
@@ -128,6 +137,10 @@ try {
     agents: [{ agent: 'probe', takeoffId: 'main', scope: '*' }],
   });
   const { workId } = work[0];
+  const onBranch = await run(second, 'sheet_search', { workId, ...screen });
+  assert.equal(onBranch.workId, workId);
+  assert.equal(onBranch.revision, 0);
+  assert.deepEqual(onBranch.matches, localSearch.matches);
   const initial = await run(second, 'estimate', { name: 'coverage', workId });
   assert.equal(initial.modelSync, 'base');
   assert.equal(initial.revision, 0);

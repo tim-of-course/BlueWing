@@ -5,7 +5,7 @@ import {
   indexEntry,
   packIndex,
 } from '../../src/pdf/seek-index';
-import { hash, requireThat, type Env } from './common';
+import { hash, hex, requireThat, type Env } from './common';
 import { partSize } from '../../src/cloud/protocol';
 
 export const directoryKey = (key: string) => key + '.directory';
@@ -43,17 +43,31 @@ export async function indexedPart(
   env: Env,
   upload: R2MultipartUpload,
   part: number,
-  buffer: ArrayBuffer,
+  input: ArrayBuffer | ReadableStream<Uint8Array>,
   blocks: number[],
 ) {
-  const subset = blocks.length
-    ? packIndex(new Uint8Array(buffer), (part - 1) * partSize, blocks)
-    : undefined;
-  const ack = await upload.uploadPart(part, buffer);
-  if (!subset) return ack;
+  // Only the server computes the digests. A helper may use bytes already
+  // on disk only after verifying them against an acknowledged upload part.
+  let digest: Promise<ArrayBuffer>;
+  let subset = new Uint8Array();
+  let body: ReadableStream<Uint8Array> | ArrayBuffer;
+  if (input instanceof ArrayBuffer) {
+    if (blocks.length)
+      subset = packIndex(new Uint8Array(input), (part - 1) * partSize, blocks);
+    digest = crypto.subtle.digest('SHA-256', input);
+    body = input;
+  } else {
+    const [file, copy] = input.tee();
+    const sink = new crypto.DigestStream('SHA-256');
+    digest = copy.pipeTo(sink).then(() => sink.digest);
+    body = file;
+  }
+  const [ack, sum] = await Promise.all([upload.uploadPart(part, body), digest]);
   try {
-    await env.FILES.put(await staged(upload.uploadId, ack), subset);
-    return { ...ack, indexed: true };
+    await env.FILES.put(await staged(upload.uploadId, ack), subset, {
+      customMetadata: { sha256: hex(sum) },
+    });
+    return subset.length ? { ...ack, indexed: true } : ack;
   } catch {
     // The original is sufficient to render. Never lose a valid upload over a cache miss.
     return ack;
@@ -64,29 +78,38 @@ export async function finishIndex(
   env: Env,
   key: string,
   upload: string,
-  hints: R2UploadedPart[],
+  parts: R2UploadedPart[],
 ) {
-  if (!hints.length) return;
+  const sums: string[] = [];
   const data = new Uint8Array(indexEntry * indexLimit);
   let offset = 0;
-  for (
-    let start = 0;
-    start < hints.length && offset < data.length;
-    start += 5
-  ) {
+  for (let start = 0; start < parts.length; start += 5) {
     const chunks = await Promise.all(
-      hints.slice(start, start + 5).map(async (part) => {
+      parts.slice(start, start + 5).map(async (part) => {
         const object = await env.FILES.get(await staged(upload, part));
         if (!object) return;
-        return new Uint8Array(await object.arrayBuffer());
+        return {
+          sum: object.customMetadata?.sha256,
+          bytes: new Uint8Array(await object.arrayBuffer()),
+        };
       }),
     );
-    for (const bytes of chunks) {
-      if (!bytes || bytes.length % indexEntry) continue;
+    for (const chunk of chunks) {
+      if (!chunk) continue;
+      const { sum, bytes } = chunk;
+      if (sum?.length === 64) sums.push(sum);
+      if (!bytes.length || bytes.length % indexEntry) continue;
       const n = Math.min(bytes.length, data.length - offset);
       data.set(bytes.subarray(0, n), offset);
       offset += n;
     }
   }
-  if (offset) await env.FILES.put(directoryKey(key), data.subarray(0, offset));
+  // At most 96 parts (768 MiB) times 64 ASCII characters fits R2 metadata.
+  const complete = sums.length === parts.length;
+  if (offset || complete)
+    await env.FILES.put(directoryKey(key), data.subarray(0, offset), {
+      customMetadata: complete
+        ? { sha256: sums.join(''), partSize: String(partSize) }
+        : {},
+    });
 }

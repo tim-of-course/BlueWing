@@ -72,12 +72,9 @@ export async function retry<T>(action: () => Promise<T>) {
     try {
       return await action();
     } catch (error) {
-      if (
-        attempt >= 2 ||
-        (error instanceof CloudError &&
-          error.status < 500 &&
-          error.status !== 429)
-      )
+      // Rate limits last a minute. Surface the server's retry guidance to
+      // the editor instead of replaying a large upload twice within a second.
+      if (attempt >= 2 || (error instanceof CloudError && error.status < 500))
         throw error;
       await new Promise((resolve) => setTimeout(resolve, 350 * 3 ** attempt));
     }

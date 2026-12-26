@@ -53,7 +53,7 @@ async function complete(
   if (
     (wire.version as unknown) !== 1 ||
     !Array.isArray(wire.jobs) ||
-    wire.jobs.length > 12 ||
+    wire.jobs.length > (wire.search ? 32 : 12) ||
     wire.jobs.some((job) => job.projectId !== projectId)
   )
     throw new Error('Unsupported local job');
@@ -162,6 +162,7 @@ async function serve(
     accept: req.headers.accept ?? 'application/json, text/event-stream',
     'x-bluewing-local-v1': projectId,
     'x-bluewing-impact-v1': '1',
+    'x-bluewing-search-v1': '1',
   });
   for (const [name, value] of Object.entries(req.headers)) {
     if (
@@ -212,6 +213,7 @@ async function serve(
         'sheet_text',
         'sheet_titles',
         'sheet_find',
+        'sheet_search',
         'sheet_lines',
         'sheet_inspect',
         'estimate',

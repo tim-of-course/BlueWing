@@ -107,6 +107,7 @@ function createServer(
   ctx: ExecutionContext,
   hint?: ModelBase,
   localImpact = false,
+  localSearch = false,
 ) {
   const server = new McpServer(
     { name: 'bluewing', version: '0.1.0' },
@@ -284,6 +285,7 @@ function createServer(
     );
     const local =
       bridge &&
+      (args.kind !== 'search' || localSearch) &&
       ((!review && args.kind !== 'inspect') || localImpact) &&
       args.compute !== 'cloud' &&
       args.compute !== 'team';
@@ -350,6 +352,14 @@ function createServer(
     const input: Prepared = {
       version: 1,
       jobs,
+      ...(args.kind === 'search'
+        ? {
+            search: {
+              terms: args.terms as string[],
+              matchAll: args.matchAll === true,
+            },
+          }
+        : {}),
       deviceOnly: args.compute === 'device',
       ...(review ? { review: review.summary } : workId ? { workId } : {}),
     };
@@ -580,6 +590,19 @@ function createServer(
       limit: z.int().min(1).max(100).optional(),
     },
     (args) => execute({ ...args, kind: 'lines' }),
+  );
+  tool(
+    'sheet_search',
+    'Screen the ordered drawing set before assigning work. Search sheet names and embedded text for 1–8 case-insensitive phrases in one pass. Pages reuse extracted text across different searches. Returns matching excerpts, sheets needing visual review and next offset. Pass revision and next as offset to continue. Use sheet_find for precise boxes. No OCR. Default 12 pages per call, up to 32. Each cold page can use a compute job.',
+    {
+      ...target,
+      ...placement,
+      terms: z.array(z.string().trim().min(1).max(64)).min(1).max(8),
+      matchAll: z.boolean().optional(),
+      offset: z.int().nonnegative().optional(),
+      limit: z.int().min(1).max(32).optional(),
+    },
+    (args) => execute({ ...args, kind: 'search' }),
   );
   tool(
     'sheet_find',
@@ -1086,6 +1109,7 @@ export async function mcp(
         ctx,
         hint,
         request.headers.get('x-bluewing-impact-v1') === '1',
+        request.headers.get('x-bluewing-search-v1') === '1',
       ),
     { legacy: 'stateless', maxRequestBodySize: 1_500_000 },
   );

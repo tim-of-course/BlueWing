@@ -3,6 +3,7 @@ import {
   StreamableHTTPClientTransport,
 } from '@modelcontextprotocol/client';
 import { readFileSync } from 'node:fs';
+import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { fileURLToPath, URL } from 'node:url';
 import assert from 'node:assert/strict';
@@ -112,6 +113,44 @@ export class Pilot {
   async signout() {
     await this.api('/api/logout', 'POST');
     this.cookie = '';
+  }
+}
+export async function openLoopback(projectId, token, options = []) {
+  const device = spawn(
+    process.execPath,
+    [deviceScript, origin, projectId, '--listen=0', ...options],
+    {
+      env: { ...process.env, BLUEWING_MCP_TOKEN: token },
+      windowsHide: true,
+      stdio: ['ignore', 'pipe', 'inherit'],
+    },
+  );
+  try {
+    const endpoint = await new Promise((resolve, reject) => {
+      const timer = setTimeout(
+        () => reject(new Error('Helper timed out')),
+        20000,
+      );
+      device.once('exit', () => {
+        clearTimeout(timer);
+        reject(new Error('Helper exited'));
+      });
+      let log = '';
+      device.stdout.on('data', (chunk) => {
+        if (log === null) return;
+        log += chunk.toString();
+        const endpoint = log.match(/http:\/\/127\.0\.0\.1:\d+\/mcp/)?.[0];
+        if (endpoint && log.includes('is ready')) {
+          clearTimeout(timer);
+          log = null;
+          resolve(new URL(endpoint));
+        }
+      });
+    });
+    return { device, endpoint };
+  } catch (error) {
+    if (device.exitCode === null) device.kill();
+    throw error;
   }
 }
 export async function connect(token, endpoint = new URL('/mcp', url)) {

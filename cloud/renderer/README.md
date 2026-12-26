@@ -12,6 +12,12 @@ Two jobs can run at once by default. Set `BLUEWING_SLOTS` to 1 through 4 before 
 
 Only connect to your trusted Bluewing deployment. It can send the helper PDF data and takeoff calculations for the selected project.
 
+## Use a PDF you already have
+
+If the original plan is on this computer, append `"--pdf=C:\Plans\Alder Yard.pdf"` to the command. Repeat the option for another file. Select only files you are authorized to share with the chosen project. The helper never scans folders or sends your local path. This is optional.
+
+For newly uploaded sources, the helper checks the bytes it reads against the server's SHA-256 digests of the original upload. A matching range can be rendered directly from disk. The helper still checks access online and can download a small PDF directory. If a part differs, the file is unavailable or the PDF predates these checksums, it reads the required range from private storage. Append `--stats` to see the sizes of source and directory downloads without their content.
+
 ## Local desktop MCP clients
 
 The default helper makes outbound connections only. To let desktop agents share its compute pool and receive images directly, add `--listen=45885` at the end of the command. Set the clients' MCP URL to `http://127.0.0.1:45885/mcp`. Use the same private project key as the bearer credential. The key must be restricted to this one project. Use an edit key only if you want these clients to write.

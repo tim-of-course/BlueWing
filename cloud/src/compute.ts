@@ -102,6 +102,16 @@ function valid(bytes: ArrayBuffer, task: ComputeTask | ModelUpdate['task']) {
         Array.isArray(value.matches) &&
         value.matches.length <= 40
       );
+    if (task.kind === 'text')
+      return (
+        !!value &&
+        typeof value === 'object' &&
+        'text' in value &&
+        typeof value.text === 'string' &&
+        value.text.length <= 12000 &&
+        'truncated' in value &&
+        typeof value.truncated === 'boolean'
+      );
     return !!value && typeof value === 'object';
   } catch {
     return false;

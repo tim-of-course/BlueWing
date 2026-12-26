@@ -185,6 +185,25 @@ test('signed-in editor, browser device, MCP, live sync and reopen share the same
     compute: 'device',
   });
   expect(locations.sheets).toMatchObject([{ source: 'web', hasText: true }]);
+  const screened = await mcp('sheet_search', {
+    terms: ['FlOoR', 'plan'],
+    limit: 1,
+    compute: 'device',
+  });
+  expect(screened).toMatchObject({
+    next: 1,
+    sources: { web: 1 },
+    total: 2,
+    checked: 1,
+    matches: [{ sheetId }],
+  });
+  const last = await mcp('sheet_search', {
+    terms: ['plan'],
+    offset: screened.next,
+    revision: screened.revision,
+    compute: 'device',
+  });
+  expect(last).toMatchObject({ next: null, sources: { web: 1 }, checked: 1 });
   const lines = await mcp('sheet_lines', { sheetId, compute: 'device' });
   expect(lines.source).toBe('web');
   const detail = await mcp('sheet_inspect', {

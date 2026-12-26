@@ -63,6 +63,7 @@ With the two local processes running, use `node cloud/tests/NAME.mjs` for the fo
 
 | Name                                    | Coverage                                                                                                                                                                                                   |
 | --------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `original`                              | Verify multipart digests, a local file, a wrong same-size file, both agent routes and a project copy.                                                                                                      |
 | `allowance`                             | Owner-only changes, race for the last cloud slot, identical request coalescing, continued edits and device compute at zero                                                                                 |
 | `scan`                                  | PNG and JPEG output, shared transforms, cache isolation and inspection on noisy synthetic paper                                                                                                            |
 | `smoke`, `large`                        | Authenticated project, plan details, estimates, 3D, multipart source, crop and cache paths                                                                                                                 |
@@ -110,6 +111,10 @@ python cloud/scripts/archive.py restore-library "/backup/2026-12-26" --origin ht
 To replace the library for the whole organization, first export the current state. Then repeat the check with `--expect-revision N` using the current revision shown. Only the original organization is accepted. The tool saves the previous library alongside the export, writes a new revision if the live revision still matches and reads it back. After a timeout, check the live revision before retrying.
 
 The QA check `node cloud/tests/archive.mjs` saves two tiny estimates and writes the identical shared library at the next revision. Run it separately from other library edits. With `BLUEWING_ARCHIVE_CHECK=1`, `bun run test:cloud` also exercises import of a command-line export in Chromium and a web export in Firefox.
+
+### Compare cold and warm searches
+
+After `scale.mjs --index --pilot` has created a 165-sheet project in the selected QA organization, run `bun scripts/heavy.ts -- node cloud/tests/search-set.mjs`. This creates a temporary synthetic local copy and checks new search terms over loopback, a remote agent with its helper and cloud compute. Add `--network` to skip the file and measure private PDF range downloads. Use a QA set uploaded with part checksums. A cold cloud run can consume 165 jobs. Run `bun scripts/heavy.ts -- node cloud/renderer/scale.mjs --index --text-first` for a standalone measurement of the ranges PDFium needs to search that entire set.
 
 ## Measure usage
 

@@ -135,6 +135,8 @@ export type ComputeTask = SheetTask | ModelTask;
 export interface Job {
   projectId: string;
   workId?: string;
+  /** Position in an ordered set, independent of this page's reusable text. */
+  searchPage?: { offset: number; total: number };
   inspection?: Record<string, unknown>;
   revision: number;
   takeoffId: string;

@@ -170,11 +170,25 @@ export async function assetApi(
   const original = row.sourceProject
     ? objectKey(actor.orgId, row.sourceProject, asset)
     : key;
+  if (path === 'parts' && request.method === 'GET') {
+    requireThat(row.ready, 404, 'PDF not found');
+    const meta = (await env.FILES.head(directoryKey(original)))?.customMetadata;
+    if (!meta?.sha256)
+      return new Response(null, {
+        status: 204,
+        headers: { 'cache-control': 'private, no-store' },
+      });
+    return json({
+      partSize: Number(meta.partSize),
+      sha256: meta.sha256.match(/.{64}/g),
+    });
+  }
   if (path === 'directory' && request.method === 'GET') {
     requireThat(row.ready, 404, 'PDF not found');
     const directory = await env.FILES.get(directoryKey(original));
-    return new Response(directory?.body ?? null, {
-      status: directory ? 200 : 204,
+    if (directory?.size === 0) await directory.body.cancel();
+    return new Response(directory?.size ? directory.body : null, {
+      status: directory?.size ? 200 : 204,
       headers: {
         'content-type': 'application/octet-stream',
         'cache-control': 'no-store, private',
@@ -218,7 +232,7 @@ export async function assetApi(
         );
       return json(await indexedPart(env, upload, part, buffer, blocks));
     }
-    return json(await upload.uploadPart(part, request.body));
+    return json(await indexedPart(env, upload, part, request.body, blocks));
   }
   if (path === 'complete' && request.method === 'POST') {
     const { parts } = await body(request, 131072);
@@ -227,7 +241,6 @@ export async function assetApi(
       400,
       'Missing upload parts',
     );
-    const hints: R2UploadedPart[] = [];
     const list = parts.map((part: unknown, i) => {
       const entry = fields(part);
       requireThat(
@@ -239,7 +252,6 @@ export async function assetApi(
         partNumber: i + 1,
         etag: str(entry.etag, 'part ETag', 1024),
       };
-      if (entry.indexed === true) hints.push(item);
       return item;
     });
     // A completed R2 upload may precede a retry after the D1 response was lost.
@@ -248,8 +260,7 @@ export async function assetApi(
     requireThat(object.size === row.bytes, 409, 'Incomplete PDF upload');
     // Only use the part IDs of a successful completion. A replay can have
     // different arguments and is never allowed to replace the directory.
-    if (!prior && hints.length)
-      await finishIndex(env, key, row.uploadId, hints).catch(() => {});
+    if (!prior) await finishIndex(env, key, row.uploadId, list).catch(() => {});
     const completed = await env.DIRECTORY.prepare(
       'UPDATE assets SET ready=1, upload_id=NULL WHERE project_id=? AND id=? AND upload_id=? AND EXISTS (SELECT 1 FROM projects p WHERE p.id=assets.project_id AND p.ready IN (0,1))',
     )

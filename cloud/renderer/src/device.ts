@@ -9,12 +9,13 @@ import {
 } from '../../../src/cloud/jobs';
 import { LocalModels } from './local-models';
 import { Pool } from './pool';
+import { Originals } from './originals';
 import { listen } from './bridge';
 
 const args = process.argv.slice(2);
 const [url, projectId, file] = args.filter((arg) => !arg.startsWith('--'));
 const listenArg = args.find((arg) => arg.startsWith('--listen='));
-if (!url || !projectId || !/^[\w.-]+$/.test(projectId))
+if (!url || !projectId || !/^[a-z0-9][\w.-]*$/i.test(projectId))
   throw new Error(
     'Usage: node build/device.mjs <Bluewing URL> <project ID> [token file]',
   );
@@ -43,6 +44,8 @@ const concurrency = Math.min(
   Math.max(1, Math.floor(Number(process.env.BLUEWING_SLOTS) || 2)),
 );
 const pool = new Pool(concurrency);
+const originals = new Originals(args);
+const stats = args.includes('--stats');
 const sizes = new Map<string, number>();
 // Cache only inside this user's project helper. Edits change the fingerprint
 // of dependent work without invalidating a crop of an immutable PDF.
@@ -50,7 +53,25 @@ const cached = new Map<string, Uint8Array>();
 const inflight = new Map<string, Promise<Uint8Array>>();
 let used = 0;
 async function local(request: DeviceRequest) {
-  const key = request.fingerprint;
+  if (request.job.projectId !== projectId) throw new Error('Project mismatch');
+  const { task } = request.job;
+  // Personal remote and loopback clients share one immutable PDF. A rename,
+  // calibration or new search phrase does not change those source bytes.
+  const key =
+    task.kind === 'text'
+      ? 'text:' +
+        JSON.stringify([
+          task.sheet.assetId,
+          task.sheet.pageIndex,
+          task.sheet.width,
+          task.sheet.height,
+          task.sheet.rotation,
+          task.sheet.pdfToPage,
+          task.bounds,
+          task.needle,
+          task.titleBlock,
+        ])
+      : request.fingerprint;
   if (!key) return processJob(request);
   const hit = cached.get(key);
   if (hit) {
@@ -66,7 +87,8 @@ async function local(request: DeviceRequest) {
   inflight.set(key, pending);
   const output = await pending;
   if (output.length <= 8_000_000 && !cached.has(key)) {
-    while (cached.size >= 96 || used + output.length > 32 * 1024 * 1024) {
+    // Thousands of small text results fit alongside a handful of images.
+    while (cached.size >= 1024 || used + output.length > 32 * 1024 * 1024) {
       const entry = cached.entries().next().value;
       if (!entry) break;
       used -= entry[1].length;
@@ -82,13 +104,13 @@ let running = 0;
 let attempts = 0;
 
 async function processJob({ job }: DeviceRequest) {
-  if (job.projectId !== projectId) throw new Error('Project mismatch');
   const { task } = job;
   const asset =
     task.kind === 'calculate' || task.mode === 'takeoff'
       ? undefined
       : task.sheet.assetId;
-  if (asset && !/^[\w.-]+$/.test(asset)) throw new Error('Invalid PDF ID');
+  if (asset && !/^[a-z0-9][\w.-]*$/i.test(asset))
+    throw new Error('Invalid PDF ID');
   const path = base + '/assets/' + encodeURIComponent(asset ?? '');
   let size = 0;
   if (asset) {
@@ -109,18 +131,36 @@ async function processJob({ job }: DeviceRequest) {
     asset ?? 'model',
     size,
     task,
-    async (begin, end) => {
-      const response = await fetch(path, {
-        headers: {
-          ...headers,
-          range: `bytes=${String(begin)}-${String(end - 1)}`,
-        },
-        redirect: 'error',
-        signal: AbortSignal.timeout(20000),
-      });
-      if (response.status !== 206) throw new Error('Unable to read PDF');
-      return new Uint8Array(await response.arrayBuffer());
-    },
+    originals.reader(
+      asset,
+      size,
+      async () => {
+        const response = await fetch(path + '/parts', {
+          headers,
+          redirect: 'error',
+          signal: AbortSignal.timeout(6000),
+        });
+        if (response.status !== 200)
+          throw new Error('Source verification unavailable');
+        return (await response.json()) as {
+          partSize: number;
+          sha256: string[];
+        };
+      },
+      async (begin, end) => {
+        const response = await fetch(path, {
+          headers: {
+            ...headers,
+            range: `bytes=${String(begin)}-${String(end - 1)}`,
+          },
+          redirect: 'error',
+          signal: AbortSignal.timeout(20000),
+        });
+        if (response.status !== 206) throw new Error('Unable to read PDF');
+        if (stats) console.log('PDF network bytes', end - begin);
+        return new Uint8Array(await response.arrayBuffer());
+      },
+    ),
     async () => {
       const response = await fetch(path + '/directory', {
         headers,
@@ -128,7 +168,9 @@ async function processJob({ job }: DeviceRequest) {
         signal: AbortSignal.timeout(6000),
       });
       if (!response.ok) throw new Error('No PDF directory');
-      return new Uint8Array(await response.arrayBuffer());
+      const index = new Uint8Array(await response.arrayBuffer());
+      if (stats) console.log('Directory network bytes', index.length);
+      return index;
     },
   );
 }

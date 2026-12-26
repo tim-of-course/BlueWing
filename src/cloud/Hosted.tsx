@@ -584,6 +584,11 @@ function CloudMenu(props: {
                     key. Local renders go directly to that client, which may
                     send them to its AI provider.
                   </p>
+                  <p>
+                    Already have the plan? Add{' '}
+                    <strong>"--pdf=path to original.pdf"</strong> to reuse
+                    matching PDF bytes on this computer.
+                  </p>
                 </details>
                 <h3>Connection keys</h3>
                 <form

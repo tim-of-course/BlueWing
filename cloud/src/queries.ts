@@ -103,6 +103,13 @@ function sheetFor(session: ProjectSession, args: Fields) {
   requireThat(sheet, 404, 'Sheet not found');
   return sheet;
 }
+function orderedSheets(project: Project) {
+  return Object.values(project.sheets).sort(
+    (a, b) =>
+      (a.order ?? a.pageIndex) - (b.order ?? b.pageIndex) ||
+      (a.id < b.id ? -1 : a.id > b.id ? 1 : 0),
+  );
+}
 function records(view: Project, collection: string): { id: string }[] {
   const data: Record<string, Record<string, { id: string }>> = {
     sheets: view.sheets,
@@ -148,9 +155,7 @@ export async function query(
   const view = takeoffProject(session.project, info.takeoffId);
   const { offset, limit } = page(args);
   if (!args.collection) {
-    const sheets = Object.values(view.sheets).sort(
-      (a, b) => (a.order ?? a.pageIndex) - (b.order ?? b.pageIndex),
-    );
+    const sheets = orderedSheets(view);
     const counts = Object.fromEntries(
       collections.map((k) => [k, records(view, k).length]),
     );
@@ -472,6 +477,20 @@ export function prepare(
       }
     }
     return [{ ...job, task: { ...job.task, project: session.project } }];
+  }
+  if (args.kind === 'search') {
+    const sheets = orderedSheets(session.project);
+    const offset = integer(args.offset ?? 0, 'offset');
+    const limit = integer(args.limit ?? 12, 'limit', 1, 32);
+    requireThat(
+      offset < sheets.length,
+      400,
+      sheets.length ? 'Offset is past the last sheet.' : 'No sheets to search.',
+    );
+    return sheets.slice(offset, offset + limit).map(({ id }, i) => ({
+      ...prepareOne(session, { ...args, kind: 'text', sheetId: id }),
+      ...(i === 0 ? { searchPage: { offset, total: sheets.length } } : {}),
+    }));
   }
   const readers = new Map<string, ReturnType<typeof overlayReader>>();
   if (Array.isArray(args.regions))

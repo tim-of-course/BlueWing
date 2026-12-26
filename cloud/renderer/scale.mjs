@@ -16,69 +16,8 @@ import { performance } from 'node:perf_hooks';
 import process from 'node:process';
 import assert from 'node:assert/strict';
 
-// A non-linearized drawing set. Each page has its own grayscale image plus
-// vector linework and a page-specific label. Generate just the requested
-// ranges, so the benchmark driver never holds a second copy of the plan.
-function source(pages) {
-  const width = 1536,
-    height = 1376;
-  const objects = [0];
-  const pieces = [];
-  let length = 0;
-  const add = (text) => {
-    const bytes = Buffer.from(text);
-    pieces.push({ offset: length, bytes });
-    length += bytes.length;
-  };
-  function object(value) {
-    const id = objects.length;
-    objects.push(length);
-    add(`${id} 0 obj\n${value}\nendobj\n`);
-  }
-  add('%PDF-1.7\n');
-  object('<< /Type /Catalog /Pages 2 0 R >>');
-  object(
-    `<< /Type /Pages /Count ${pages} /Kids [${Array.from({ length: pages }, (_, i) => 4 + i * 3 + ' 0 R').join(' ')}] >>`,
-  );
-  object('<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>');
-  for (let i = 0; i < pages; i++) {
-    object(
-      `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 2592 1728] /Resources << /Font << /F 3 0 R >> /XObject << /Scan ${6 + 3 * i} 0 R >> >> /Contents ${5 + 3 * i} 0 R >>`,
-    );
-    const code = `q 2592 0 0 1728 0 0 cm /Scan Do Q\n3 w 80 1500 m 2100 1500 l S\nBT /F 34 Tf 90 1520 Td (SHEET ${i + 1}) Tj ET\n`;
-    object(`<< /Length ${code.length} >>\nstream\n${code}endstream`);
-    objects.push(length);
-    add(
-      `${objects.length - 1} 0 obj\n<< /Type /XObject /Subtype /Image /Width ${width} /Height ${height} /ColorSpace /DeviceGray /BitsPerComponent 8 /Length ${width * height} >>\nstream\n`,
-    );
-    length += width * height;
-    add('\nendstream\nendobj\n');
-  }
-  const start = length;
-  add(`xref\n0 ${objects.length}\n0000000000 65535 f \n`);
-  for (const offset of objects.slice(1))
-    add(String(offset).padStart(10, '0') + ' 00000 n \n');
-  add(
-    `trailer\n<< /Size ${objects.length} /Root 1 0 R >>\nstartxref\n${start}\n%%EOF\n`,
-  );
-  return {
-    length,
-    read(begin, end) {
-      const bytes = Buffer.alloc(end - begin, 247);
-      for (const p of pieces) {
-        if (p.offset >= end) break;
-        if (p.offset + p.bytes.length <= begin) continue;
-        p.bytes.copy(
-          bytes,
-          Math.max(0, p.offset - begin),
-          Math.max(0, begin - p.offset),
-          Math.min(p.bytes.length, end - p.offset),
-        );
-      }
-      return bytes;
-    },
-  };
-}
+import { source } from './scale-source.mjs';
+
 const pdf = source(165);
 function record(runtime) {
   const capture = observeDirectory((offset, size) =>
@@ -169,27 +108,47 @@ async function inspect(pageIndex, kind) {
   if (kind === 'text')
     assert.equal(JSON.parse(out).text.trim(), 'SHEET ' + (pageIndex + 1));
   else assert.equal(out.readUInt32BE(16), 1024);
-  console.log(
-    'sheet',
-    pageIndex + 1,
-    kind,
-    'ms',
-    Math.round(performance.now() - start),
-    'requests',
-    count - n,
-    'bytes',
-    total - prev,
-    'digest',
-    createHash('sha256').update(out).digest('hex').slice(0, 16),
-  );
+  if (
+    !process.argv.includes('--text-first') ||
+    kind !== 'text' ||
+    pageIndex === 0
+  )
+    console.log(
+      'sheet',
+      pageIndex + 1,
+      kind,
+      'ms',
+      Math.round(performance.now() - start),
+      'requests',
+      count - n,
+      'bytes',
+      total - prev,
+      'digest',
+      createHash('sha256').update(out).digest('hex').slice(0, 16),
+    );
   return out;
 }
 try {
   console.log('165 sheets. Source bytes', pdf.length);
+  if (process.argv.includes('--text-first')) {
+    for (let i = 0; i < 165; i++) await inspect(i, 'text');
+    console.log(
+      'All embedded labels read',
+      count,
+      'ranges',
+      total,
+      'source bytes',
+    );
+  }
+  const initialCount = count,
+    initialBytes = total;
   const first = await inspect(82, 'image');
   if (directory) {
-    assert.ok(count <= 2, 'Page discovery should not scan the entire file');
-    assert.ok(total + directory.length < 4 * 1024 * 1024);
+    assert.ok(
+      count - initialCount <= 2,
+      'Page discovery should not scan the entire file',
+    );
+    assert.ok(total - initialBytes + directory.length < 4 * 1024 * 1024);
   }
   assert.deepEqual(await inspect(82, 'image'), first);
   await inspect(82, 'text');
