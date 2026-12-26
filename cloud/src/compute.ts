@@ -360,7 +360,9 @@ export class RenderHost extends DurableObject<Env> {
         requireThat(image, 503, 'Renderer image is not available');
         container.start({
           image,
-          instance: 'standard-1',
+          // A two-thread run with paired near-limit models, previews and
+          // 4096-pixel crops peaked at 1,643 MiB. Keep room for PDFium.
+          instance: { vcpu: 1, memoryMib: 2560, diskMb: 2000 },
           enableInternet: false,
         });
       }

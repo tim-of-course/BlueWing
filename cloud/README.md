@@ -100,7 +100,18 @@ For the large modeled run set `BLUEWING_LENGTH=484`, `BLUEWING_AGENTS=12` and `B
 
 For a large sparse-read check, use `bun scripts/heavy.ts -- node cloud/renderer/scale.mjs --index` after building the renderer. Omit `--index` to compare the same reader without hints. Add `--pilot` to upload a **348,822,562-byte** synthetic PDF to the selected QA organization, compare the retrieved directory, run the actual helper and verify cloud pixels. With `--pilot --resume` the last uploaded project for that target is reused. Test only in QA. The pilot smoke test retains its project.
 
-### Keep an independent organization copy
+#### Check the Linux renderer memory budget
+
+Build the web assets first. Run from the repository root with Docker Desktop in Linux mode, or Docker Engine on Linux. The image name is local. The check runs the actual two-thread server under a CPU and memory limit with external networking off. It mounts the test script read-only and sends only synthetic data on stdin. The kernel must expose cgroup v2 memory statistics.
+
+```sh
+bun scripts/heavy.ts -- docker build -t bluewing-render-check cloud/renderer
+bun scripts/heavy.ts -- bun cloud/tests/sizing.mjs
+```
+
+The default check uses 3,000 walls and 2,560 MiB. Set `BLUEWING_WALLS=3500` for the intentionally incomplete over-budget case. Set `BLUEWING_SIZING_MIB` to 2048 or 4096 to test the other budgets. Set these per command so they do not affect other tests.
+
+## Keep an independent organization copy
 
 From the repository root use Bun and Python 3.11 or later with SQLite support. Choose a private, encrypted destination outside the checkout. Replace the directory and owner key file paths below. The key goes only to the origin supplied on the command line. Check it before signing in.
 
