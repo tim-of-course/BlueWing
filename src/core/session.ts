@@ -1,6 +1,7 @@
 import {
   commandRegistry,
   executeCommandOnDraft,
+  finishGeometryDeletes,
   usesTakeoffView,
   validateCommand,
   validatePayload,
@@ -937,7 +938,12 @@ export class ProjectSession {
     let calculationChanged = false;
     let view: Project | undefined;
     let dirty = false;
+    const deleted = new Set<string>();
     const flush = () => {
+      if (view && deleted.size) {
+        finishGeometryDeletes(view, deleted);
+        deleted.clear();
+      }
       if (dirty && view) mergeTakeoff(next, view);
       dirty = false;
       view = undefined;
@@ -946,7 +952,11 @@ export class ProjectSession {
       (calculation ??= calculateSnapshot(
         view ?? takeoffProject(next, request.takeoffId),
       ));
-    const execute = (call: CommandCall, validateResult: boolean) => {
+    const execute = (
+      call: CommandCall,
+      validateResult: boolean,
+      deferDelete = false,
+    ) => {
       const { mutates } = validateCommand(call);
       if (!validateResult) {
         // These reports include ownership lists from the merged project.
@@ -961,7 +971,8 @@ export class ProjectSession {
           flush();
         else view ??= takeoffProject(next, call.takeoffId);
       }
-      const defer = view && mutates && canDeferMerge(next, view, call);
+      const defer =
+        deferDelete || (view && mutates && canDeferMerge(next, view, call));
       if (
         mutates &&
         changesCalculation(view ?? takeoffProject(next, call.takeoffId), call)
@@ -975,6 +986,7 @@ export class ProjectSession {
         validateResult,
         readCalculation,
         request.origin,
+        deferDelete ? deleted : undefined,
       );
       if (result.changed && view) {
         dirty = true;
@@ -1003,16 +1015,29 @@ export class ProjectSession {
               throw new Error(
                 'Batch commands must share the envelope takeoffId',
               );
+            // After a different edit the draft may be temporarily invalid.
+            // Prune the first delete eagerly so resolution errors keep their index.
+            const deferDelete =
+              call.name === 'geometry.delete' &&
+              (index === 0 ||
+                payload.commands[index - 1]?.name === 'geometry.delete');
             const result = execute(
               {
                 ...call,
                 ...(request.takeoffId ? { takeoffId: request.takeoffId } : {}),
               },
               false,
+              deferDelete,
             );
+            if (
+              deferDelete &&
+              payload.commands[index + 1]?.name !== 'geometry.delete'
+            )
+              flush();
             changed ||= result.changed;
             results.push(result.data);
           } catch (error) {
+            if (deleted.size) flush();
             throw new BatchChildError(
               index,
               call.name,

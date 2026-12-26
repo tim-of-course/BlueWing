@@ -1402,6 +1402,7 @@ export function executeCommandOnDraft(
   calculation: () => CalculationSnapshot = () =>
     calculateProject(takeoffProject(next, call.takeoffId)),
   origin = 'ui',
+  deletedGeometryIds?: Set<string>,
 ): { project: Project; data: unknown; changed: boolean } {
   const definition = validateCommand(call);
   if (!next.takeoffId) {
@@ -1696,6 +1697,11 @@ export function executeCommandOnDraft(
     }
     case 'geometry.delete':
       requireEntity(next.geometries, entityId, 'Geometry');
+      if (deletedGeometryIds) {
+        Reflect.deleteProperty(next.geometries, entityId);
+        deletedGeometryIds.add(entityId);
+        return { project: next, data: null, changed: true };
+      }
       removeGeometry(next, entityId);
       break;
     case 'group.put':
@@ -1806,6 +1812,15 @@ export function executeCommandOnDraft(
     data: structuredClone(data),
     changed: definition.mutates,
   };
+}
+
+/** Consecutive removals only shrink membership and resolved targets. Filtering
+ * once preserves the order of survivors, including object inputs and details. */
+export function finishGeometryDeletes(view: Project, ids: ReadonlySet<string>) {
+  for (const group of Object.values(view.groups))
+    group.geometryIds = group.geometryIds.filter((id) => !ids.has(id));
+  pruneDetailed(view);
+  pruneObjectInputs(view);
 }
 
 function pruneObjectInputs(project: Project): void {
