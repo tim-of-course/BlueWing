@@ -925,3 +925,40 @@ void test('selection deletes prune memberships before reads and recreation, with
   await f.call({ name: 'history.redo' });
   assert.deepEqual(f.session.project.groups.group?.geometryIds, ['y', 'z']);
 });
+
+void test('selection copies can copy an earlier result and keep the failing child index', async () => {
+  const f = fixture();
+  const copy = (id: string, newId: string) => ({
+    name: 'geometry.copy',
+    payload: { id, newId, dx: 1, dy: 2 },
+  });
+  const commands = [copy('g', 'first'), copy('first', 'second')];
+  const initial = f.session.project;
+  await assert.rejects(
+    f.call({
+      name: 'batch',
+      payload: { commands: [...commands, copy('g', 'first')] },
+    }),
+    {
+      index: 2,
+      message: 'commands[2] (geometry.copy): Copy id already exists',
+    },
+  );
+  assert.deepEqual(f.session.project, initial);
+  const result = await f.call({
+    name: 'batch',
+    payload: { commands: [...commands, { name: 'takeoff.inspect' }] },
+  });
+  const data = result.data as { takeoff: typeof initial.takeoffs.main }[];
+  assert.deepEqual(data[2]?.takeoff?.owned.geometries, [
+    'g',
+    'first',
+    'second',
+  ]);
+  assert.deepEqual(result.project.groups.group?.geometryIds, [
+    'g',
+    'first',
+    'second',
+  ]);
+  assert.deepEqual(result.project.geometries.second?.points[0], { x: 2, y: 4 });
+});

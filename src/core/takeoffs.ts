@@ -151,6 +151,10 @@ export function canDeferMerge(
     return !project[collection][id] || Object.hasOwn(view[collection], id);
   };
   switch (call.name) {
+    case 'geometry.copy': {
+      const { newId } = call.payload as { newId?: string };
+      return newId !== undefined && !project.geometries[newId];
+    }
     case 'geometry.put':
       return put('geometries');
     case 'group.put':
