@@ -1,5 +1,10 @@
 import { DurableObject } from 'cloudflare:workers';
-import type { Job, ModelBase, ModelUpdate } from '../../src/cloud/jobs';
+import type {
+  DeviceRequest,
+  Job,
+  ModelBase,
+  ModelUpdate,
+} from '../../src/cloud/jobs';
 import {
   emptyUsage,
   type Edit,
@@ -303,11 +308,12 @@ export class ProjectRoom extends DurableObject<Env> {
     const stored = this.ledger.kv.get<Usage>('usage');
     return stored?.day === current.day ? stored : current;
   }
-  readPageText(keys: PageLookup[]) {
-    return keys.map((key) => {
+  readPageText(keys: PageLookup[], actor: Actor, team: boolean) {
+    const rows = keys.map((key) => {
       const saved = this.ledger.kv.get<ExtractedPage>('page-text:' + key.id);
       return saved?.version === key.version ? saved.bytes : null;
     });
+    return { rows, batches: this.devices.batches(actor, team) };
   }
   accountJobs(sources: JobSource[], pages?: ExtractedPage[]) {
     // Only cloud-rendered full pages are eligible. There is at most one
@@ -637,7 +643,7 @@ export class ProjectRoom extends DurableObject<Env> {
   }
   device(
     actor: Actor,
-    job: Job | ModelUpdate,
+    job: DeviceRequest['job'] | ModelUpdate,
     fingerprint: string,
     options: DeviceRoute,
   ) {

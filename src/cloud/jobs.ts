@@ -157,7 +157,9 @@ export interface DeviceRequest {
   kind: 'compute';
   jobId: string;
   fingerprint: string;
-  job: Job;
+  /** Up to seven more text pages on the same pinned head. Only sent to a
+   * helper advertising support. Old helpers and single jobs need no changes. */
+  job: Job & { additionalPages?: SheetTask[] };
 }
 export interface UpdateRequest extends Omit<DeviceRequest, 'kind' | 'job'> {
   kind: 'update';

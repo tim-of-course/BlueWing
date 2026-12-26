@@ -105,6 +105,17 @@ try {
     { helper: 165 },
   );
   const first = await screen('Cloud first', online, 'cloud', [26, 143, 157]);
+  const frames = Array.from(logs.matchAll(/Text batch pages (\d+)/g), (m) =>
+    Number(m[1]),
+  );
+  console.log('Text batches', frames.length);
+  if (!process.argv.includes('--legacy')) {
+    assert.equal(frames.length, 21);
+    assert.equal(
+      frames.reduce((a, b) => a + b, 0),
+      165,
+    );
+  }
   const network = Array.from(logs.matchAll(/PDF network bytes (\d+)/g), (m) =>
     Number(m[1]),
   ).reduce((a, b) => a + b, 0);

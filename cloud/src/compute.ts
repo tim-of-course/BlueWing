@@ -151,6 +151,55 @@ function cacheable(task: ComputeTask) {
     (task.kind === 'image' && task.mode === 'plan' && !task.overlay)
   );
 }
+/** Combine the network trip, never the trust boundary. A helper can serve
+ * one or two batches while other agents use the rest of its capacity.
+ * A declined batch falls back to ordinary routing for the same revision. */
+export async function tryTextPages(
+  env: Env,
+  actor: Actor,
+  misses: Job[],
+  placement: unknown,
+  workId?: string,
+) {
+  const found = new Map<Job, Computed>();
+  const team = placement === 'team';
+  const one = async (pages: Job[]) => {
+    const [first, ...others] = pages;
+    if (!first || !others.length) return;
+    const additionalPages = others.flatMap((job) =>
+      job.task.kind === 'text' ? [job.task] : [],
+    );
+    if (additionalPages.length !== others.length || first.task.kind !== 'text')
+      return;
+    const job = { ...first, ...(workId ? { workId } : {}), additionalPages };
+    const fingerprint = await hash('pages:' + JSON.stringify(job));
+    const reply = await room(env, actor, first.projectId)
+      .device(actor, job, fingerprint, {
+        deviceOnly: placement === 'device' || team,
+        team,
+        small: true,
+      })
+      .catch(() => null);
+    if (!reply || reply.bytes.byteLength > pages.length * 100_000) return;
+    try {
+      const data: unknown = JSON.parse(new TextDecoder().decode(reply.bytes));
+      if (!Array.isArray(data) || data.length !== pages.length) return;
+      pages.forEach((page, i) => {
+        const bytes = new TextEncoder().encode(JSON.stringify(data[i])).buffer;
+        if (valid(bytes, page.task))
+          found.set(page, { source: reply.source, bytes });
+      });
+    } catch {
+      // Reissue individual pages if a helper returned malformed output.
+    }
+  };
+  for (let i = 0; i < misses.length; i += 16)
+    await Promise.all([
+      one(misses.slice(i, i + 8)),
+      one(misses.slice(i + 8, i + 16)),
+    ]);
+  return found;
+}
 /** Keep the full model out of the HTTP Worker and off the wire on a hit.
  * Never run a partial model in the cloud. Misses re-read the pinned revision. */
 export async function tryUpdate(

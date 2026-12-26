@@ -99,6 +99,25 @@ async function local(request: DeviceRequest) {
   }
   return output;
 }
+async function answer(request: DeviceRequest): Promise<Uint8Array> {
+  const { additionalPages, ...job } = request.job;
+  if (!additionalPages) return local(request);
+  const pages = [job.task, ...additionalPages];
+  if (
+    pages.length > 8 ||
+    pages.some((page) => page.kind !== 'text' || page.needle || page.titleBlock)
+  )
+    throw new Error('Invalid text batch');
+  // Occupy one slot, preserving the ordinary per-page cache for loopback
+  // clients. Each item is already a bounded JSON document.
+  const parts: string[] = [];
+  for (const task of pages) {
+    const bytes = await local({ ...request, job: { ...job, task } });
+    parts.push(new TextDecoder().decode(bytes));
+  }
+  if (stats) console.log('Text batch pages', pages.length);
+  return Buffer.from('[' + parts.join(',') + ']');
+}
 const capacityLimit = 4;
 let running = 0;
 let attempts = 0;
@@ -194,6 +213,7 @@ function connect() {
     attempts = 0;
     currentSocket = socket;
     advertise();
+    socket.send('batch:text');
     socket.send('ready:' + String(concurrency));
     console.log(
       'Bluewing is ready for this project with',
@@ -240,7 +260,7 @@ function connect() {
     }
     running++;
     const start = Date.now();
-    void local(message)
+    void answer(message)
       .then(
         (bytes) => {
           if (socket.readyState !== 1) return;

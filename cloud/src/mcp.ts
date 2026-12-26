@@ -33,6 +33,8 @@ import {
 import {
   compute,
   tryUpdate,
+  tryTextPages,
+  type Computed,
   sourceProjects,
   wholePage,
   type ExtractedPage,
@@ -392,15 +394,27 @@ function createServer(
           if (key) keys.set(job, key);
         }
       }
-      const hits = new Map<Job, ArrayBuffer>();
-      if (keys.size) {
-        const rows = await live
-          .readPageText([...keys.values()])
-          .catch(() => []);
+      const hits = new Map<Job, Computed>();
+      const tryBatch =
+        !!input.search && args.compute !== 'cloud' && jobs.length > 1;
+      if (keys.size || tryBatch) {
+        const { rows, batches } = await live
+          .readPageText([...keys.values()], actor, args.compute === 'team')
+          .catch(() => ({ rows: [], batches: false }));
         let i = 0;
         for (const job of keys.keys()) {
           const row = rows[i++];
-          if (row) hits.set(job, row);
+          if (row) hits.set(job, { source: 'cache', bytes: row });
+        }
+        if (tryBatch && batches) {
+          const responses = await tryTextPages(
+            env,
+            actor,
+            jobs.filter((job) => !hits.has(job)),
+            args.compute,
+            workId,
+          );
+          for (const [job, output] of responses) hits.set(job, output);
         }
       }
       const sources =
@@ -410,10 +424,10 @@ function createServer(
       const output = await formatJobs(
         input,
         async (job) => {
-          const bytes = hits.get(job);
-          if (bytes) {
-            routes.push('cache');
-            return { source: 'cache', bytes };
+          const hit = hits.get(job);
+          if (hit) {
+            routes.push(hit.source);
+            return hit;
           }
           const result = await compute(
             env,

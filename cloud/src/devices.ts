@@ -1,6 +1,5 @@
 import type {
   DeviceRequest,
-  Job,
   ModelBase,
   ReuseRequest,
   ModelUpdate,
@@ -16,6 +15,7 @@ interface Attachment {
   key: string;
   ready: boolean;
   capacity: number;
+  pages?: boolean;
   model?: ModelBase;
   bases?: ModelBase[];
 }
@@ -108,6 +108,14 @@ export class Devices {
       .getWebSockets('member:' + actor.id)
       .some((s) => online(s) && attachment(s).ready);
   }
+  batches(actor: Actor, team: boolean) {
+    return this.ctx
+      .getWebSockets(team ? 'team' : 'member:' + actor.id)
+      .some((s) => {
+        const { ready, pages } = attachment(s);
+        return ready && pages && online(s);
+      });
+  }
   // A base is a hint only. The ledger verifies the head and builds the
   // suffix, and dispatch checks that the same base is still available.
   offer(actor: Actor, workId: string, team: boolean): ModelBase | undefined {
@@ -135,7 +143,7 @@ export class Devices {
   }
   run(
     actor: Actor,
-    job: Job | ModelUpdate,
+    job: DeviceRequest['job'] | ModelUpdate,
     fingerprint: string,
     { deviceOnly, team, small }: DeviceRoute,
   ): Promise<DeviceReply | null> {
@@ -177,7 +185,7 @@ export class Devices {
   }
   private async dispatch(
     actor: Actor,
-    job: Job | ModelUpdate,
+    job: DeviceRequest['job'] | ModelUpdate,
     fingerprint: string,
     until: number,
     team: boolean,
@@ -193,8 +201,9 @@ export class Devices {
       ? (['team'] as const)
       : (['helper', 'web'] as const)) {
       for (const socket of sockets) {
-        const { device, ready, capacity } = attachment(socket);
+        const { device, ready, capacity, pages } = attachment(socket);
         if (device !== source || !ready || !online(socket)) continue;
+        if ('additionalPages' in job && !pages) continue;
         if (
           source === 'web' &&
           job.task.kind === 'image' &&
@@ -340,6 +349,10 @@ export class Devices {
   message(socket: WebSocket, data: string | ArrayBuffer) {
     const current = attachment(socket);
     if (current.device === 'watch') return;
+    if (data === 'batch:text' && current.device !== 'web') {
+      socket.serializeAttachment({ ...current, pages: true });
+      return;
+    }
     if (typeof data === 'string' && data.startsWith('bases:')) {
       if (current.device === 'web' || data.length > 850) return;
       const bases: ModelBase[] = [];
