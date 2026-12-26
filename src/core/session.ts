@@ -44,7 +44,7 @@ import type {
 
 // Only session-owned plain data can enter this set. A caller freezing an
 // arbitrary object (possibly only shallowly) cannot opt out of validation.
-const acceptedGeometry = new WeakSet<object>();
+const acceptedGeometry = new WeakSet();
 export function isAcceptedGeometry(value: unknown): boolean {
   return (
     typeof value === 'object' && value !== null && acceptedGeometry.has(value)
@@ -777,12 +777,12 @@ export class ProjectSession {
   ) {
     try {
       this.#project = structuredClone(project);
+      freeze(this.#project);
     } catch (error) {
-      // Preserve schema errors for malformed inputs that cannot be cloned.
+      // Preserve schema errors for malformed inputs we cannot clone or freeze.
       if (validate) validateProject(project);
       throw error;
     }
-    freeze(this.#project);
     if (validate) validateProject(this.#project);
     if (!Number.isInteger(historyLimit) || historyLimit < 0)
       throw new Error('History limit must be a nonnegative integer');

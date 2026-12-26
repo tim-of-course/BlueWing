@@ -152,23 +152,19 @@ void test('path edits and history preserve immutable snapshots until save succee
   const send = (name: string, payload = {}) =>
     session.dispatch(request(session, { name, payload }));
   const first = session.workspaceView();
-  assert.throws(
-    () => validateProject({ ...first, sheets: {} }, true),
-    /Sheet not found: s/,
-  );
-  assert.throws(
-    () =>
-      validateProject(
-        { ...first, geometries: { other: first.geometries.a } },
-        true,
-      ),
-    /Invalid geometries record id/,
-  );
+  assert.throws(() => {
+    validateProject({ ...first, sheets: {} }, true);
+  }, /Sheet not found: s/);
+  assert.throws(() => {
+    validateProject(
+      { ...first, geometries: { other: first.geometries.a } },
+      true,
+    );
+  }, /Invalid geometries record id/);
   const malformed = Object.freeze({ ...path('a'), points: [{ x: 0, y: 0 }] });
-  assert.throws(
-    () => validateProject({ ...first, geometries: { a: malformed } }, true),
-    /path requires at least 2 points/,
-  );
+  assert.throws(() => {
+    validateProject({ ...first, geometries: { a: malformed } }, true);
+  }, /path requires at least 2 points/);
   const result = await send('batch', {
     commands: [{ name: 'geometry.put', payload: path('b') }],
   });
