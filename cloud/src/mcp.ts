@@ -938,19 +938,20 @@ function createServer(
   );
   tool(
     'work_next',
-    'Claim the next task in your queue using a unique worker name. Pass assignment.workId, revision and attempt to work_edit. Later report ready for review or blocked with a note and claim another in this same call. Set takeNext false to stop. A coordinator can release a stalled or reviewed attempt using its current draft revision. Release preserves edits. Retry with the identical operationId. Stop on null assignment and let one coordinator watch activity.',
+    'Claim a queued draft using a unique worker name. Pass workId, revision and attempt to work_edit. Report ready or blocked with a note, optionally taking the next task. A release keeps edits. Optional leaseSeconds allows a fresh pull to reclaim stalled work after expiry. Renew with status renew, leaseSeconds and takeNext false. On null assignment let one coordinator watch activity and retry at nextExpiry (Unix seconds) without a report. Use a new operationId for each pull, the same one for an identical retry.',
     {
       ...project,
       operationId: key,
       queue: z.string().min(1).max(80),
       worker: z.string().min(1).max(80),
       takeNext: z.boolean().optional(),
+      leaseSeconds: z.int().min(15).max(86_400).optional(),
       report: z
         .object({
           workId: key,
           expectedRevision: z.int().nonnegative(),
           attempt: z.int().positive(),
-          status: z.enum(['ready', 'blocked', 'release']),
+          status: z.enum(['ready', 'blocked', 'release', 'renew']),
           note: z.string().min(1).max(320).optional(),
         })
         .optional(),
@@ -962,6 +963,16 @@ function createServer(
         queue: str(args.queue, 'queue', 80),
         worker: str(args.worker, 'worker', 80),
         takeNext: args.takeNext !== false,
+        ...(args.leaseSeconds !== undefined
+          ? {
+              leaseSeconds: integer(
+                args.leaseSeconds,
+                'leaseSeconds',
+                15,
+                86_400,
+              ),
+            }
+          : {}),
         ...(report
           ? {
               report: {
@@ -978,13 +989,19 @@ function createServer(
         ...args,
         workId: input.report?.workId,
       });
-      return result(
-        unwrap(
-          report
-            ? await head.next(actor, projectId, op, input)
-            : await live.next(actor, op, input),
-        ),
+      let receipt = unwrap(
+        report
+          ? await head.next(actor, projectId, op, input)
+          : await live.next(actor, op, input),
       );
+      if ('handoff' in receipt) {
+        const { handoff } = receipt;
+        const draft = workspace(env, actor, projectId, handoff);
+        receipt = unwrap(
+          await draft.next(actor, projectId, op, input, handoff),
+        );
+      }
+      return result(receipt);
     },
     true,
   );

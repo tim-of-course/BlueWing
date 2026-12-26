@@ -10,6 +10,7 @@ export interface Ticket {
   attempt: number;
   handoffRevision: number;
   updated: number;
+  leaseUntil?: number;
   note?: string;
 }
 
@@ -17,25 +18,38 @@ export type Next = {
   queue: string;
   worker: string;
   takeNext: boolean;
+  leaseSeconds?: number;
   report?: {
     workId: string;
     expectedRevision: number;
     attempt: number;
-    status: 'ready' | 'blocked' | 'release';
+    status: 'ready' | 'blocked' | 'release' | 'renew';
     note?: string;
   };
 };
 
 type Queued = Work & { ticket: Ticket };
-function roster(items: Work[], owner: string, queue: string) {
+function visible(actor: Actor, item: Work) {
+  return item.owner === actor.id && (!actor.draftOnly || item.proposal);
+}
+function roster(items: Work[], actor: Actor, queue: string) {
   return items
-    .filter((w): w is Queued => w.owner === owner && w.ticket?.queue === queue)
+    .filter(
+      (w): w is Queued => !!visible(actor, w) && w.ticket?.queue === queue,
+    )
     .sort((a, b) => a.ticket.order - b.ticket.order);
 }
-function counts(items: Queued[]) {
+function summary(items: Queued[]) {
   const tally = { pending: 0, claimed: 0, ready: 0, blocked: 0 };
-  for (const work of items) tally[work.ticket.state]++;
-  return tally;
+  let nextExpiry = Infinity;
+  for (const { ticket } of items) {
+    tally[ticket.state]++;
+    if (ticket.leaseUntil) nextExpiry = Math.min(nextExpiry, ticket.leaseUntil);
+  }
+  return {
+    counts: tally,
+    ...(Number.isFinite(nextExpiry) ? { nextExpiry } : {}),
+  };
 }
 
 export function workCursor(ledger: Ledger) {
@@ -53,31 +67,30 @@ export function workPage(
   offset = 0,
 ) {
   const all = active(ledger);
-  const own = queue ? roster(all, actor.id, queue) : undefined;
+  const own = queue ? roster(all, actor, queue) : undefined;
   const items = own ?? all;
   const work: Work[] = [];
   let used = 0;
   for (const item of items.slice(offset)) {
     // Colleagues can see occupied scopes. Only the owner sees the queue and notes.
-    const visible = { ...item };
-    if (visible.owner !== actor.id) delete visible.ticket;
-    used += JSON.stringify(visible).length;
+    const row = { ...item };
+    if (!visible(actor, item)) delete row.ticket;
+    used += JSON.stringify(row).length;
     if (used > 48_000) break;
-    work.push(visible);
+    work.push(row);
   }
   return {
     work,
     workCursor: workCursor(ledger),
     nextWorkOffset:
       offset + work.length < items.length ? offset + work.length : null,
-    ...(own ? { counts: counts(own) } : {}),
+    ...(own ? summary(own) : {}),
   };
 }
 
-type Receipt = {
+type Receipt = ReturnType<typeof summary> & {
   assignment:
     (Queued & { workId: string; revision: number; attempt: number }) | null;
-  counts: ReturnType<typeof counts>;
   workCursor: number;
 };
 
@@ -89,18 +102,23 @@ export function pull(
   op: Operation,
   input: Next,
   draftRevision?: number,
-) {
+  handoff?: string,
+): { value: Receipt | { handoff: string }; changed: boolean } {
   const prior = ledger.replay(op) as Receipt | undefined;
   if (prior) return { value: prior, changed: false };
-  const { queue, worker, takeNext, report } = input;
+  const { queue, worker, takeNext, report, leaseSeconds } = input;
   requireThat(
     takeNext || report,
     400,
     'Report work or ask for the next assignment.',
   );
-  const items = roster(active(ledger), actor.id, queue).filter(
-    (item) => !actor.draftOnly || item.proposal,
+  requireThat(
+    !leaseSeconds || takeNext || report?.status === 'renew',
+    400,
+    'Set leaseSeconds when claiming or renewing an assignment.',
   );
+  const items = roster(active(ledger), actor, queue);
+  const time = now();
   const changed: Queued[] = [];
   if (report) {
     const current = items.find((item) => item.id === report.workId);
@@ -128,35 +146,66 @@ export function pull(
       400,
       'Describe the blocker in note.',
     );
-    ticket.state = report.status === 'release' ? 'pending' : report.status;
+    if (report.status === 'renew') {
+      requireThat(
+        !takeNext && leaseSeconds,
+        400,
+        'To renew set takeNext to false and specify leaseSeconds.',
+      );
+      ticket.leaseUntil = time + leaseSeconds;
+    } else {
+      ticket.state = report.status === 'release' ? 'pending' : report.status;
+      delete ticket.leaseUntil;
+    }
     if (releasing) delete ticket.worker;
     if (report.note) ticket.note = report.note;
-    else if (!releasing) delete ticket.note;
+    else if (!releasing && report.status !== 'renew') delete ticket.note;
     ticket.handoffRevision = report.expectedRevision;
-    ticket.updated = now();
+    ticket.updated = time;
     changed.push(current);
   }
   let assignment: Receipt['assignment'] = null;
   if (takeNext) {
+    const expired = (item: Queued) =>
+      item.ticket.state === 'claimed' &&
+      (item.ticket.leaseUntil ?? Infinity) <= time;
     const held = items.find(
       (item) =>
         item.ticket.state === 'claimed' && item.ticket.worker === worker,
     );
     requireThat(
-      !held,
+      !held || (!report && expired(held)),
       409,
       'This worker has an assignment. Resume or release it first.',
       { workId: held?.id },
     );
-    const next = items.find(
-      (item) => item.ticket.state === 'pending' && item.id !== report?.workId,
-    );
+    // A report already holds a different WorkRoom's queue. Only a fresh pull
+    // may take an expired claim. Never hold two workspace queues at once.
+    const next =
+      held ??
+      items.find(
+        (item) => item.ticket.state === 'pending' && item.id !== report?.workId,
+      ) ??
+      (!report ? items.find(expired) : undefined);
     if (next) {
       const ticket = next.ticket;
+      if (expired(next)) {
+        // The first pass is just a hint. Go through this draft's queue before
+        // advancing its attempt, checking eligibility again after any save.
+        if (!handoff) return { value: { handoff: next.id }, changed: false };
+        requireThat(
+          handoff === next.id && draftRevision !== undefined,
+          409,
+          'Another worker reclaimed this task. Retry work_next.',
+        );
+        ticket.handoffRevision = draftRevision;
+      }
       ticket.attempt++;
       ticket.worker = worker;
-      ticket.updated = now();
+      ticket.updated = time;
       ticket.state = 'claimed';
+      if (leaseSeconds) ticket.leaseUntil = time + leaseSeconds;
+      else delete ticket.leaseUntil;
       assignment = {
         ...next,
         workId: next.id,
@@ -168,7 +217,7 @@ export function pull(
   }
   const value = {
     assignment,
-    counts: counts(items),
+    ...summary(items),
     workCursor: workCursor(ledger) + (changed.length ? 1 : 0),
   };
   // Record empty pulls too. A delayed retry must never consume a newly queued task.

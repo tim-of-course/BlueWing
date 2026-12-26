@@ -88,6 +88,14 @@ try {
       .assignment,
     null,
   );
+  const pool = await command('activity', { queue });
+  assert.equal(pool.work.length, 0);
+  assert.equal(pool.counts.pending, 0);
+  assert.equal(
+    (await command('activity', {})).work.find((w) => w.id === protectedQueue.id)
+      .ticket,
+    undefined,
+  );
   const {
     work: [draft],
   } = await command('work_start', {

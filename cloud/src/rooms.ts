@@ -445,7 +445,13 @@ export class ProjectRoom extends DurableObject<Env> {
       return active(this.ledger).filter((item) => item.owner === actor.id);
     });
   }
-  next(actor: Actor, operationId: string, input: Next, draftRevision?: number) {
+  next(
+    actor: Actor,
+    operationId: string,
+    input: Next,
+    draftRevision?: number,
+    handoff?: string,
+  ) {
     return this.ledger.run(async () => {
       this.checkPause(actor);
       await checkWriter(
@@ -461,6 +467,7 @@ export class ProjectRoom extends DurableObject<Env> {
         op,
         input,
         draftRevision,
+        handoff,
       );
       if (changed) this.wake('work', actor.id);
       return value;
@@ -703,7 +710,13 @@ export class WorkRoom extends DurableObject<Env> {
       );
     });
   }
-  next(actor: Actor, projectId: string, operationId: string, input: Next) {
+  next(
+    actor: Actor,
+    projectId: string,
+    operationId: string,
+    input: Next,
+    handoff?: string,
+  ) {
     return this.ledger.run(async () => {
       return unwrap(
         await room(this.env, actor, projectId).next(
@@ -711,6 +724,7 @@ export class WorkRoom extends DurableObject<Env> {
           operationId,
           input,
           this.ledger.revision ?? 0,
+          handoff,
         ),
       );
     });
