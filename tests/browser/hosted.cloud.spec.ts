@@ -742,6 +742,97 @@ test('the web uploader indexes only original bytes and reuses them across import
   await page.getByRole('button', { name: 'Sign out' }).click();
 });
 
+test('a lost save reply retries the same operation and catches the following edit', async ({
+  page,
+  baseURL,
+}) => {
+  const path = String(baseURL).startsWith('https:')
+    ? 'output/test-owner.txt'
+    : 'output/local-owner.txt';
+  const name = 'Lost reply ' + crypto.randomUUID().slice(0, 6);
+  const updated = name + ' revised';
+  await page.goto('/');
+  await page
+    .getByLabel('Personal access key')
+    .fill((await readFile(path, 'utf8')).trim());
+  await page.getByRole('button', { name: 'Sign in' }).click();
+  await page
+    .getByRole('button', { name: 'Create project', exact: true })
+    .click();
+  await page.getByLabel('Project name', { exact: true }).fill(name);
+  await page.getByRole('button', { name: 'Save', exact: true }).click();
+  const live = page.getByRole('button', { name: 'Cloud · Live' });
+  await expect(live).toBeVisible();
+  const projectId = new URL(page.url()).searchParams.get('project');
+  expect(projectId).toBeTruthy();
+  const base = '/api/projects/' + String(projectId);
+  const operations: string[] = [];
+  const revisions: number[] = [];
+  let replayed = false;
+  await page.route('**' + base + '/edit', async (route) => {
+    const req = route.request();
+    const op = req.postDataJSON() as { operationId: string };
+    operations.push(op.operationId);
+    const headers = await req.allHeaders();
+    const response = await route.fetch({ headers });
+    expect(response.status()).toBe(200);
+    const reply = (await response.json()) as {
+      revision: number;
+      replayed?: boolean;
+      sync: { revision: number };
+    };
+    revisions.push(reply.revision);
+    if (operations.length === 1) {
+      // Commit a second edit before the first writer learns its save succeeded.
+      const second = await route.fetch({
+        headers,
+        postData: {
+          operationId: crypto.randomUUID(),
+          expectedRevision: reply.revision,
+          name: 'project.rename',
+          payload: { name: updated },
+        },
+      });
+      expect(second.status()).toBe(200);
+      await route.abort('failed');
+      return;
+    }
+    replayed = reply.replayed === true && reply.sync.revision === 2;
+    await route.fulfill({ response });
+  });
+  await openPanel(page, 'Sheets');
+  const chooser = page.waitForEvent('filechooser');
+  await page.getByRole('button', { name: 'Import PDF', exact: true }).click();
+  await (await chooser).setFiles('tests/fixtures/sheet-name-plan.pdf');
+  await expect.poll(() => operations.length).toBe(2);
+  await expect(page.locator('.project-title')).toHaveText(updated);
+  const canvas = page.getByLabel('Drawing canvas', { exact: true });
+  await expect(canvas).toHaveAttribute('data-sheet-id', /.+/);
+  await expect(canvas).toHaveAttribute('aria-busy', 'false');
+  expect(operations[0]).toBeTruthy();
+  expect(operations[0]).toBe(operations[1]);
+  expect(revisions).toEqual([1, 1]);
+  expect(replayed).toBe(true);
+  const state = await page.evaluate(
+    async (path) =>
+      (await (await fetch(path)).json()) as {
+        revision: number;
+        snapshot: {
+          sheets: Record<string, { pageIndex: number; assetId: string }>;
+          name: string;
+        };
+      },
+    base,
+  );
+  expect(state.revision).toBe(2);
+  const sheets = Object.values(state.snapshot.sheets);
+  expect(sheets.map((s) => s.pageIndex).sort()).toEqual([0, 1]);
+  expect(new Set(sheets.map((s) => s.assetId)).size).toBe(1);
+  expect(state.snapshot.name).toBe(updated);
+  await live.click();
+  await page.getByRole('button', { name: 'Sign out' }).click();
+});
+
 test('team storage shows stopped transfers and only discards after confirmation', async ({
   page,
   baseURL,
