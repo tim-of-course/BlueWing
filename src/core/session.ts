@@ -1,6 +1,7 @@
 import {
   commandRegistry,
   executeCommandOnDraft,
+  usesTakeoffView,
   validateCommand,
   validatePayload,
   validateProject,
@@ -21,7 +22,7 @@ import {
   type MergeConflict,
 } from './merge';
 import { quantityChanges } from './quantity-changes';
-import { mainId, takeoffProject } from './takeoffs';
+import { batchTakeoff, mainId, takeoffProject } from './takeoffs';
 import type {
   BranchInfo,
   BranchWrite,
@@ -929,25 +930,49 @@ export class ProjectSession {
         ? this.#takeoffCalculations.get(request.takeoffId ?? '')
         : this.#calculation;
     let calculationChanged = false;
+    let batch: ReturnType<typeof batchTakeoff> | undefined;
     const readCalculation = () =>
       (calculation ??= calculateSnapshot(
-        takeoffProject(next, request.takeoffId),
+        batch?.view ?? takeoffProject(next, request.takeoffId),
       ));
     const execute = (call: CommandCall, validateResult: boolean) => {
+      const { mutates } = validateCommand(call);
+      if (!validateResult) {
+        if (!usesTakeoffView(call) || call.name === 'takeoff.inspect') {
+          batch?.flush();
+          batch = undefined;
+        } else {
+          batch ??= batchTakeoff(next, call.takeoffId);
+          // Construction reports include the takeoff's ownership lists.
+          if (
+            call.name === 'construction.inspect' ||
+            call.name === 'construction.export'
+          )
+            batch.flush();
+        }
+      }
       if (
-        validateCommand(call).mutates &&
-        changesCalculation(takeoffProject(next, call.takeoffId), call)
+        mutates &&
+        changesCalculation(
+          batch?.view ?? takeoffProject(next, call.takeoffId),
+          call,
+        )
       ) {
         calculationChanged = true;
         calculation = undefined;
       }
-      return executeCommandOnDraft(
-        next,
+      const result = executeCommandOnDraft(
+        batch?.view ?? next,
         call,
         validateResult,
         readCalculation,
         request.origin,
       );
+      if (result.changed && batch) {
+        batch.finishMutation();
+        if (batch.needsProjection) batch = undefined;
+      }
+      return result;
     };
     const run = (): { changed: boolean; data: unknown } => {
       if (request.name === 'batch' || preview) {
@@ -987,6 +1012,7 @@ export class ProjectSession {
             );
           }
         }
+        batch?.flush();
         validateProject(next);
         return { changed, data: results };
       }

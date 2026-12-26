@@ -360,7 +360,7 @@ void test('projection and merge retain record order and assign unlisted records 
   const view = structuredClone(before);
   Reflect.deleteProperty(view.groups, 'first');
   view.groups.new = { id: 'new', name: 'New', geometryIds: [] };
-  mergeTakeoff(project, view, before);
+  mergeTakeoff(project, view);
 
   assert.deepEqual(Object.keys(project.groups), [
     'phase-group',
@@ -766,4 +766,75 @@ void test('takeoff caches never cross contexts, invalid deductions stay incomple
     /Cannot export/,
   );
   assert.equal(f.session.calculationFor('main').totals[0]?.amount, 4);
+});
+
+void test('batch reads see ordered ownership across deletions, forward references and root edits', async () => {
+  const f = fixture();
+  await f.create('phase', 'phase');
+  const put = (id: string) => ({
+    name: 'group.put',
+    payload: { id, name: id, geometryIds: [] },
+  });
+  await f.call({ ...put('foreign'), takeoffId: 'phase' });
+  const initial = f.session.project;
+  const commands = [
+    {
+      name: 'group.put',
+      payload: { id: 'new', name: 'New', geometryIds: ['later'] },
+    },
+    { name: 'group.delete', payload: { id: 'group' } },
+    put('group'),
+    { name: 'geometry.put', payload: { ...initial.geometries.g, id: 'later' } },
+    { name: 'construction.inspect' },
+    { name: 'project.inspect' },
+    { name: 'takeoff.rename', payload: { id: 'main', name: 'Base' } },
+    { name: 'group.members', payload: { id: 'new', geometryIds: [] } },
+    { name: 'takeoff.inspect' },
+  ];
+  for (const name of ['preview', 'batch']) {
+    const result = await f.call({ name, payload: { commands } });
+    const data = result.data as {
+      takeoff: { owned: { groups: string[] }; name: string };
+      groups: typeof initial.groups;
+    }[];
+    assert.deepEqual(data[4]?.takeoff.owned.groups, ['new', 'group']);
+    assert.deepEqual(Object.keys(required(data[5]).groups), [
+      'foreign',
+      'new',
+      'group',
+    ]);
+    assert.deepEqual(data[5]?.groups.new?.geometryIds, ['later']);
+    assert.equal(data[8]?.takeoff.name, 'Base');
+    assert.deepEqual(data[8].groups.new?.geometryIds, []);
+    assert.deepEqual(result.project.takeoffs.main?.owned.geometries, [
+      'g',
+      'later',
+    ]);
+    assert.equal(Object.hasOwn(result.project, 'takeoffId'), false);
+    if (name === 'preview') assert.deepEqual(f.session.project, initial);
+  }
+  assert.equal(f.session.project.revision, initial.revision + 1);
+});
+
+void test('a batch reports a cross-takeoff copy at the offending child before later errors', async () => {
+  const f = fixture();
+  await f.create();
+  const initial = f.session.project;
+  const commands = [
+    { name: 'geometry.put', payload: { ...initial.geometries.g, id: 'local' } },
+    { name: 'geometry.copy', payload: { id: 'local', newId: 'g' } },
+    { name: 'geometry.delete', payload: { id: 'missing' } },
+  ];
+  for (const name of ['preview', 'batch']) {
+    await assert.rejects(
+      f.call({ name, takeoffId: 'co', payload: { commands } }),
+      {
+        index: 1,
+        command: 'geometry.copy',
+        message:
+          'commands[1] (geometry.copy): Entity belongs to another takeoff',
+      },
+    );
+    assert.deepEqual(f.session.project, initial);
+  }
 });

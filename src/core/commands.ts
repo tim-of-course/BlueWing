@@ -1364,6 +1364,28 @@ function validateTakeoffView(project: Project): void {
     }
   }
 }
+export function usesTakeoffView(call: CommandCall): boolean {
+  return (
+    (!call.name.startsWith('takeoff.') || call.name === 'takeoff.inspect') &&
+    !call.name.startsWith('annotation.') &&
+    ![
+      'commands.list',
+      'project.rename',
+      'project.inspect',
+      'project.category.put',
+      'project.sizes.inspect',
+      'project.specialOrderStuds.put',
+      'project.sizes.put',
+      'notes.read',
+      'notes.write',
+      'notes.search',
+      'sheet.put',
+      'sheet.delete',
+      'sheet.naming.apply',
+    ].includes(call.name)
+  );
+}
+
 export function executeCommand(
   project: Project,
   call: CommandCall,
@@ -1392,24 +1414,7 @@ export function executeCommandOnDraft(
         changed: definition.mutates,
       };
     }
-    if (
-      !call.name.startsWith('annotation.') &&
-      ![
-        'commands.list',
-        'project.rename',
-        'project.inspect',
-        'project.category.put',
-        'project.sizes.inspect',
-        'project.specialOrderStuds.put',
-        'project.sizes.put',
-        'notes.read',
-        'notes.write',
-        'notes.search',
-        'sheet.put',
-        'sheet.delete',
-        'sheet.naming.apply',
-      ].includes(call.name)
-    ) {
+    if (usesTakeoffView(call)) {
       const view = takeoffProject(next, call.takeoffId ?? mainId(next));
       if (!definition.mutates) {
         const result = executeCommandOnDraft(
@@ -1420,11 +1425,10 @@ export function executeCommandOnDraft(
         );
         return { ...result, project: next };
       }
-      const before = structuredClone(view);
       const result = executeCommandOnDraft(view, call, false, calculation);
       if (result.changed) {
         try {
-          mergeTakeoff(next, view, before);
+          mergeTakeoff(next, view);
           if (validateResult) validateProject(next);
         } catch (error) {
           // An invalid edit in this view takes precedence over an ownership conflict.

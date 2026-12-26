@@ -82,18 +82,14 @@ export function takeoffProject(
   }
   return view;
 }
-export function mergeTakeoff(
-  project: Project,
-  view: Project,
-  before: Project,
-): void {
+export function mergeTakeoff(project: Project, view: Project): void {
   const id = required(view.takeoffId);
   const takeoff = requireTakeoff(project, id);
   const fallbackOwner = mainId(project);
   for (const collection of ownedCollections) {
     const owners = collectionOwners(project, collection);
-    for (const key of Object.keys(before[collection]))
-      if (!view[collection][key])
+    for (const key of Object.keys(project[collection]))
+      if ((owners.get(key) ?? fallbackOwner) === id && !view[collection][key])
         Reflect.deleteProperty(project[collection], key);
     for (const [key, value] of Object.entries(
       view[collection] as Record<string, object>,
@@ -104,6 +100,10 @@ export function mergeTakeoff(
     }
     takeoff.owned[collection] = Object.keys(view[collection]);
   }
+  mergeExtensions(project, view, takeoff);
+}
+
+function mergeExtensions(project: Project, view: Project, takeoff: Takeoff) {
   project.sheets = view.sheets;
   if (takeoff.kind === 'main') {
     if (view.construction) project.construction = view.construction;
@@ -116,6 +116,64 @@ export function mergeTakeoff(
     if (view.review) takeoff.review = view.review;
     else delete takeoff.review;
   }
+}
+
+/** Records already belong to the private draft. Mirror map edits in child
+ * order too, so deleting and recreating an ID moves it past other takeoffs'
+ * records. Only the ordered ownership lists need a full pass at the end. */
+export function batchTakeoff(project: Project, id?: string) {
+  const view = takeoffProject(project, id);
+  const takeoff = takeoffContext(view);
+  let dirty = false;
+  let collision = false;
+  let reproject = false;
+  for (const collection of ownedCollections) {
+    const root = project[collection];
+    Object.assign(view, {
+      [collection]: new Proxy(view[collection], {
+        set(records, key: string, value: object) {
+          if (
+            !Object.hasOwn(records, key) &&
+            root[key] &&
+            (Object.hasOwn(root, key) || takeoff.kind !== 'main')
+          )
+            collision = true;
+          else Reflect.set(root, key, value);
+          return Reflect.set(records, key, value);
+        },
+        deleteProperty(records, key) {
+          const owned = Object.hasOwn(records, key);
+          const deleted = Reflect.deleteProperty(records, key);
+          if (owned && deleted) {
+            // Like mergeTakeoff, retain records shadowing inherited names.
+            // Removing their ownership makes them visible to Main again.
+            if (Reflect.has(records, key)) reproject = true;
+            else Reflect.deleteProperty(root, key);
+          }
+          return deleted;
+        },
+      }),
+    });
+  }
+  return {
+    view,
+    finishMutation() {
+      // The command's own error must take precedence over a collision.
+      if (collision) throw new Error('Entity belongs to another takeoff');
+      dirty = true;
+      mergeExtensions(project, view, takeoff);
+      if (reproject) this.flush();
+    },
+    get needsProjection() {
+      return reproject;
+    },
+    flush() {
+      if (dirty)
+        for (const collection of ownedCollections)
+          takeoff.owned[collection] = Object.keys(view[collection]);
+      dirty = false;
+    },
+  };
 }
 const str = { type: 'string' as const };
 type TakeoffExample = [
@@ -267,7 +325,7 @@ export function manageTakeoff(project: Project, call: CommandCall): unknown {
   if (source.takeoffId === destination.id)
     throw new Error('Copy requires a different destination takeoff');
   const target = takeoffProject(project, destination.id);
-  const before = structuredClone(target);
+  const existingLevels = Object.values(target.construction?.levels ?? {});
   const direction = (p.direction ?? 'add') as 'add' | 'deduct';
   if (direction === 'deduct' && destination.kind !== 'change-order')
     throw new Error('Only change orders can deduct');
@@ -311,7 +369,7 @@ export function manageTakeoff(project: Project, call: CommandCall): unknown {
     if (settings?.levelId) {
       const level = required(source.construction?.levels[settings.levelId]);
       const levels = context().levels;
-      const existing = Object.values(before.construction?.levels ?? {}).find(
+      const existing = existingLevels.find(
         (item) =>
           item.name === level.name && item.elevation === level.elevation,
       );
@@ -383,7 +441,7 @@ export function manageTakeoff(project: Project, call: CommandCall): unknown {
     } else records[remap(placement.id)] = copyRecord(placement);
   }
   Object.assign(ids, reusedContextIds);
-  mergeTakeoff(project, target, before);
+  mergeTakeoff(project, target);
   (destination.copies ??= []).push({
     sourceTakeoffId: required(source.takeoffId),
     sourceRevision: project.revision,
