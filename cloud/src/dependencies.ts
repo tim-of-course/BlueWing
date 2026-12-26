@@ -100,10 +100,27 @@ export async function dependencySignature(
   project: Project,
   takeoffId: string,
   refs: SourceReference[],
+  membershipGroups: string[] = [],
 ) {
-  if (!refs.length) return '';
-  const read = reviewDependencies(takeoffProject(project, takeoffId));
+  // Different agents may add different traces to one shared group. Preserve
+  // those additions, but never silently apply a different group's settings
+  // or a changed assembly to a new trace.
   let buffer = '';
+  if (membershipGroups.length) {
+    const ids = new Set(membershipGroups);
+    const groups = membershipGroups.map((id) => {
+      const group = Object.hasOwn(project.groups, id)
+        ? project.groups[id]
+        : undefined;
+      return group ? [group.id, group.name, group.color] : null;
+    });
+    const assignments = Object.values(project.assignments).filter((a) =>
+      ids.has(a.groupId),
+    );
+    buffer = await hash(JSON.stringify([groups, assignments]));
+  }
+  if (!refs.length) return buffer;
+  const read = reviewDependencies(takeoffProject(project, takeoffId));
   for (const ref of refs) {
     const value = read(ref) ?? '';
     buffer += String(value.length) + ':' + value;

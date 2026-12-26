@@ -50,7 +50,7 @@ export const readCommands = [
   'review.inspect',
 ];
 
-function box(input: unknown, sheet: Sheet): Box {
+export function sheetBounds(input: unknown, sheet: Sheet): Box {
   if (input === undefined)
     return { x: 0, y: 0, width: sheet.width, height: sheet.height };
   const { x, y, width, height } = fields(input);
@@ -199,7 +199,8 @@ export async function query(
     : undefined;
   const sheet = args.sheetId ? sheetFor(session, args) : undefined;
   requireThat(!args.bounds || sheet, 400, 'Pass sheetId with bounds');
-  const bounds = sheet && args.bounds ? box(args.bounds, sheet) : undefined;
+  const bounds =
+    sheet && args.bounds ? sheetBounds(args.bounds, sheet) : undefined;
   const ids = args.ids;
   requireThat(
     ids === undefined || (Array.isArray(ids) && ids.length <= 150),
@@ -277,7 +278,7 @@ export async function query(
 export function planView(session: ProjectSession, args: Fields): SharedPlan {
   const info = context(session, args);
   const sheet = sheetFor(session, args);
-  const bounds = box(args.bounds, sheet);
+  const bounds = sheetBounds(args.bounds, sheet);
   const { width, height } = frame(
     bounds,
     integer(args.maxDimension ?? 1536, 'maxDimension', 64, 4096),
@@ -492,7 +493,7 @@ function prepareOne(
   const sheet = sheetFor(session, args);
   const bounds = args.titleBlock
     ? titleBlockRegion(sheet)
-    : box(args.bounds, sheet);
+    : sheetBounds(args.bounds, sheet);
   if (args.kind === 'lines') {
     const near = args.near as Point | undefined;
     const axis = args.axis ?? 'any';

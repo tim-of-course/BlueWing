@@ -700,6 +700,13 @@ const definitions: [string, string, PayloadSchema, boolean, unknown][] = [
     { id: 'group-1', geometryIds: ['original-wall-id'] },
   ],
   [
+    'group.updateMembers',
+    'Add or remove specified trace IDs without resending the full group. Existing members keep their order, additions append once. Removing a member drops its per-trace assembly details. Include add, remove or both.',
+    object({ id: string, add: geometryIds, remove: geometryIds }, ['id']),
+    true,
+    { id: 'group-1', add: ['original-wall-id'] },
+  ],
+  [
     'group.copy',
     'Duplicate memberships and assignments, retaining geometry references.',
     object({ id: string, newId: string, name: string }, ['id']),
@@ -1708,6 +1715,24 @@ export function executeCommandOnDraft(
         ...(payload.geometryIds as string[]),
       ];
       break;
+    case 'group.updateMembers': {
+      const target = requireEntity(next.groups, entityId, 'Group');
+      const add = new Set((payload.add ?? []) as string[]);
+      const remove = new Set((payload.remove ?? []) as string[]);
+      if (!add.size && !remove.size)
+        throw new Error('Include trace IDs to add or remove');
+      for (const id of add) {
+        if (remove.has(id))
+          throw new Error('A trace cannot be added and removed together');
+        requireEntity(next.geometries, id, 'Geometry');
+      }
+      const members = new Set(target.geometryIds);
+      for (const id of remove) members.delete(id);
+      for (const id of add) members.add(id);
+      target.geometryIds = Array.from(members);
+      data = { geometryCount: members.size };
+      break;
+    }
     case 'group.copy': {
       const source = structuredClone(
         requireEntity(next.groups, entityId, 'Group'),
@@ -1776,6 +1801,7 @@ export function executeCommandOnDraft(
       (call.name.endsWith('.delete') && call.name !== 'annotation.delete') ||
       [
         'group.members',
+        'group.updateMembers',
         'group.put',
         'assignment.put',
         'assembly.put',
@@ -1788,6 +1814,7 @@ export function executeCommandOnDraft(
         'geometry.delete',
         'sheet.delete',
         'group.members',
+        'group.updateMembers',
         'group.put',
       ].includes(call.name)
     )

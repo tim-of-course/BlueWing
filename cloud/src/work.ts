@@ -2,6 +2,8 @@ import { traceOverlaps } from '../../src/core/trace-overlap';
 import { sameValue } from '../../src/core/merge';
 import { changesBetween, type Changes } from '../../src/core/session';
 import type { Project, Geometry, Sheet } from '../../src/core/types';
+import type { Box } from '../../src/cloud/jobs';
+import { sheetBounds } from './queries';
 import { takeoffProject } from '../../src/core/takeoffs';
 import { now, requireThat, str, uid, type Actor, type Fields } from './common';
 import type { Ledger } from './ledger';
@@ -13,6 +15,7 @@ export interface Work {
   agent: string;
   takeoffId: string;
   sheetId?: string;
+  bounds?: Box;
   scope: string;
   baseRevision: number;
   created: number;
@@ -30,6 +33,7 @@ export interface Submission {
   patch: Changes;
   dependencies: {
     targets: ReturnType<typeof referencedTargets>;
+    membershipGroups: string[];
     signature: string;
   };
   sources: Record<
@@ -92,15 +96,27 @@ export function allocate(
   requireThat(session.hasTakeoff(takeoffId), 404, 'Takeoff not found');
   const sheetId =
     input.sheetId === undefined ? undefined : str(input.sheetId, 'sheetId');
-  if (sheetId) requireThat(session.sheetInfo(sheetId), 404, 'Sheet not found');
+  const sheet = sheetId ? session.sheetInfo(sheetId) : undefined;
+  if (sheetId) requireThat(sheet, 404, 'Sheet not found');
   const scope = str(input.scope, 'scope', 120).replace(/\s+/g, ' ');
+  requireThat(
+    input.bounds === undefined || (sheet && scope !== '*'),
+    400,
+    'A region needs a sheetId and a named scope.',
+  );
+  const bounds =
+    input.bounds !== undefined && sheet
+      ? sheetBounds(input.bounds, sheet)
+      : undefined;
   const overlap = existing.find(
     (w) =>
       w.takeoffId === takeoffId &&
       (!sheetId || !w.sheetId || w.sheetId === sheetId) &&
-      (scope === '*' ||
-        w.scope === '*' ||
-        scope.toLowerCase() === w.scope.toLowerCase()),
+      (bounds && w.bounds
+        ? intersects(w.bounds, bounds)
+        : scope === '*' ||
+          w.scope === '*' ||
+          scope.toLowerCase() === w.scope.toLowerCase()),
   );
   requireThat(
     !overlap,
@@ -113,10 +129,70 @@ export function allocate(
     agent: str(input.agent, 'agent', 80),
     takeoffId,
     ...(sheetId ? { sheetId } : {}),
+    ...(bounds ? { bounds } : {}),
     scope,
     baseRevision: session.observation.expectedRevision,
     created: now(),
   };
+}
+function intersects(a: Box, b: Box) {
+  return (
+    a.x < b.x + b.width &&
+    b.x < a.x + a.width &&
+    a.y < b.y + b.height &&
+    b.y < a.y + a.height
+  );
+}
+// A long trace may cross a seam. Its bounding box center determines the
+// responsible agent. The right and lower regions own an exact seam, and
+// the last region also owns the edge of the paper.
+function ownsTrace(area: Box, sheet: Sheet, geometry: Geometry) {
+  if (geometry.sheetId !== sheet.id) return false;
+  let left = Infinity,
+    top = Infinity,
+    right = -Infinity,
+    bottom = -Infinity;
+  for (const { x, y } of geometry.points) {
+    left = Math.min(left, x);
+    right = Math.max(right, x);
+    top = Math.min(top, y);
+    bottom = Math.max(bottom, y);
+  }
+  const x = (left + right) / 2,
+    y = (top + bottom) / 2;
+  const endX = area.x + area.width,
+    endY = area.y + area.height;
+  return (
+    x >= area.x &&
+    y >= area.y &&
+    (x < endX || (x === endX && endX === sheet.width)) &&
+    (y < endY || (y === endY && endY === sheet.height))
+  );
+}
+export function checkWorkArea(
+  work: Work,
+  sheet: Sheet | undefined,
+  changes: Changes,
+) {
+  if (!work.bounds) return;
+  requireThat(sheet, 409, 'The claimed sheet is unavailable.');
+  for (const row of changes.records) {
+    requireThat(
+      row.collection !== 'sheets',
+      409,
+      'A regional workspace cannot change a whole sheet.',
+    );
+    if (row.collection !== 'geometries') continue;
+    for (const trace of [row.before, row.after]) {
+      if (trace)
+        requireThat(
+          ownsTrace(work.bounds, sheet, trace as Geometry),
+          409,
+          'This trace belongs to another area. Check its bounding box center in page units.',
+          { geometryId: row.id, sheetId: sheet.id, bounds: work.bounds },
+        );
+    }
+  }
 }
 function source({
   assetId,
@@ -145,11 +221,14 @@ export async function submission(
   head: Project,
 ): Promise<Submission> {
   const patch = changesBetween(base, head);
+  const areaSheet = work.sheetId ? base.sheets[work.sheetId] : undefined;
+  checkWorkArea(work, areaSheet, patch);
   const sheets = new Set<string>();
   const recipes = new Set<string>();
   if (work.sheetId) sheets.add(work.sheetId);
   const changedTraces = new Set<string>();
   const changedGroups = new Set<string>();
+  const membershipGroups: string[] = [];
   const assignedGroups = new Set<string>();
   const relatedTraces = new Set<string>();
   const changedRecipes = new Set<string>();
@@ -158,6 +237,7 @@ export async function submission(
     if (collection === 'recipes') changedRecipes.add(id);
     if (collection === 'groups') {
       changedGroups.add(id);
+      membershipGroups.push(id);
       const old = new Set(base.groups[id]?.geometryIds ?? []);
       const current = new Set(head.groups[id]?.geometryIds ?? []);
       for (const trace of old)
@@ -193,6 +273,14 @@ export async function submission(
         relatedTraces.add(trace);
   }
   for (const trace of relatedTraces) {
+    const geometry = base.geometries[trace] ?? head.geometries[trace];
+    if (work.bounds && areaSheet && geometry)
+      requireThat(
+        ownsTrace(work.bounds, areaSheet, geometry),
+        409,
+        'This group or assignment changes traces outside the claimed area.',
+        { geometryId: trace },
+      );
     const sheet =
       base.geometries[trace]?.sheetId ?? head.geometries[trace]?.sheetId;
     if (sheet) sheets.add(sheet);
@@ -211,7 +299,13 @@ export async function submission(
     patch,
     dependencies: {
       targets,
-      signature: await dependencySignature(base, work.takeoffId, targets),
+      membershipGroups,
+      signature: await dependencySignature(
+        base,
+        work.takeoffId,
+        targets,
+        membershipGroups,
+      ),
     },
     groups: Object.fromEntries(
       Object.entries(base.groups).filter(([id]) => assignedGroups.has(id)),
@@ -277,11 +371,16 @@ export async function reviewPatch(
     );
   }
   if (work.baseRevision !== live.revision) {
-    const { targets, signature } = proposal.dependencies;
+    const { targets, signature, membershipGroups } = proposal.dependencies;
     requireThat(
-      (await dependencySignature(live, work.takeoffId, targets)) === signature,
+      (await dependencySignature(
+        live,
+        work.takeoffId,
+        targets,
+        membershipGroups,
+      )) === signature,
       409,
-      'A referenced wall, assembly, opening, or review source changed. Check its current dimensions and dependencies.',
+      'A referenced wall, group, assembly, opening, or review source changed. Check its current dimensions and dependencies.',
     );
   }
   const proposed: Geometry[] = [];

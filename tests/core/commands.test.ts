@@ -101,6 +101,7 @@ void test('registry examples validate and mutating examples execute in an open p
     'geometry.copy',
     'group.put',
     'group.members',
+    'group.updateMembers',
     'assignment.put',
     'group.copy',
   );
@@ -207,6 +208,31 @@ function drawing() {
     payload: { id: 'walls', name: 'Walls', geometryIds: ['wall'] },
   }).project;
 }
+
+void test('partial memberships are ordered, retryable and keep unrelated members', () => {
+  const base = drawing();
+  const project = executeCommand(base, {
+    name: 'geometry.put',
+    payload: { ...base.geometries.wall, id: 'second' },
+  }).project;
+  const update = (add: string[], remove: string[] = []) => ({
+    name: 'group.updateMembers',
+    payload: { id: 'walls', add, remove },
+  });
+  const appended = executeCommand(project, update(['wall', 'second'])).project;
+  assert.deepEqual(appended.groups.walls?.geometryIds, ['wall', 'second']);
+  const replay = executeCommand(appended, update(['second'])).project;
+  assert.deepEqual(replay.groups.walls?.geometryIds, ['wall', 'second']);
+  const reduced = executeCommand(replay, update([], ['wall'])).project;
+  assert.deepEqual(reduced.groups.walls?.geometryIds, ['second']);
+  assert.deepEqual(project.groups.walls?.geometryIds, ['wall']);
+  assert.throws(
+    () => executeCommand(replay, update(['wall'], ['wall'])),
+    /added and removed/,
+  );
+  assert.throws(() => executeCommand(replay, update(['missing'])), /not found/);
+  assert.throws(() => executeCommand(replay, update([])), /add or remove/);
+});
 
 void test('deletion cascades memberships but deleting groups retains geometry', () => {
   const project = drawing();

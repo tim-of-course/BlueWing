@@ -29,6 +29,7 @@ import { planView, prepare, query } from './queries';
 import {
   active,
   allocate,
+  checkWorkArea,
   requireWork,
   reviewPatch,
   submission,
@@ -419,6 +420,7 @@ export class ProjectRoom extends DurableObject<Env> {
         workId: work.id,
         agent: work.agent,
         scope: work.scope,
+        ...(work.bounds ? { bounds: work.bounds } : {}),
         baseRevision: work.baseRevision,
         revision: proposal.revision,
         liveRevision: session.observation.expectedRevision,
@@ -602,7 +604,19 @@ export class WorkRoom extends DurableObject<Env> {
         409,
         'Workspace revision changed. Read the workspace before editing.',
       );
-      return this.ledger.edit(actor, { ...edit, takeoffId: work.takeoffId });
+      const sheet =
+        work.bounds && work.sheetId
+          ? this.ledger.session.sheetInfo(work.sheetId)
+          : undefined;
+      return this.ledger.edit(
+        actor,
+        { ...edit, takeoffId: work.takeoffId },
+        work.bounds
+          ? (change) => {
+              checkWorkArea(work, sheet, change.changes);
+            }
+          : undefined,
+      );
     });
   }
   review(

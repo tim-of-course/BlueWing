@@ -465,7 +465,7 @@ export class Ledger {
   async edit(
     actor: Actor,
     edit: Edit,
-    beforeCommit?: (change: RevisionChange) => Promise<void>,
+    beforeCommit?: (change: RevisionChange) => Promise<void> | void,
   ): Promise<EditResult> {
     requireWrite(actor);
     verifyEdit(edit, actor.kind !== 'session');

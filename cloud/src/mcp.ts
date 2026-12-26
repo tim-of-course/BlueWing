@@ -403,7 +403,7 @@ function createServer(
   );
   tool(
     'project_read',
-    'Get sheet index, takeoffs, counts and current revision, or filter one collection. Optional workId reads that fixed head. Bounds filter traces and annotations by bounding box. For groups over 64 members, pass the returned members filter. Geometry measurements include all points. Use nextPointOffset for traces over 500 points.',
+    'Get sheet index, takeoffs, counts and current revision, or filter one collection. Optional workId reads that fixed head. Bounds filter traces and annotations by bounding box. For groups over 64 members, pass the returned members filter. To add or remove only a few traces use group.updateMembers. Geometry measurements include all points. Use nextPointOffset for traces over 500 points.',
     {
       ...target,
       ...pagination,
@@ -769,7 +769,7 @@ function createServer(
   );
   tool(
     'work_start',
-    'Create up to 32 isolated workspaces in one call. Each starts at revision 0 on a pinned live base. Claim precise non-overlapping scopes, or use * for an entire sheet. Give each subagent its own work ID.',
+    'Create up to 32 isolated workspaces on one fixed base. Give each subagent a work ID at revision 0. Claim named scopes or * for an entire sheet. On one sheet, add non-overlapping bounds to split tracing. Each trace belongs to the area containing its bounding box center. The right or lower area owns exact seams. Use a named scope and sheetId with bounds.',
     {
       ...project,
       operationId: key,
@@ -779,6 +779,7 @@ function createServer(
             agent: key,
             takeoffId: key,
             sheetId: key.optional(),
+            bounds: rectangle.optional(),
             scope: key,
           }),
         )
