@@ -8,6 +8,7 @@ import { randomUUID } from 'node:crypto';
 import { fileURLToPath, URL } from 'node:url';
 import assert from 'node:assert/strict';
 import process from 'node:process';
+import { setTimeout as delay } from 'node:timers/promises';
 
 export const url = new URL(process.env.BLUEWING_URL ?? 'http://127.0.0.1:8797');
 export const remote = url.protocol === 'https:';
@@ -31,7 +32,16 @@ export class Pilot {
       init.body = JSON.stringify(data);
       headers['content-type'] = 'application/json';
     }
-    const response = await fetch(origin + path, init);
+    let response = await fetch(origin + path, init);
+    // Full local suites may sign in 30 QA identities from one IP in a minute.
+    if (response.status === 429 && path === '/api/login' && status === 200) {
+      await response.body?.cancel();
+      console.log(
+        'QA login throttled. Retrying once after the one-minute window.',
+      );
+      await delay(61_000);
+      response = await fetch(origin + path, init);
+    }
     if (response.status !== status)
       throw new Error(
         [

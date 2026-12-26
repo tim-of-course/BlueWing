@@ -30,7 +30,14 @@ import {
   type Env,
   type Fields,
 } from './common';
-import { compute, tryUpdate, sourceProjects } from './compute';
+import {
+  compute,
+  tryUpdate,
+  sourceProjects,
+  wholePage,
+  type ExtractedPage,
+  type PageLookup,
+} from './compute';
 import { readImage } from './chat';
 import { unwrap } from './ledger';
 import type { Next } from './queue';
@@ -371,27 +378,58 @@ function createServer(
       ...(review ? { review: review.summary } : workId ? { workId } : {}),
     };
     const routes: JobSource[] = [];
+    const extracted: ExtractedPage[] = [];
     try {
       if (local) {
         for (let i = 0; i < jobs.length; i++) routes.push('local');
         return { content: [], _meta: { 'bluewing.local/jobs': input } };
       }
       const started = Date.now();
+      const keys = new Map<Job, PageLookup>();
+      if (args.compute !== 'device' && args.compute !== 'team') {
+        for (const job of jobs) {
+          const key = wholePage(job.task);
+          if (key) keys.set(job, key);
+        }
+      }
+      const hits = new Map<Job, ArrayBuffer>();
+      if (keys.size) {
+        const rows = await live
+          .readPageText([...keys.values()])
+          .catch(() => []);
+        let i = 0;
+        for (const job of keys.keys()) {
+          const row = rows[i++];
+          if (row) hits.set(job, row);
+        }
+      }
       const sources =
-        args.copied === true
+        args.copied === true && hits.size !== jobs.length
           ? await sourceProjects(env, address.projectId, jobs)
           : undefined;
-      const output = await formatJobs(input, async (job) => {
-        const result = await compute(
-          env,
-          actor,
-          workId && !review ? { ...job, workId } : job,
-          args.compute,
-          sources,
-        );
-        routes.push(result.source);
-        return result;
-      });
+      const output = await formatJobs(
+        input,
+        async (job) => {
+          const bytes = hits.get(job);
+          if (bytes) {
+            routes.push('cache');
+            return { source: 'cache', bytes };
+          }
+          const result = await compute(
+            env,
+            actor,
+            workId && !review ? { ...job, workId } : job,
+            args.compute,
+            sources,
+          );
+          routes.push(result.source);
+          const key = keys.get(job);
+          if (key && (result.source === 'cloud' || result.source === 'cache'))
+            extracted.push({ ...key, bytes: result.bytes });
+          return result;
+        },
+        args.compute === 'cloud',
+      );
       // A render may outlive the credential or membership that requested it.
       if (Date.now() - started >= 1000)
         await checkReader(env, actor, address.projectId);
@@ -415,7 +453,7 @@ function createServer(
     } finally {
       if (routes.length)
         ctx.waitUntil(
-          live.accountJobs(routes).catch(() => {
+          live.accountJobs(routes, extracted).catch(() => {
             console.warn('Compute usage unavailable');
           }),
         );

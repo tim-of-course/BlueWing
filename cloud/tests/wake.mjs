@@ -39,6 +39,12 @@ try {
     const asset = uuid();
     await pilot.upload(projectId, asset);
     await commit(edit(0, sheet(asset)));
+    const first = await run('sheet_search', {
+      terms: ['FLOOR'],
+      compute: 'cloud',
+    });
+    assert.equal(first.matches.length, 1);
+    assert.deepEqual(first.sources, { cloud: 1 });
     const plan = await run('work_start', {
       operationId: uuid(),
       agents: ['A', 'B'].map((scope) => ({
@@ -93,6 +99,12 @@ try {
     );
   } else {
     const { a, b, saved, last, pull, issued } = project;
+    const warm = await run('sheet_search', {
+      terms: ['PLAN'],
+      compute: 'cloud',
+    });
+    assert.equal(warm.matches.length, 1);
+    assert.deepEqual(warm.sources, { cache: 1 });
     assert.deepEqual(await run('work_next', pull), issued);
     const next = await run('work_next', {
       ...pull,

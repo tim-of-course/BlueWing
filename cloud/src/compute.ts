@@ -20,6 +20,33 @@ import { attempt, unwrap } from './ledger';
 import { directoryKey } from './pdf-index';
 import { reserve } from './allowance';
 const engineVersion = 'pdfium-3';
+export type PageLookup = { id: string; version: string };
+export type ExtractedPage = PageLookup & { bytes: ArrayBuffer };
+// These are the only PDF results worth keeping with the project. A search
+// over many sheets should be one local read batch, not one R2 request per page.
+export function wholePage(task: ComputeTask): PageLookup | undefined {
+  if (task.kind !== 'text' || task.needle || task.titleBlock) return;
+  const { sheet, bounds } = task;
+  if (
+    bounds.x !== 0 ||
+    bounds.y !== 0 ||
+    bounds.width !== sheet.width ||
+    bounds.height !== sheet.height
+  )
+    return;
+  return {
+    id: sheet.id,
+    version: JSON.stringify([
+      engineVersion,
+      sheet.assetId,
+      sheet.pageIndex,
+      sheet.width,
+      sheet.height,
+      sheet.rotation,
+      sheet.pdfToPage,
+    ]),
+  };
+}
 type Provenance = 'helper' | 'web' | 'cloud' | 'cache' | 'team';
 export interface Computed {
   source: Provenance;
@@ -219,7 +246,7 @@ export async function compute(
   );
   const key = `derived/${actor.orgId}/${projectId}/${fingerprint}`;
   const team = placement === 'team';
-  if (!team && placement !== 'device' && cacheable(task)) {
+  if (!team && placement !== 'device' && cacheable(task) && !wholePage(task)) {
     const cached = await env.FILES.get(key);
     if (cached) return { source: 'cache', bytes: await cached.arrayBuffer() };
   }
@@ -445,18 +472,20 @@ export class RenderHost extends DurableObject<Env> {
     requireThat(valid(bytes, task), 502, 'Renderer returned invalid output');
     if (cacheable(task)) {
       this.remember(key, bytes);
-      this.ctx.waitUntil(
-        this.env.FILES.put(key, bytes, {
-          httpMetadata: {
-            contentType:
-              task.kind === 'image'
-                ? task.jpegQuality === undefined
-                  ? 'image/png'
-                  : 'image/jpeg'
-                : 'application/json',
-          },
-        }),
-      );
+      if (!wholePage(task)) {
+        this.ctx.waitUntil(
+          this.env.FILES.put(key, bytes, {
+            httpMetadata: {
+              contentType:
+                task.kind === 'image'
+                  ? task.jpegQuality === undefined
+                    ? 'image/png'
+                    : 'image/jpeg'
+                  : 'application/json',
+            },
+          }),
+        );
+      }
     }
     return { source: 'cloud', bytes };
   }

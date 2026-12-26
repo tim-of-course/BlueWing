@@ -23,6 +23,7 @@ import {
   type Fields,
 } from './common';
 import { Devices, type DeviceRoute } from './devices';
+import type { ExtractedPage, PageLookup } from './compute';
 import { append, conversation, paused, unread } from './chat';
 import { attempt, command, Ledger, operation, unwrap } from './ledger';
 import { planView, prepare, query } from './queries';
@@ -302,7 +303,18 @@ export class ProjectRoom extends DurableObject<Env> {
     const stored = this.ledger.kv.get<Usage>('usage');
     return stored?.day === current.day ? stored : current;
   }
-  accountJobs(sources: JobSource[]) {
+  readPageText(keys: PageLookup[]) {
+    return keys.map((key) => {
+      const saved = this.ledger.kv.get<ExtractedPage>('page-text:' + key.id);
+      return saved?.version === key.version ? saved.bytes : null;
+    });
+  }
+  accountJobs(sources: JobSource[], pages?: ExtractedPage[]) {
+    // Only cloud-rendered full pages are eligible. There is at most one
+    // bounded value per sheet ID. A miss can always reread the original.
+    for (const page of pages ?? [])
+      if (page.bytes.byteLength <= 100000)
+        this.ledger.kv.put('page-text:' + page.id, page);
     const usage = this.usage();
     for (const source of sources) usage[source]++;
     this.ledger.kv.put('usage', usage);

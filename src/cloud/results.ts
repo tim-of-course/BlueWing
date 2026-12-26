@@ -112,19 +112,21 @@ function summarizeSearch(query: NonNullable<Prepared['search']>) {
 export async function formatJobs<T extends Job | ModelUpdate>(
   input: Omit<Prepared, 'jobs'> & { jobs: T[] },
   execute: (job: T) => Promise<Output>,
+  cloud = false,
 ) {
   const { jobs, workId } = input;
   const search = input.search ? summarizeSearch(input.search) : undefined;
   const content: OutputBlock[] = [];
   const hits = [];
   let total = 0;
-  // Keep at most two unencoded responses in flight and emit the batch in
-  // request order even if a cache hit overtakes a render. Run large crops alone.
-  const width = jobs.some(
-    (j) => j.task.kind === 'image' && j.task.dimension > 2048,
-  )
-    ? 1
-    : 2;
+  // Bound pending images and emit the batch in request order. A cloud
+  // search can overlap four small text jobs. Devices have two slots by default.
+  const width =
+    cloud && search
+      ? 4
+      : jobs.some((j) => j.task.kind === 'image' && j.task.dimension > 2048)
+        ? 1
+        : 2;
   for (let i = 0; i < jobs.length; i += width) {
     const batch = await Promise.all(
       jobs

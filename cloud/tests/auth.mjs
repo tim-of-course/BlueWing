@@ -157,6 +157,11 @@ assert.deepEqual(
   await call(reconnected, 'get_profile'),
   identity.structuredContent,
 );
+const resumed = await call(reconnected, 'project_list');
+assert.equal(resumed.projects.length, 1);
+assert.equal(resumed.projects[0].id, project.id);
+assert.equal(resumed.canEdit, !draft);
+assert.ok(resumed.canPropose);
 await reconnected.close();
 await user.revoke(grant.id);
 const rpc = {
