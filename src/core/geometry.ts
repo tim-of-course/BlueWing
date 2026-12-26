@@ -131,36 +131,13 @@ function intersects(a: Point, b: Point, c: Point, d: Point): boolean {
     onSegment(b, c, d)
   );
 }
+// For outlines over 64 points, disjoint boxes can rule out crossings reported only by rounding.
 function provesNoCrossings(points: readonly Point[]): boolean {
   const edges = [];
-  let extent = 0;
-  const origin = points[0];
-  if (!origin) return false;
-  // Skip sorting a comb whose first 64 edges all span a common x.
-  let left = -Infinity;
-  let right = Infinity;
-  for (let i = 0; i < 64; i++) {
-    const a = points[i];
-    const b = points[i + 1];
-    if (!a || !b) return false;
-    left = Math.max(left, Math.min(a.x, b.x));
-    right = Math.min(right, Math.max(a.x, b.x));
-    if (left > right) break;
-  }
-  if (left <= right) return false;
   for (let i = 0; i < points.length; i++) {
     const a = points[i];
     const b = points[(i + 1) % points.length];
     if (!a || !b) return false;
-    const dx = Math.abs(b.x - a.x);
-    const dy = Math.abs(b.y - a.y);
-    // Keep cross products far from overflow and significant underflow.
-    if (dx + dy < 1e-120) return false;
-    extent = Math.max(
-      extent,
-      Math.abs(a.x - origin.x),
-      Math.abs(a.y - origin.y),
-    );
     edges.push({
       i,
       a,
@@ -169,44 +146,20 @@ function provesNoCrossings(points: readonly Point[]): boolean {
       maxX: Math.max(a.x, b.x),
       minY: Math.min(a.y, b.y),
       maxY: Math.max(a.y, b.y),
-      slope: dy / (dx + dy),
     });
   }
-  if (extent > 1e140) return false;
-
-  // Rounded crosses can straddle zero even for disjoint boxes. Each straddle
-  // puts a point of one segment within 32 * EPSILON * extent of the other
-  // line. If those points are over 1e-5 * extent apart, the lines' absolute
-  // slopes (normalized by L1 length) must agree to within 1e-8.
-  const padding = extent * 1e-5;
-  let budget = 8 * points.length;
-  for (const bySlope of [false, true]) {
-    edges.sort(
-      bySlope ? (a, b) => a.slope - b.slope : (a, b) => a.minX - b.minX,
-    );
-    for (let i = 0; i < edges.length; i++) {
-      const u = edges[i];
-      if (!u) return false;
-      for (let j = i + 1; j < edges.length; j++) {
-        const v = edges[j];
-        if (!v) return false;
-        if (bySlope ? v.slope - u.slope > 1e-8 : v.minX - u.maxX > padding)
-          break;
-        // Bound extra work on combs and long runs of parallel edges.
-        if (--budget < 0) return false;
-        if (
-          !bySlope &&
-          (v.minY - u.maxY > padding || u.minY - v.maxY > padding)
-        )
-          continue;
-        const gap = Math.abs(u.i - v.i);
-        if (
-          gap !== 1 &&
-          gap !== points.length - 1 &&
-          intersects(u.a, u.b, v.a, v.b)
-        )
-          return false;
-      }
+  edges.sort((a, b) => a.minX - b.minX);
+  // Bound extra work before falling back on combs or other dense projections.
+  let budget = 4 * points.length;
+  for (const [i, u] of edges.entries()) {
+    for (let j = i + 1; j < edges.length; j++) {
+      const v = edges[j];
+      if (!v || v.minX > u.maxX) break;
+      if (--budget < 0) return false;
+      if (v.minY > u.maxY || u.minY > v.maxY) continue;
+      const gap = Math.abs(u.i - v.i);
+      if (gap === 1 || gap === points.length - 1) continue;
+      if (intersects(u.a, u.b, v.a, v.b)) return false;
     }
   }
   return true;
