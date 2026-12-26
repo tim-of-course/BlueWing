@@ -384,6 +384,9 @@ export default function DrawingCanvas(props: {
         previous.every((item, index) => item === next[index]),
     },
   );
+  const selectedIds = createMemo(() => new Set(props.controller.selection()), {
+    name: 'canvas.selectedIds',
+  });
   const geometryColors = createMemo(
     () => {
       if (props.active === false) return {};
@@ -719,7 +722,7 @@ export default function DrawingCanvas(props: {
     setCamera(cameraForView(sheet(), viewport()));
   }
   function fitSelection() {
-    const selected = new Set(props.controller.selection());
+    const selected = selectedIds();
     const points = geometries()
       .filter((item) => selected.has(item.id))
       .flatMap((item) => item.points);
@@ -879,7 +882,7 @@ export default function DrawingCanvas(props: {
         camera: camera(),
         sheet: sheet(),
         geometries: geometries(),
-        selected: props.controller.selection(),
+        selected: selectedIds(),
         colors: geometryColors(),
         deductionIds: currentProject
           ? deductionGeometryIds(currentProject)
@@ -967,7 +970,7 @@ export default function DrawingCanvas(props: {
         state.deductionIds,
       );
     for (const geometry of displayed) {
-      if (!state.selected.includes(geometry.id)) continue;
+      if (!state.selected.has(geometry.id)) continue;
       for (const point of geometry.points) {
         ctx.fillStyle = '#fff';
         ctx.strokeStyle = '#3b82f6';
@@ -1389,9 +1392,11 @@ export default function DrawingCanvas(props: {
     }
     props.controller.setActiveGroupId(null);
     const selected = props.controller.selection();
-    for (const geometry of geometries().filter((item) =>
-      selected.includes(item.id),
-    )) {
+    const membership = selectedIds();
+    const selectedGeometries = geometries().filter((item) =>
+      membership.has(item.id),
+    );
+    for (const geometry of selectedGeometries) {
       const index = geometry.points.findIndex(
         (endpoint) => distance(point, endpoint) <= 7 / camera().zoom,
       );
@@ -1423,7 +1428,7 @@ export default function DrawingCanvas(props: {
       ? selected.filter((id) => id !== hit.id)
       : event.shiftKey
         ? [...new Set([...selected, hit.id])]
-        : selected.includes(hit.id)
+        : membership.has(hit.id)
           ? selected
           : [hit.id];
     props.controller.setSelection(ids);
@@ -1431,7 +1436,10 @@ export default function DrawingCanvas(props: {
     gesture = {
       kind: 'move',
       start: point,
-      geometries: geometries().filter((item) => ids.includes(item.id)),
+      geometries:
+        ids === selected
+          ? selectedGeometries
+          : geometries().filter((item) => item.id === hit.id),
       ids,
       expected: props.controller.observe(),
     };
@@ -1541,11 +1549,16 @@ export default function DrawingCanvas(props: {
         const hits = geometries()
           .filter((item) => intersectsSelection(item, completed.start, end))
           .map((item) => item.id);
-        props.controller.setSelection(
-          completed.subtract
-            ? completed.previous.filter((id) => !hits.includes(id))
-            : [...new Set([...completed.previous, ...hits])],
-        );
+        if (completed.subtract) {
+          const removed = new Set(hits);
+          props.controller.setSelection(
+            completed.previous.filter((id) => !removed.has(id)),
+          );
+        } else {
+          props.controller.setSelection([
+            ...new Set([...completed.previous, ...hits]),
+          ]);
+        }
       }
       setSelectionBox(null);
     } else if (completed && completed.kind !== 'pan' && edit()) void commit();
@@ -1952,11 +1965,7 @@ export default function DrawingCanvas(props: {
           <button
             type="button"
             onClick={fitSelection}
-            disabled={
-              !geometries().some((item) =>
-                props.controller.selection().includes(item.id),
-              )
-            }
+            disabled={!geometries().some((item) => selectedIds().has(item.id))}
           >
             Fit selection
           </button>
