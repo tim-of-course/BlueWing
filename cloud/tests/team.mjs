@@ -109,6 +109,14 @@ try {
     agents: [{ agent: 'A', takeoffId: 'main', scope: 'private' }],
   });
   const { workId } = work[0];
+  const view = await run('estimate', { name: 'coverage', compute: 'team' });
+  assert.equal(view.source, 'team');
+  assert.equal(view.modelSync, 'current');
+  assert.equal(
+    (await run('estimate', { name: 'coverage', compute: 'team', workId }, true))
+      .status,
+    403,
+  );
   assert.equal(
     (await run('sheet_render', { regions, compute: 'team', workId }, true))
       .status,

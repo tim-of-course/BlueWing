@@ -5,8 +5,9 @@ import {
   reuseModel,
   type DeviceRequest,
   type ReuseRequest,
+  type UpdateRequest,
 } from '../../../src/cloud/jobs';
-import type { Project } from '../../../src/core/types';
+import { LocalModels } from './local-models';
 import { Pool } from './pool';
 import { listen } from './bridge';
 
@@ -118,8 +119,13 @@ async function processJob({ job }: DeviceRequest) {
   });
 }
 
+let currentSocket: WebSocket | undefined;
+function advertise() {
+  if (currentSocket?.readyState === WebSocket.OPEN)
+    currentSocket.send('bases:' + models.bases());
+}
+const models = new LocalModels(projectId, advertise);
 function connect() {
-  let available: { workId: string; project: Project } | undefined;
   const socket = new WebSocket(base.replace(/^http/, 'ws') + '/device', {
     headers,
     maxPayload: 16 * 1024 * 1024,
@@ -130,6 +136,8 @@ function connect() {
   }, 25000);
   socket.on('open', () => {
     attempts = 0;
+    currentSocket = socket;
+    advertise();
     socket.send('ready:' + String(concurrency));
     console.log(
       'Bluewing is ready for this project with',
@@ -140,30 +148,35 @@ function connect() {
   socket.on('message', (raw) => {
     if (!Buffer.isBuffer(raw) || raw.toString('utf8', 0, 4) === 'pong') return;
     let message = JSON.parse(raw.toString('utf8')) as
-      DeviceRequest | ReuseRequest | { kind: 'notice' };
-    if (message.kind === 'model') {
-      if (
-        !available ||
-        available.workId !== (message.job.workId ?? '') ||
-        available.project.revision !== message.job.revision ||
-        available.project.id !== message.job.projectId
-      ) {
-        socket.send('miss:' + message.jobId);
-        return;
+      DeviceRequest | ReuseRequest | UpdateRequest | { kind: 'notice' };
+    if (message.kind === 'notice' || message.jobId.length !== 36) return;
+    const workId = message.job.workId ?? '';
+    try {
+      if (message.kind === 'update') {
+        const { job } = message;
+        const prepared = models.resolve(
+          { version: 1, jobs: [], workId, deviceOnly: true, update: job },
+          models.get(job.from.workId),
+        );
+        const full = prepared.jobs[0];
+        if (!full) throw new Error('Missing calculation');
+        message = { ...message, kind: 'compute', job: { ...full, workId } };
+      } else if (message.kind === 'model') {
+        const cached = models.get(workId);
+        if (!cached) throw new Error('Evicted model');
+        message = reuseModel(message, cached.project);
+      } else if (message.job.task.kind === 'calculate') {
+        models.resolve(
+          { version: 1, jobs: [message.job], workId, deviceOnly: true },
+          undefined,
+        );
       }
-      message = reuseModel(message, available.project);
-    }
-    if (message.kind !== 'compute' || message.jobId.length !== 36) return;
-    if (
-      message.job.task.kind === 'calculate' &&
-      message.job.projectId === projectId
-    ) {
-      const workId = message.job.workId ?? '';
-      const project = message.job.task.project;
-      if (available?.project !== project) {
-        available = { workId, project };
-        socket.send('model:' + workId + ':' + String(project.revision));
-      }
+    } catch {
+      socket.send(
+        message.kind === 'model' ? 'miss:' + message.jobId : message.jobId,
+      );
+      advertise();
+      return;
     }
     if (running >= capacityLimit) {
       socket.send(message.jobId);
@@ -215,5 +228,6 @@ if (listenArg)
     projectId,
     token,
     local,
+    models,
   );
 connect();

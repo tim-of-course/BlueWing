@@ -64,6 +64,7 @@ With the two local processes running, use `node cloud/tests/NAME.mjs` for the fo
 | Name                                    | Coverage                                                                                                                                                                                                  |
 | --------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `smoke`, `large`                        | Authenticated project, plan details, estimates, 3D, multipart source, crop and cache paths                                                                                                                |
+| `handoff`                               | Force a cached model eviction. Check full retry size and rejection when the live revision advances.                                                                                                       |
 | `transfers`                             | Quota reservations, failed import cleanup, ownership checks and protection of published sources                                                                                                           |
 | `shift`                                 | Twelve MCP clients inspect and trace a synthetic plan, lose the personal helper for four rounds, verify quantities, then review and merge. Run with `bun scripts/heavy.ts -- node cloud/tests/shift.mjs`. |
 | `device`, `bridge`, `team`              | Outbound compute, loopback MCP, multiple agents, team isolation and fallback                                                                                                                              |
@@ -75,6 +76,18 @@ With the two local processes running, use `node cloud/tests/NAME.mjs` for the fo
 To test the actual distribution, download `/bluewing-device.zip`, compare its hash to the matching file in `cloud/build/site`, extract to a fresh directory and follow `README.md` there to install the dependencies. Set `BLUEWING_TEST_DEVICE` to the absolute path of the extracted `build/device.mjs` for `device`, `bridge`, `team` or `shift`. Keep any credential files out of that directory.
 
 For the large modeled run set `BLUEWING_LENGTH=484`, `BLUEWING_AGENTS=12` and `BLUEWING_ROUNDS=3` before `sustained`. Timings include network and startup. Inspect returned counts and diagnostics, not only elapsed time.
+
+## Measure usage
+
+With Wrangler authenticated, set `CLOUDFLARE_ACCOUNT_ID` to the account holding this deployment. From the root, run the following, replacing the two UTC timestamps with a test interval up to 24 hours long. The end is exclusive.
+
+```sh
+node cloud/scripts/usage.mjs 2026-12-26T09:09:44Z 2026-12-26T09:11:52Z
+```
+
+The script reads Cloudflare GraphQL and the Wrangler deployment configuration. It needs access to the renderer and analytics. It aggregates all activity for these resources, including other users. It counts active object namespaces from the invocation data. CPU times for the Worker and Durable Objects are in microseconds. Durable Object duration is in GB-seconds. The dollar estimate covers only the container's CPU, allocated memory and disk, at December 2026 list rates before allowances. Treat an empty interval as inconclusive until metrics have settled.
+
+For a controlled test, set `BLUEWING_URL` and `BLUEWING_SHIFT_ROUTE` before running `bun scripts/heavy.ts -- node cloud/tests/shift.mjs`. Use `cloud` for server-only, `device` for a two-slot personal helper, `loopback` for the local MCP listener, `auto` for normal routing, or `outage` to force a mid-run disconnect and reconnect. Each run uses a new synthetic project. Keep other traffic quiet, use the same pacing and include at least one minute after the last render for the idle tail. The default remote run takes about two minutes. Leave room under the 1,200-request per-member, per-minute throttle when running multiple checks locally. The script verifies the final revision and all 2,880 pieces in every mode.
 
 ## Deploy or update
 

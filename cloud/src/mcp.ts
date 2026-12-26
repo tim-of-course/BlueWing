@@ -29,7 +29,7 @@ import {
   type Env,
   type Fields,
 } from './common';
-import { compute } from './compute';
+import { compute, tryUpdate } from './compute';
 import { readImage } from './chat';
 import { unwrap } from './ledger';
 import { collections, modelCommands, readCommands } from './queries';
@@ -139,7 +139,10 @@ function createServer(
     name: string,
     description: string,
     shape: Record<string, z.ZodType>,
-    action: (args: Fields) => Promise<CallToolResult> | CallToolResult,
+    action: (
+      args: Fields,
+      offer?: ModelBase,
+    ) => Promise<CallToolResult> | CallToolResult,
     write = false,
   ) {
     if (write && !canWrite(actor)) return;
@@ -162,6 +165,7 @@ function createServer(
           checkTree(input);
           const args = fields(input);
           let unread = 0;
+          let offer: ModelBase | undefined;
           if (args.projectId !== undefined) {
             const projectId = id(args.projectId);
             await checkProject(env, actor, projectId);
@@ -169,7 +173,25 @@ function createServer(
               const state = await room(env, actor, projectId).contact(
                 actor,
                 name,
+                (name === 'estimate' || name === 'construction_render') &&
+                  args.compute !== 'cloud' &&
+                  (!bridge || args.compute === 'team')
+                  ? {
+                      workId: args.workId ? id(args.workId) : '',
+                      team: args.compute === 'team',
+                    }
+                  : undefined,
               );
+              offer = state.offer;
+              // Avoid sending an entire model back to the project just to
+              // discover that nobody is available to process it.
+              if (
+                !bridge &&
+                !state.personal &&
+                'compute' in shape &&
+                (args.compute ?? 'auto') === 'auto'
+              )
+                args.compute = 'cloud';
               requireThat(
                 !state.stopped,
                 409,
@@ -178,7 +200,7 @@ function createServer(
               unread = state.unread;
             }
           }
-          const output = await action(args);
+          const output = await action(args, offer);
           if (unread)
             output.content.push({
               type: 'text',
@@ -210,6 +232,9 @@ function createServer(
                 type: 'text',
                 text: JSON.stringify({
                   status: known ? error.status : 500,
+                  ...(known && error.status === 429
+                    ? { retryAfterSeconds: 60 }
+                    : {}),
                   error: known
                     ? error.message
                     : 'Unable to finish. Retry with the same operation ID.',
@@ -233,6 +258,7 @@ function createServer(
   async function execute(
     args: Fields,
     review?: { jobs: Job[]; summary: Fields },
+    offer?: ModelBase,
   ): Promise<CallToolResult> {
     const { head, live, workId, address } = objects(args);
     if (args.compute === 'team')
@@ -251,7 +277,7 @@ function createServer(
       ((!review && args.kind !== 'inspect') || localImpact) &&
       args.compute !== 'cloud' &&
       args.compute !== 'team';
-    const from = local && args.kind === 'calculate' ? hint : undefined;
+    const from = args.kind === 'calculate' ? (local ? hint : offer) : undefined;
     const jobs =
       review?.jobs ??
       unwrap(
@@ -268,7 +294,31 @@ function createServer(
         );
         return { content: [{ type: 'text', text: jobs.cached }] };
       }
-      requireThat(local && from, 500, 'Expected a local snapshot');
+      if (!local) {
+        const started = Date.now();
+        const update = workId ? { ...jobs, workId } : jobs;
+        const reply = await tryUpdate(env, actor, update, args.compute);
+        if (Date.now() - started >= 1000)
+          await checkReader(env, actor, address.projectId);
+        // A disconnect, eviction or lost race must never advance the model
+        // under the caller. Pin a full retry and omit the hint.
+        if (!reply) return execute({ ...args, revision: jobs.revision });
+        ctx.waitUntil(
+          live.accountJobs([reply.source]).catch(() => {
+            console.warn('Compute usage unavailable');
+          }),
+        );
+        return formatJobs(
+          {
+            version: 1,
+            jobs: [update],
+            deviceOnly: args.compute === 'device',
+            ...(workId ? { workId } : {}),
+          },
+          () => Promise.resolve(reply),
+        );
+      }
+      requireThat(from, 500, 'Expected a local snapshot');
       ctx.waitUntil(
         live.accountJobs(['local']).catch(() => {
           console.warn('Compute usage unavailable');
@@ -545,7 +595,7 @@ function createServer(
         })
         .optional(),
     },
-    (args) => execute({ ...args, kind: 'calculate' }),
+    (args, offer) => execute({ ...args, kind: 'calculate' }, undefined, offer),
   );
   tool(
     'construction_render',
@@ -578,19 +628,23 @@ function createServer(
       materialId: key.optional(),
       role: key.optional(),
     },
-    (args) => {
+    (args, offer) => {
       const { projectId, takeoffId, workId, revision, compute, ...render } =
         args;
-      return execute({
-        projectId,
-        takeoffId,
-        workId,
-        revision,
-        compute,
-        kind: 'calculate',
-        name: 'construction.render',
-        render,
-      });
+      return execute(
+        {
+          projectId,
+          takeoffId,
+          workId,
+          revision,
+          compute,
+          kind: 'calculate',
+          name: 'construction.render',
+          render,
+        },
+        undefined,
+        offer,
+      );
     },
   );
   tool(

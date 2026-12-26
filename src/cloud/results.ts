@@ -1,4 +1,4 @@
-import { frame, type Job } from './jobs';
+import { frame, type Job, type ModelUpdate } from './jobs';
 import type { JobSource } from './protocol';
 import { readModelImage } from './model-packet';
 
@@ -16,7 +16,7 @@ export interface Prepared {
 export interface Output {
   bytes: ArrayBuffer;
   source: JobSource;
-  modelSync?: 'current' | 'snapshot';
+  modelSync?: Prepared['modelSync'];
 }
 
 export class OutputLimit extends Error {}
@@ -41,92 +41,106 @@ function text(data: unknown): OutputBlock {
 
 /** Keep MCP output, including pixel transforms, identical across transports.
  * The loopback transport can supply pixels entirely on the caller's computer. */
-export async function formatJobs(
-  input: Prepared,
-  execute: (job: Job) => Promise<Output>,
+export async function formatJobs<T extends Job | ModelUpdate>(
+  input: Omit<Prepared, 'jobs'> & { jobs: T[] },
+  execute: (job: T) => Promise<Output>,
 ) {
   const { jobs, workId } = input;
   const content: OutputBlock[] = [];
   const hits = [];
   let total = 0;
-  for (const job of jobs) {
-    const { task, revision, takeoffId, projectId } = job;
-    const { source, bytes, modelSync } = await execute(job);
-    const meta = {
-      projectId,
-      takeoffId,
-      revision,
-      ...(workId ? { workId } : {}),
-      source,
-      ...(modelSync ? { modelSync } : {}),
-      ...(input.modelSync ? { modelSync: input.modelSync } : {}),
-    };
-    if (task.kind === 'calculate' && task.render) {
-      const { data, offset } = readModelImage(
-        bytes,
-        task.render.width,
-        task.render.height,
-      );
-      if (bytes.byteLength > 8_000_000)
-        throw new OutputLimit('Reduce the model image size.');
-      content.push(text({ ...data, ...meta }), {
-        type: 'image',
-        mimeType: 'image/png',
-        data: base64(bytes.slice(offset)),
-      });
-    } else if (task.kind === 'image') {
-      total += bytes.byteLength;
-      if (total > 8_000_000)
-        throw new OutputLimit('Request smaller crops or fewer images.');
-      content.push(
-        text({
-          ...meta,
-          sheetId: task.sheet.id,
-          mode: task.mode,
-          sourceId: task.sheet.assetId,
-          pageIndex: task.sheet.pageIndex,
-          pdfToPage: task.sheet.pdfToPage ?? [
-            1,
-            0,
-            0,
-            -1,
-            0,
-            task.sheet.height,
-          ],
-          ...frame(task.bounds, task.dimension),
-        }),
-        { type: 'image', mimeType: 'image/png', data: base64(bytes) },
-      );
-    } else {
-      const data: unknown = JSON.parse(new TextDecoder().decode(bytes));
-      if (task.kind === 'lines') {
+  // Keep at most two unencoded responses in flight and emit the batch in
+  // request order even if a cache hit overtakes a render. Run large crops alone.
+  const width = jobs.some(
+    (j) => j.task.kind === 'image' && j.task.dimension > 2048,
+  )
+    ? 1
+    : 2;
+  for (let i = 0; i < jobs.length; i += width) {
+    const batch = await Promise.all(
+      jobs
+        .slice(i, i + width)
+        .map(async (job) => ({ job, output: await execute(job) })),
+    );
+    for (const { job, output } of batch) {
+      const { task, revision, takeoffId, projectId } = job;
+      const { source, bytes, modelSync } = output;
+      const meta = {
+        projectId,
+        takeoffId,
+        revision,
+        ...(workId ? { workId } : {}),
+        source,
+        ...(modelSync ? { modelSync } : {}),
+        ...(input.modelSync ? { modelSync: input.modelSync } : {}),
+      };
+      if (task.kind === 'calculate' && task.render) {
+        const { data, offset } = readModelImage(
+          bytes,
+          task.render.width,
+          task.render.height,
+        );
+        if (bytes.byteLength > 8_000_000)
+          throw new OutputLimit('Reduce the model image size.');
+        content.push(text({ ...data, ...meta }), {
+          type: 'image',
+          mimeType: 'image/png',
+          data: base64(bytes.slice(offset)),
+        });
+      } else if (task.kind === 'image') {
+        total += bytes.byteLength;
+        if (total > 8_000_000)
+          throw new OutputLimit('Request smaller crops or fewer images.');
         content.push(
           text({
             ...meta,
             sheetId: task.sheet.id,
-            ...job.inspection,
-            feetPerUnit: task.sheet.calibration?.feetPerUnit ?? null,
-            format:
-              '[x1,y1,x2,y2] in page units. Source strokes may be hidden by clipping or later fills. Verify visually.',
-            data,
+            mode: task.mode,
+            sourceId: task.sheet.assetId,
+            pageIndex: task.sheet.pageIndex,
+            pdfToPage: task.sheet.pdfToPage ?? [
+              1,
+              0,
+              0,
+              -1,
+              0,
+              task.sheet.height,
+            ],
+            ...frame(task.bounds, task.dimension),
           }),
+          { type: 'image', mimeType: 'image/png', data: base64(bytes) },
         );
-      } else if (task.kind === 'text' && task.titleBlock) {
-        const { text: value, truncated } = data as {
-          text: string;
-          truncated: boolean;
-        };
-        hits.push({
-          sheetId: task.sheet.id,
-          source,
-          region: task.bounds,
-          text: value.slice(0, 1500),
-          truncated: truncated || value.length > 1500,
-        });
-      } else if (task.kind === 'text' && task.needle) {
-        const { hasText, more, matches } = data as Record<string, unknown>;
-        hits.push({ sheetId: task.sheet.id, source, hasText, more, matches });
-      } else content.push(text({ ...meta, ...input.review, data }));
+      } else {
+        const data: unknown = JSON.parse(new TextDecoder().decode(bytes));
+        if (task.kind === 'lines') {
+          content.push(
+            text({
+              ...meta,
+              sheetId: task.sheet.id,
+              ...job.inspection,
+              feetPerUnit: task.sheet.calibration?.feetPerUnit ?? null,
+              format:
+                '[x1,y1,x2,y2] in page units. Source strokes may be hidden by clipping or later fills. Verify visually.',
+              data,
+            }),
+          );
+        } else if (task.kind === 'text' && task.titleBlock) {
+          const { text: value, truncated } = data as {
+            text: string;
+            truncated: boolean;
+          };
+          hits.push({
+            sheetId: task.sheet.id,
+            source,
+            region: task.bounds,
+            text: value.slice(0, 1500),
+            truncated: truncated || value.length > 1500,
+          });
+        } else if (task.kind === 'text' && task.needle) {
+          const { hasText, more, matches } = data as Record<string, unknown>;
+          hits.push({ sheetId: task.sheet.id, source, hasText, more, matches });
+        } else content.push(text({ ...meta, ...input.review, data }));
+      }
     }
   }
   const first = jobs[0];

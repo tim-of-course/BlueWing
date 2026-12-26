@@ -15,7 +15,20 @@ export interface CachedModel {
 export class LocalModels {
   private entries = new Map<string, CachedModel>();
   private used = 0;
-  constructor(private readonly projectId: string) {}
+  constructor(
+    private readonly projectId: string,
+    private readonly changed?: () => void,
+  ) {}
+  get(workId: string) {
+    return this.entries.get(workId);
+  }
+  /** Cap the attachment independently of the cached project byte budget. */
+  bases() {
+    return Array.from(
+      this.entries.values(),
+      ({ workId, project }) => workId + ':' + String(project.revision),
+    ).join(',');
+  }
   offer(body: string) {
     if (!this.entries.size) return;
     let call: null | {
@@ -48,7 +61,7 @@ export class LocalModels {
       this.entries.delete(workId);
     }
     const weight = JSON.stringify(project).length;
-    while (this.entries.size >= 12 || this.used + weight > 12_000_000) {
+    while (this.entries.size >= 16 || this.used + weight > 12_000_000) {
       const victim = this.entries.values().next().value;
       if (!victim) break;
       this.entries.delete(victim.workId);
@@ -56,6 +69,7 @@ export class LocalModels {
     }
     this.entries.set(workId, { project, weight, workId });
     this.used += weight;
+    this.changed?.();
   }
   resolve(wire: WireJobs, base: CachedModel | undefined): Prepared {
     const workId = wire.workId ?? '';

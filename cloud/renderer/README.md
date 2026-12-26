@@ -16,6 +16,8 @@ Only connect to your trusted Bluewing deployment. It can send the helper PDF dat
 
 The default helper makes outbound connections only. To let desktop agents share its compute pool and receive images directly, add `--listen=45885` at the end of the command. Set the clients' MCP URL to `http://127.0.0.1:45885/mcp`. Use the same private project key as the bearer credential. The key must be restricted to this one project. Use an edit key only if you want these clients to write.
 
+The two connections share one model pool for this project. After a save, a personal helper can reuse the previous model and receive only newer changes. A new workspace can start from that same live base. The helper checks revisions before applying each change. If the base has gone, the server can resend the pinned model. A concurrent edit may require a fresh read. Look for `modelSync` on calculations to see whether the helper used a snapshot, a workspace base, changes, or an already current model.
+
 Only loopback connections with the expected Host, a matching bearer token and no browser Origin are accepted. The cloud checks each request, resolves a fixed project revision, authorizes PDF reads, and commits all edits. Local jobs return images or calculations directly. An automatic request can retry via the hosted endpoint. Specify `compute="device"` to prohibit cloud rendering, or `compute="cloud"` for an independent check. Both routes require an internet connection.
 
 ## Team compute

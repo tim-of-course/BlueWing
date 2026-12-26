@@ -152,6 +152,7 @@ export async function body(
 }
 export function json(data: unknown, status = 200, headers?: HeadersInit) {
   const h = new Headers(headers);
+  if (status === 429 && !h.has('retry-after')) h.set('retry-after', '60');
   h.set('cache-control', 'private, no-store');
   h.set('x-content-type-options', 'nosniff');
   return Response.json(data, { status, headers: h });

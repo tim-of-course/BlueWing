@@ -1,5 +1,10 @@
 import { DurableObject } from 'cloudflare:workers';
-import { frame, type ComputeTask, type Job } from '../../src/cloud/jobs';
+import {
+  frame,
+  type ComputeTask,
+  type Job,
+  type ModelUpdate,
+} from '../../src/cloud/jobs';
 import { readModelImage } from '../../src/cloud/model-packet';
 import {
   hash,
@@ -23,7 +28,7 @@ interface RenderInput {
   source: string | null;
   task: ComputeTask;
 }
-function valid(bytes: ArrayBuffer, task: ComputeTask) {
+function valid(bytes: ArrayBuffer, task: ComputeTask | ModelUpdate['task']) {
   if (bytes.byteLength > 8_000_000) return false;
   if (task.kind === 'image') {
     const expected = frame(task.bounds, task.dimension);
@@ -77,6 +82,32 @@ function cacheable(task: ComputeTask) {
     task.kind === 'text' ||
     (task.kind === 'image' && task.mode === 'plan' && !task.overlay)
   );
+}
+/** Keep the full model out of the HTTP Worker and off the wire on a hit.
+ * Never run a partial model in the cloud. Misses re-read the pinned revision. */
+export async function tryUpdate(
+  env: Env,
+  actor: Actor,
+  update: ModelUpdate,
+  placement: unknown,
+) {
+  if (placement === 'cloud') return;
+  const team = placement === 'team';
+  // A shared machine is allowed to receive a live view only. A revision
+  // suffix can contain old values which are no longer in that view.
+  if (team && update.changes.length > 0) return;
+  const serialized = JSON.stringify(update);
+  const fingerprint = await hash(
+    'update:' + engineVersion + ':' + actor.orgId + ':' + serialized,
+  );
+  const reply = await room(env, actor, update.projectId)
+    .device(actor, update, fingerprint, {
+      deviceOnly: placement === 'device' || team,
+      team,
+      small: serialized.length <= 100_000,
+    })
+    .catch(() => null);
+  if (reply && valid(reply.bytes, update.task)) return reply;
 }
 export async function compute(
   env: Env,
@@ -161,6 +192,21 @@ export async function compute(
  * renders, streams only requested PDF ranges, and sleeps between bursts. */
 export class RenderHost extends DurableObject<Env> {
   private inflight = new Map<string, Promise<Computed>>();
+  private sizes = new Map<string, number>();
+  // Uploaded originals are immutable. Avoid HEAD on every crop or search.
+  private async sizeOf(source: string) {
+    const saved = this.sizes.get(source);
+    if (saved !== undefined) return saved;
+    const size = (await this.env.FILES.head(source))?.size;
+    if (size !== undefined) {
+      if (this.sizes.size >= 256) {
+        const first = this.sizes.keys().next().value;
+        if (first) this.sizes.delete(first);
+      }
+      this.sizes.set(source, size);
+    }
+    return size;
+  }
   private async openRenderer() {
     const container = this.ctx.container;
     const local = this.env.LOCAL_RENDERER;
@@ -201,10 +247,7 @@ export class RenderHost extends DurableObject<Env> {
   }
   private async run({ key, source, task }: RenderInput): Promise<Computed> {
     const [size, assetKey] = source
-      ? await Promise.all([
-          this.env.FILES.head(source).then((f) => f?.size),
-          hash(source),
-        ])
+      ? await Promise.all([this.sizeOf(source), hash(source)])
       : [0, 'model'];
     requireThat(size !== undefined, 404, 'PDF no longer available');
     const socket = await this.openRenderer();

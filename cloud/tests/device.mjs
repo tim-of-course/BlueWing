@@ -88,7 +88,8 @@ try {
   assert.equal(fresh.revision, changed.revision);
   assert.equal(fresh.source, 'cloud');
   const synced = await run('estimate', { name: 'coverage', compute: 'device' });
-  assert.equal(synced.modelSync, 'snapshot');
+  assert.equal(synced.modelSync, 'changes');
+  assert.deepEqual(synced.data, fresh.data);
   assert.equal(synced.revision, fresh.revision);
   console.log(
     'The helper reused its model, and both routes rejected stale results after a new save.',

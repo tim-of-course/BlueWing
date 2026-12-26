@@ -3,6 +3,7 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
+import { URL } from 'node:url';
 import process from 'node:process';
 import { setTimeout as delay } from 'node:timers/promises';
 import {
@@ -17,6 +18,16 @@ import {
 } from './pilot.mjs';
 import { width, height, pdfFile } from './studio-plan.mjs';
 
+const scenario = process.env.BLUEWING_SHIFT_ROUTE ?? 'outage';
+assert.ok(['outage', 'auto', 'cloud', 'device', 'loopback'].includes(scenario));
+const loopback = scenario === 'loopback';
+const compute =
+  loopback || scenario === 'device'
+    ? 'device'
+    : scenario === 'cloud'
+      ? 'cloud'
+      : 'auto';
+console.log('Mode', scenario, 'window begins', new Date().toISOString());
 const count = 12,
   rounds = 12;
 const cadence = Number(process.env.BLUEWING_SHIFT_MS ?? (remote ? 10000 : 0));
@@ -92,22 +103,43 @@ const latency = new Map(),
 let calls = 0;
 const run = async (i, name, args = {}) => {
   const at = performance.now();
-  const data = await call(connections[i], name, { projectId, ...args });
+  const job = [
+    'sheet_inspect',
+    'sheet_render',
+    'estimate',
+    'work_review',
+  ].includes(name);
+  const data = await call(connections[i], name, {
+    projectId,
+    ...(job ? { compute } : {}),
+    ...args,
+  });
   const times = latency.get(name) ?? [];
   times.push(Math.round(performance.now() - at));
   latency.set(name, times);
   calls++;
   const path = data.meta?.source ?? data.source;
+  if (job && compute !== 'auto')
+    assert.equal(
+      path,
+      loopback ? 'local' : compute === 'device' ? 'helper' : 'cloud',
+    );
   if (path) routes[path] = (routes[path] ?? 0) + 1;
   return data;
 };
 const openHelper = async (token) => {
-  helper = spawn(process.execPath, [deviceScript, origin, projectId], {
-    env: { ...process.env, BLUEWING_MCP_TOKEN: token, BLUEWING_SLOTS: '2' },
-    stdio: ['ignore', 'pipe', 'inherit'],
-    windowsHide: true,
-  });
-  await new Promise((resolve, reject) => {
+  helper = spawn(
+    process.execPath,
+    [deviceScript, origin, projectId, ...(loopback ? ['--listen=0'] : [])],
+    {
+      env: { ...process.env, BLUEWING_MCP_TOKEN: token, BLUEWING_SLOTS: '2' },
+      stdio: ['ignore', 'pipe', 'inherit'],
+      windowsHide: true,
+    },
+  );
+  let ready = false,
+    endpoint;
+  return new Promise((resolve, reject) => {
     const timer = setTimeout(
       () => reject(new Error('Helper not ready')),
       20000,
@@ -117,9 +149,13 @@ const openHelper = async (token) => {
       reject(new Error('Helper closed'));
     });
     helper.stdout.on('data', (chunk) => {
-      if (chunk.toString().includes('is ready')) {
+      const text = chunk.toString();
+      const uri = text.match(/http:\/\/127\.0\.0\.1:\d+\/mcp/)?.[0];
+      if (uri) endpoint = new URL(uri);
+      if (text.includes('is ready')) ready = true;
+      if (ready && (!loopback || endpoint)) {
         clearTimeout(timer);
-        resolve();
+        resolve(endpoint);
       }
     });
   });
@@ -170,12 +206,19 @@ try {
   const { assemblies } = await user.api('/api/library');
   const { token, credential } = await user.access(projectId);
   keys.push(credential);
-  const device = await user.access(projectId, false);
-  keys.push(device.credential);
-  await openHelper(device.token);
+  let helperKey, endpoint;
+  if (scenario !== 'cloud') {
+    if (loopback) helperKey = token;
+    else {
+      const device = await user.access(projectId, false);
+      keys.push(device.credential);
+      helperKey = device.token;
+    }
+    endpoint = await openHelper(helperKey);
+  }
   await Promise.all(
     Array.from({ length: count }, async (_, i) => {
-      connections[i] = await connect(token);
+      connections[i] = await connect(token, endpoint);
     }),
   );
   const { work } = await run(0, 'work_start', {
@@ -214,12 +257,12 @@ try {
   for (let r = 0; r < rounds; r++) {
     if (cadence)
       await delay(Math.max(0, start + cadence * r - performance.now()));
-    if (r === 5) {
+    if (scenario === 'outage' && r === 5) {
       await stopHelper();
       console.log('Helper offline.');
     }
-    if (r === 9) {
-      await openHelper(device.token);
+    if (scenario === 'outage' && r === 9) {
+      await openHelper(helperKey);
       console.log('Helper returned.');
     }
     if (r === 6)
@@ -372,6 +415,7 @@ try {
   assert.equal(index.counts.assignments, count);
   const quantities = await run(0, 'estimate', { name: 'pieces', limit: 1 });
   assert.ok(quantities.data.complete && quantities.data.total > 0);
+  assert.equal(quantities.data.total, 2880);
   const final = await run(0, 'activity', { after: 0 });
   assert.equal(final.work.length, 0);
   console.log(
@@ -402,4 +446,5 @@ try {
   for (const connection of connections) await connection?.close();
   for (const key of keys) await user.revoke(key);
   await user.signout();
+  console.log('Window ends', new Date().toISOString());
 }

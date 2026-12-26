@@ -24,6 +24,7 @@ const { credential, token } = await browser.access(projectId, true);
 let client,
   device,
   second,
+  remoteClient,
   revoked = false;
 try {
   const assetId = uuid();
@@ -78,6 +79,7 @@ try {
   );
   client = await connect(token, endpoint);
   second = await connect(token, endpoint);
+  remoteClient = await connect(token);
   const tools = await client.listTools();
   assert.ok(tools.tools.some((t) => t.name === 'work_start'));
   assert.ok(tools.tools.some((t) => t.name === 'sheet_find'));
@@ -166,6 +168,54 @@ try {
   const undone = await run(client, 'estimate', { name: 'coverage' });
   assert.equal(undone.modelSync, 'changes');
   assert.equal(undone.data.total, 1);
+  // Both transports share the same model pool. Start from a live model the
+  // loopback client already has, then make independent edits in two forks.
+  const viaRemote = (args = {}) =>
+    run(remoteClient, 'estimate', {
+      name: 'coverage',
+      compute: 'device',
+      ...args,
+    });
+  const shared = await viaRemote();
+  assert.equal(shared.source, 'helper');
+  assert.equal(shared.modelSync, 'current');
+  const forks = await run(remoteClient, 'work_start', {
+    operationId: uuid(),
+    agents: ['left', 'right'].map((scope) => ({
+      agent: scope,
+      takeoffId: 'main',
+      scope,
+    })),
+  });
+  await Promise.all(
+    forks.work.map(async ({ workId }, i) => {
+      const original = await viaRemote({ workId });
+      assert.equal(original.modelSync, 'base');
+      assert.equal(original.data.total, 1);
+      await run(remoteClient, 'work_edit', {
+        workId,
+        operationId: uuid(),
+        expectedRevision: 0,
+        commands: Array.from({ length: i + 1 }, (_, n) =>
+          trace('change-' + String(n), 70 + i * 10 + n),
+        ),
+      });
+      const changed = await viaRemote({ workId });
+      assert.equal(changed.modelSync, 'changes');
+      assert.equal(changed.data.total, i + 2);
+      const verify = await run(client, 'estimate', {
+        workId,
+        name: 'coverage',
+      });
+      assert.equal(verify.modelSync, 'current');
+      assert.deepEqual(verify.data, changed.data);
+      await run(client, 'work_discard', { workId, operationId: uuid() });
+    }),
+  );
+  assert.equal((await viaRemote()).data.total, 1);
+  console.log(
+    'Remote and loopback calls reused one live base and two independently advanced draft models.',
+  );
   console.log(
     'The helper reused a live model, forked it at revision zero and applied the private, merged and undone suffixes.',
   );
@@ -203,6 +253,7 @@ try {
 } finally {
   await client?.close().catch(() => {});
   await second?.close().catch(() => {});
+  await remoteClient?.close().catch(() => {});
   if (device?.exitCode === null) device.kill();
   if (!revoked) await browser.revoke(credential);
   await browser.signout();

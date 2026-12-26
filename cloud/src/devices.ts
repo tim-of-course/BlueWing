@@ -3,6 +3,8 @@ import type {
   Job,
   ModelBase,
   ReuseRequest,
+  ModelUpdate,
+  UpdateRequest,
 } from '../../src/cloud/jobs';
 import type { LiveNotice } from '../../src/cloud/protocol';
 import { uid, type Actor, type Env } from './common';
@@ -15,6 +17,7 @@ interface Attachment {
   ready: boolean;
   capacity: number;
   model?: ModelBase;
+  bases?: ModelBase[];
 }
 interface Lease {
   socket: WebSocket;
@@ -24,7 +27,7 @@ interface Lease {
 export interface DeviceReply {
   source: 'web' | 'helper' | 'team';
   bytes: ArrayBuffer;
-  modelSync?: 'current' | 'snapshot';
+  modelSync?: 'current' | 'snapshot' | 'base' | 'changes';
 }
 export interface DeviceRoute {
   deviceOnly: boolean;
@@ -100,13 +103,39 @@ export class Devices {
       return { device, ready, capacity, inFlight: this.busy(socket) };
     });
   }
+  ready(actor: Actor) {
+    return this.ctx
+      .getWebSockets('member:' + actor.id)
+      .some((s) => online(s) && attachment(s).ready);
+  }
+  // A base is a hint only. The ledger verifies the head and builds the
+  // suffix, and dispatch checks that the same base is still available.
+  offer(actor: Actor, workId: string, team: boolean): ModelBase | undefined {
+    let best: ModelBase | undefined;
+    for (const socket of this.ctx.getWebSockets(
+      team ? 'team' : 'member:' + actor.id,
+    )) {
+      const { ready, bases } = attachment(socket);
+      if (!ready || !bases || !online(socket)) continue;
+      for (const base of bases) {
+        if (base.workId && base.workId !== workId) continue;
+        if (
+          !best ||
+          (best.workId === base.workId && base.revision > best.revision) ||
+          (base.workId && !best.workId)
+        )
+          best = base;
+      }
+    }
+    return best;
+  }
   private busy(socket: WebSocket) {
     return Array.from(this.pending.values()).filter((p) => p.socket === socket)
       .length;
   }
   run(
     actor: Actor,
-    job: Job,
+    job: Job | ModelUpdate,
     fingerprint: string,
     { deviceOnly, team, small }: DeviceRoute,
   ): Promise<DeviceReply | null> {
@@ -148,7 +177,7 @@ export class Devices {
   }
   private async dispatch(
     actor: Actor,
-    job: Job,
+    job: Job | ModelUpdate,
     fingerprint: string,
     until: number,
     team: boolean,
@@ -183,12 +212,19 @@ export class Devices {
           saturated = true;
           continue;
         }
+        const matching = current.bases?.find(
+          ({ workId }) =>
+            workId === ('from' in job ? job.from.workId : (job.workId ?? '')),
+        );
+        if ('from' in job && matching?.revision !== job.from.revision) continue;
         const jobId = uid();
+        const reusable = current.model ?? matching;
         let compact: string | undefined;
         if (
+          !('from' in job) &&
           job.task.kind === 'calculate' &&
-          current.model?.workId === (job.workId ?? '') &&
-          current.model.revision === job.revision
+          reusable?.workId === (job.workId ?? '') &&
+          reusable.revision === job.revision
         ) {
           const { project, ...task } = job.task;
           if (project.revision === job.revision)
@@ -200,12 +236,19 @@ export class Devices {
             } satisfies ReuseRequest);
         }
         const full = () =>
-          JSON.stringify({
-            kind: 'compute',
-            jobId,
-            job,
-            fingerprint,
-          } satisfies DeviceRequest);
+          'from' in job
+            ? JSON.stringify({
+                kind: 'update',
+                jobId,
+                job,
+                fingerprint,
+              } satisfies UpdateRequest)
+            : JSON.stringify({
+                kind: 'compute',
+                jobId,
+                job,
+                fingerprint,
+              } satisfies DeviceRequest);
         const bytes = await new Promise<ArrayBuffer | null>((resolve) => {
           const timer = setTimeout(
             () => {
@@ -251,9 +294,16 @@ export class Devices {
             bytes,
             ...(job.task.kind === 'calculate'
               ? {
-                  modelSync: compact
-                    ? ('current' as const)
-                    : ('snapshot' as const),
+                  modelSync:
+                    'from' in job
+                      ? job.from.workId !== (job.workId ?? '')
+                        ? 'base'
+                        : job.changes.length
+                          ? 'changes'
+                          : 'current'
+                      : compact
+                        ? 'current'
+                        : 'snapshot',
                 }
               : {}),
           };
@@ -290,6 +340,23 @@ export class Devices {
   message(socket: WebSocket, data: string | ArrayBuffer) {
     const current = attachment(socket);
     if (current.device === 'watch') return;
+    if (typeof data === 'string' && data.startsWith('bases:')) {
+      if (current.device === 'web' || data.length > 850) return;
+      const bases: ModelBase[] = [];
+      for (const entry of data.slice(6).split(',')) {
+        if (!entry) continue;
+        const match = /^([a-f0-9-]{36}|):(\d{1,12})$/.exec(entry);
+        if (
+          !match ||
+          bases.length >= 16 ||
+          (current.device === 'team' && match[1])
+        )
+          return;
+        bases.push({ workId: match[1] ?? '', revision: Number(match[2]) });
+      }
+      socket.serializeAttachment({ ...current, bases });
+      return;
+    }
     if (typeof data === 'string' && data.startsWith('model:')) {
       const match = /^model:([a-z0-9-]{0,64}):(\d{1,12})$/.exec(data);
       if (match) {

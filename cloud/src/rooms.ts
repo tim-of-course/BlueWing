@@ -1,5 +1,5 @@
 import { DurableObject } from 'cloudflare:workers';
-import type { Job } from '../../src/cloud/jobs';
+import type { Job, ModelBase, ModelUpdate } from '../../src/cloud/jobs';
 import {
   emptyUsage,
   type Edit,
@@ -7,7 +7,6 @@ import {
   type JobSource,
   type SharedPlan,
 } from '../../src/cloud/protocol';
-import type { ModelBase } from '../../src/cloud/jobs';
 import type { Project, Sheet } from '../../src/core/types';
 import type { RevisionChange } from '../../src/core/session';
 import { checkReader, checkWriter } from './access';
@@ -120,7 +119,11 @@ export class ProjectRoom extends DurableObject<Env> {
       ),
     );
   }
-  contact(actor: Actor, label: string) {
+  contact(
+    actor: Actor,
+    label: string,
+    calculation?: { workId: string; team: boolean },
+  ) {
     const stopped = paused(this.ledger, actor);
     if (
       !stopped &&
@@ -130,7 +133,14 @@ export class ProjectRoom extends DurableObject<Env> {
       this.lastContact.set(actor.id, now());
       this.privateNotice(actor, 'agent', label);
     }
-    return { stopped, unread: unread(this.ledger, actor) };
+    return {
+      stopped,
+      unread: unread(this.ledger, actor),
+      personal: this.devices.ready(actor),
+      offer:
+        calculation &&
+        this.devices.offer(actor, calculation.workId, calculation.team),
+    };
   }
   messages(actor: Actor, after: number, limit: number) {
     return this.ledger.run(() =>
@@ -519,7 +529,12 @@ export class ProjectRoom extends DurableObject<Env> {
       return Promise.resolve(new Response(null, { status: 400 }));
     return Promise.resolve(this.devices.connect({ id: member, key }, device));
   }
-  device(actor: Actor, job: Job, fingerprint: string, options: DeviceRoute) {
+  device(
+    actor: Actor,
+    job: Job | ModelUpdate,
+    fingerprint: string,
+    options: DeviceRoute,
+  ) {
     return this.devices.run(actor, job, fingerprint, options);
   }
   override webSocketMessage(ws: WebSocket, data: string | ArrayBuffer) {

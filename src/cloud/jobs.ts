@@ -139,8 +139,8 @@ export interface Job {
   takeoffId: string;
   task: ComputeTask;
 }
-/** Loopback-only optimization. The requester retains a pinned snapshot while
- * this job is in flight. An ordinary renderer always receives a complete Job. */
+/** Helpers retain pinned snapshots. A missing or evicted base must trigger
+ * a new snapshot of the same revision before attempting a calculation. */
 export interface ModelBase {
   workId: string;
   revision: number;
@@ -155,6 +155,10 @@ export interface DeviceRequest {
   jobId: string;
   fingerprint: string;
   job: Job;
+}
+export interface UpdateRequest extends Omit<DeviceRequest, 'kind' | 'job'> {
+  kind: 'update';
+  job: ModelUpdate;
 }
 export interface ReuseRequest {
   kind: 'model';

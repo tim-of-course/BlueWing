@@ -11,7 +11,7 @@ import {
   type OutputBlock,
 } from '../../../src/cloud/results';
 
-import { LocalModels, type WireJobs, type CachedModel } from './local-models';
+import type { LocalModels, WireJobs, CachedModel } from './local-models';
 interface Connection {
   projectId: string;
   compute: Compute;
@@ -33,7 +33,11 @@ function authorized(value: string | undefined, secret: string) {
 interface Envelope {
   result?: { _meta?: Record<string, WireJobs>; content?: OutputBlock[] };
 }
-class Fallback extends Error {}
+class Fallback extends Error {
+  constructor(readonly revision: number) {
+    super('Retry the same revision in the cloud');
+  }
+}
 
 /** The remote endpoint owns tool schemas, OAuth, access checks and all edits.
  * Only its validated, project-scoped jobs are executable here. Never forward
@@ -71,7 +75,9 @@ async function complete(
     return JSON.stringify({ ...message, result });
   } catch (error) {
     const limited = error instanceof OutputLimit;
-    if (!limited && !wire.deviceOnly) throw new Fallback();
+    const revision = wire.update?.revision ?? wire.jobs[0]?.revision;
+    if (!limited && !wire.deviceOnly && revision !== undefined)
+      throw new Fallback(revision);
     const failure = {
       status: limited ? 413 : 503,
       error: limited
@@ -170,11 +176,11 @@ async function serve(
       'x-bluewing-model-v1',
       base.workId + ':' + String(base.project.revision),
     );
-  const relay = async () => {
+  const relay = async (payload: typeof body | string = body) => {
     const response = await fetch(origin + '/mcp', {
       method: 'POST',
       headers,
-      body,
+      body: payload,
       redirect: 'error',
       signal: AbortSignal.timeout(timeout),
     });
@@ -185,7 +191,8 @@ async function serve(
       ? await completeBody(data, contentType, connection, base)
       : data;
     for (const [name, value] of response.headers)
-      if (name.startsWith('mcp-')) res.setHeader(name, value);
+      if (name.startsWith('mcp-') || name === 'retry-after')
+        res.setHeader(name, value);
     res.writeHead(response.status, { 'content-type': contentType });
     res.end(output);
   };
@@ -196,7 +203,7 @@ async function serve(
     // Only prevalidated read jobs can enter this path. Recheck access on retry.
     const call = JSON.parse(body.toString()) as {
       method: string;
-      params?: { name: string };
+      params?: { name: string; arguments?: Record<string, unknown> };
     };
     if (
       call.method !== 'tools/call' ||
@@ -213,9 +220,18 @@ async function serve(
       ].includes(call.params?.name ?? '')
     )
       throw error;
+    const args = call.params?.arguments;
+    if (!args || typeof args !== 'object' || args.compute === 'device')
+      throw error;
+    args.compute = 'cloud';
+    // The local job was already pinned by the server. A concurrent edit
+    // must yield a conflict, never silently move this request to a later head.
+    args[
+      call.params?.name === 'work_review' ? 'expectedLiveRevision' : 'revision'
+    ] = error.revision;
     headers.delete('x-bluewing-local-v1');
     headers.delete('x-bluewing-model-v1');
-    await relay();
+    await relay(JSON.stringify(call));
   }
 }
 export function listen(
@@ -224,10 +240,11 @@ export function listen(
   projectId: string,
   token: string,
   compute: Compute,
+  models: LocalModels,
 ) {
   if (!Number.isInteger(port) || (port !== 0 && (port < 1024 || port > 65535)))
     throw new Error('Choose a loopback port from 1024 to 65535.');
-  const connection = { projectId, compute, models: new LocalModels(projectId) };
+  const connection = { projectId, compute, models };
   const server = createServer(
     { headersTimeout: 8000, requestTimeout: 20_000 },
     (req, res) => {
