@@ -50,9 +50,14 @@ export async function authenticate(
   const digest = kind === 'grant' ? handle : await hash(handle);
   const result = await env.DIRECTORY.prepare(
     `SELECT m.id, m.name, m.role, o.id AS orgId, o.name AS orgName,
-    c.id AS key, c.kind, c.project_id AS projectId, c.writable,c.compute_only AS computeOnly
+    c.id AS key, c.kind, c.project_id AS projectId, c.writable,c.compute_only AS computeOnly,
+    CASE WHEN p.id IS NOT NULL THEN EXISTS (
+      SELECT 1 FROM assets WHERE project_id=p.id AND source_project_id IS NOT NULL
+    ) END AS scopedLinks
     FROM credentials c JOIN members m ON c.member_id=m.id JOIN organizations o ON m.org_id=o.id
-    WHERE c.${kind === 'grant' ? 'id' : 'digest'}=? AND c.kind=? AND c.expires>unixepoch() AND m.disabled=0`,
+    LEFT JOIN projects p ON p.id=c.project_id AND p.org_id=m.org_id AND p.ready=1
+    WHERE c.${kind === 'grant' ? 'id' : 'digest'}=? AND c.kind=? AND c.expires>unixepoch() AND m.disabled=0
+    AND (c.project_id IS NULL OR p.id IS NOT NULL)`,
   )
     .bind(digest, kind)
     .first<Omit<Actor, 'writable' | 'draftOnly'> & { writable: number }>();
@@ -129,9 +134,13 @@ export async function checkProject(
     403,
     'Connection is scoped to a different project',
   );
+  // The credential lookup already proved the project is published in this
+  // organization. No cached authorizations. A queued write still checks
+  // membership again inside its room after waiting for earlier writers.
+  if (actor.projectId === projectId && actor.scopedLinks != null)
+    return { linked: actor.scopedLinks };
   const result = await env.DIRECTORY.prepare(
-    `SELECT id,name,revision,updated,
-       EXISTS (SELECT 1 FROM assets WHERE project_id=projects.id AND source_project_id IS NOT NULL) AS linked
+    `SELECT EXISTS (SELECT 1 FROM assets WHERE project_id=projects.id AND source_project_id IS NOT NULL) AS linked
      FROM projects WHERE id=? AND org_id=? AND (ready=1 OR (ready=0 AND revision=-1 AND creator=?))`,
   )
     .bind(
@@ -139,7 +148,7 @@ export async function checkProject(
       actor.orgId,
       upload && actor.kind === 'session' ? actor.id : null,
     )
-    .first<ProjectInfo & { linked: number }>();
+    .first<{ linked: number }>();
   requireThat(result, 404, 'Project not found');
   return result;
 }

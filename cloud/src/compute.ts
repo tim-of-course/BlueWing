@@ -16,7 +16,7 @@ import {
   type Actor,
   type Env,
 } from './common';
-import { attempt, unwrap } from './ledger';
+import { attempt, unwrap, type Outcome } from './ledger';
 
 import { directoryKey } from './pdf-index';
 import { reserve } from './allowance';
@@ -285,7 +285,6 @@ export async function compute(
           linked?.asset ?? task.sheet.assetId,
         );
   const namespace = source ?? actor.orgId + ':' + projectId;
-  const documentKey = await hash(namespace);
   // A source crop remains valid after unrelated drawing edits. Actor-provided
   // results are never written to a shared cache.
   const identity =
@@ -346,16 +345,21 @@ export async function compute(
     429,
     'Organization cloud render limit reached. Wait a minute, or use a device or team helper.',
   );
-  const shard = parseInt(documentKey.slice(0, 2), 16) % 2;
+  // Keep the organization's PDFs and quantity jobs on one warm instance.
+  // Document identity is still part of the render and PDFium cache keys.
+  const shard = parseInt((await hash(actor.orgId)).slice(0, 2), 16) % 2;
   const render = env.RENDER.getByName('render-' + String(shard));
   return unwrap(
-    await render.render({
-      key,
-      source,
-      task,
-      orgId: actor.orgId,
-      characters: serialized.length,
-    }),
+    await render.render(
+      {
+        key,
+        source,
+        task,
+        orgId: actor.orgId,
+        characters: serialized.length,
+      },
+      1 - shard,
+    ),
   );
 }
 
@@ -363,6 +367,7 @@ export async function compute(
  * renders, streams only requested PDF ranges, and sleeps between bursts. */
 export class RenderHost extends DurableObject<Env> {
   private inflight = new Map<string, Promise<Computed>>();
+  private forwarded = 0;
   private queuedCharacters = 0;
   // Bridge the brief gap between replying and R2 publishing a trusted result.
   // Late arrivals in the same burst should not consume another cloud slot.
@@ -558,7 +563,16 @@ export class RenderHost extends DurableObject<Env> {
     }
     return { source: 'cloud', bytes };
   }
-  render(input: RenderInput) {
+  private async spill(input: RenderInput, spare: number) {
+    const other = this.env.RENDER.getByName('render-' + String(spare));
+    // Omit the spare to guarantee one hop, including simultaneous bursts
+    // from organizations with different preferred hosts. Only the host
+    // doing the work will reserve an allowance or start a container.
+    const result = unwrap(await other.render(input));
+    if (cacheable(input.task)) this.remember(input.key, result.bytes);
+    return result;
+  }
+  render(input: RenderInput, spare?: number): Promise<Outcome<Computed>> {
     return attempt(() => {
       const prior = this.inflight.get(input.key);
       if (prior) return prior;
@@ -569,14 +583,21 @@ export class RenderHost extends DurableObject<Env> {
         this.recent.delete(input.key);
         this.recentBytes -= hot.bytes.byteLength;
       }
+      const local = this.inflight.size - this.forwarded;
+      const spill = spare !== undefined && local >= 16;
       requireThat(
-        this.inflight.size < 24 &&
+        this.inflight.size < 32 &&
+          (spill ? this.forwarded < 16 : local < 24) &&
           this.queuedCharacters + input.characters <= 12_000_000,
         429,
         'Renderer queue is full. Retry shortly.',
       );
       this.queuedCharacters += input.characters;
-      const result = this.run(input).finally(() => {
+      if (spill) this.forwarded++;
+      const result = (
+        spill ? this.spill(input, spare) : this.run(input)
+      ).finally(() => {
+        if (spill) this.forwarded--;
         this.queuedCharacters -= input.characters;
         this.inflight.delete(input.key);
       });

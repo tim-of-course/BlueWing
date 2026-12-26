@@ -24,6 +24,8 @@ export interface Actor extends Account {
   key: string;
   kind: 'session' | 'token' | 'grant';
   projectId: string | null;
+  /** Source links for a project-scoped grant, checked on this request. */
+  scopedLinks: number | null;
   writable: boolean;
   draftOnly: boolean;
   computeOnly: number;
