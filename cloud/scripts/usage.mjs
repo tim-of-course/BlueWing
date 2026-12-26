@@ -4,6 +4,7 @@ import { spawnSync } from 'node:child_process';
 import { resolve } from 'node:path';
 import process from 'node:process';
 import wrangler from 'wrangler';
+import { rateEquivalents } from './rates.mjs';
 
 const root = resolve(import.meta.dirname, '..');
 const config = wrangler.unstable_readConfig({
@@ -154,6 +155,16 @@ console.log(
             ),
           }
         : null,
+      listRateEquivalentsUsd: rateEquivalents(
+        web?.sum,
+        statuses,
+        periodic,
+        data.directory[0]?.sum,
+        files,
+        render,
+      ),
+      exclusions:
+        'Linear equivalents before monthly allowances and rounding. Successful listed R2 operations and DO RPC only. Excludes startup, other events, storage capacity, subscription fees, network, logs, model and device costs.',
       note: 'Deployment-wide analytics. Delayed or sampled metrics and partial time buckets are possible. Missing data is not evidence of zero use. The renderer estimate is not an invoice.',
     },
     null,

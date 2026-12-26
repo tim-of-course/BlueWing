@@ -55,7 +55,7 @@ bun run test:platform
 bun x --no-install tsc --noEmit -p cloud
 bun x --no-install tsc --noEmit -p cloud/client
 bun x --no-install tsc --noEmit -p cloud/renderer
-node --test cloud/renderer/test.mjs cloud/renderer/heartbeat.test.mjs
+node --test cloud/renderer/test.mjs cloud/renderer/heartbeat.test.mjs cloud/scripts/rates.test.mjs
 bun run test:cloud
 ```
 
@@ -133,7 +133,7 @@ With Wrangler authenticated, set `CLOUDFLARE_ACCOUNT_ID` to the account holding 
 node cloud/scripts/usage.mjs 2026-12-26T09:09:44Z 2026-12-26T09:11:52Z
 ```
 
-The script reads Cloudflare GraphQL and the Wrangler deployment configuration. It needs access to the renderer and analytics. It aggregates all activity for these resources, including other users. It counts active object namespaces from the invocation data. CPU times for the Worker and Durable Objects are in microseconds. Durable Object duration is in GB-seconds. The dollar estimate covers only the container's CPU, allocated memory and disk, at December 2026 list rates before allowances. Treat an empty interval as inconclusive until metrics have settled.
+The script reads Cloudflare GraphQL and the Wrangler deployment configuration. It needs access to the renderer and analytics. It aggregates all activity for these resources, including other users. It counts active object namespaces from the invocation data. CPU times for the Worker and Durable Objects are in microseconds. Durable Object duration is in GB-seconds. The renderer estimate covers container CPU, allocated memory and disk. The separate `listRateEquivalentsUsd` fields multiply observed units by [December 2026 rates](../docs/cloud-pilot.md#cost-model). They include the same container components. Use these to compare workloads on the same pricing plan. There is no invoice total. They omit monthly allowances and billing unit rounding, other account activity outside the window, non-RPC object events, storage capacity, startup, bandwidth, KV and logs. R2 counts only successful listed operations. Null means there was no matching data. Let metrics settle before comparing reports.
 
 For a controlled test, set `BLUEWING_URL` and `BLUEWING_SHIFT_ROUTE` before running `bun scripts/heavy.ts -- node cloud/tests/shift.mjs`. Use `cloud` for server-only, `device` for a two-slot personal helper, `loopback` for the local MCP listener, `auto` for normal routing, or `outage` to force a mid-run disconnect and reconnect. Each run uses a new synthetic project. Keep other traffic quiet, use the same pacing and include at least one minute after the last render for the idle tail. The default remote run takes about two minutes. Leave room under the 1,200-request per-member, per-minute throttle when running multiple checks locally. The script verifies the final revision and all 2,880 pieces in every mode.
 
