@@ -1629,7 +1629,7 @@ export function executeCommandOnDraft(
           payload.distance as ScaleDistance,
         );
       break;
-    case 'sheet.delete':
+    case 'sheet.delete': {
       requireEntity(next.sheets, entityId, 'Sheet');
       if (
         Object.values(next.geometries).some(
@@ -1641,8 +1641,17 @@ export function executeCommandOnDraft(
         )
       )
         throw new Error('Remove takeoff work before deleting a shared sheet');
-      for (const entry of Object.values(next.geometries))
-        if (entry.sheetId === entityId) removeGeometry(next, entry.id);
+      const removed = new Set<string>();
+      for (const entry of Object.values(next.geometries)) {
+        if (entry.sheetId !== entityId) continue;
+        removed.add(entry.id);
+        Reflect.deleteProperty(next.geometries, entry.id);
+      }
+      if (removed.size)
+        for (const group of Object.values(next.groups))
+          group.geometryIds = group.geometryIds.filter(
+            (id) => !removed.has(id),
+          );
       for (const entry of Object.values(next.annotations))
         if (entry.sheetId === entityId)
           Reflect.deleteProperty(next.annotations, entry.id);
@@ -1659,6 +1668,7 @@ export function executeCommandOnDraft(
       }
       Reflect.deleteProperty(next.sheets, entityId);
       break;
+    }
     case 'geometry.put':
       next.geometries[entityId] = structuredClone(
         payload,
