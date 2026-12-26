@@ -87,6 +87,19 @@ try {
     );
     return counts;
   };
+  const directFirst = process.argv.includes('--cold-device');
+  const direct = async () => {
+    assert.deepEqual(
+      await screen(
+        'Remote MCP personal helper',
+        online,
+        'device',
+        [37, 138, 164],
+      ),
+      { helper: 165 },
+    );
+  };
+  if (directFirst) await direct();
   assert.deepEqual(
     await screen('Loopback first', local, 'device', [83, 142, 165]),
     { local: 165 },
@@ -95,15 +108,7 @@ try {
     await screen('Loopback other terms', local, 'device', [45, 65, 154]),
     { local: 165 },
   );
-  assert.deepEqual(
-    await screen(
-      'Remote MCP personal helper',
-      online,
-      'device',
-      [37, 138, 164],
-    ),
-    { helper: 165 },
-  );
+  if (!directFirst) await direct();
   const first = await screen('Cloud first', online, 'cloud', [26, 143, 157]);
   const frames = Array.from(logs.matchAll(/Text batch pages (\d+)/g), (m) =>
     Number(m[1]),

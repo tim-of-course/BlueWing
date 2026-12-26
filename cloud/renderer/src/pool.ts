@@ -71,10 +71,11 @@ export class Pool {
       const item = this.queue[i];
       if (!item) return;
       let slot = this.slots.find((s) => !s.busy && s.key === item.key);
-      // A calculation does not open a PDF. Reuse an idle document thread
-      // rather than repeatedly evicting PDFium and its warm line index.
+      // PDFium keeps a bounded range cache even on very large plans.
+      // Zero-byte jobs never open a source. They can borrow any idle thread
+      // without disturbing its current page, ranges or vector index.
       if (!slot && item.size === 0 && this.slots.length >= this.capacity)
-        slot = this.slots.find((s) => !s.busy && s.size <= 128 * 1024 * 1024);
+        slot = this.slots.find((s) => !s.busy);
       if (!slot && this.slots.length >= this.capacity) {
         const victim = this.slots
           .filter((s) => !s.busy)

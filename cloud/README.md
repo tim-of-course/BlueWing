@@ -116,7 +116,7 @@ The QA check `node cloud/tests/archive.mjs` saves two tiny estimates and writes 
 
 ### Compare cold and warm searches
 
-After `scale.mjs --index --pilot` has created a 165-sheet project in the selected QA organization, run `bun scripts/heavy.ts -- node cloud/tests/search-set.mjs`. This creates a temporary synthetic local copy and checks new search terms over loopback, a remote agent with its helper and cloud compute. Add `--network` to skip the file and measure private PDF range downloads. Use a QA set uploaded with part checksums. A cold cloud run can consume 165 jobs. Run `bun scripts/heavy.ts -- node cloud/renderer/scale.mjs --index --text-first` for a standalone measurement of the ranges PDFium needs to search that entire set.
+After `scale.mjs --index --pilot` has created a 165-sheet project in the selected QA organization, run `bun scripts/heavy.ts -- node cloud/tests/search-set.mjs`. This creates a temporary synthetic local copy and checks new search terms over loopback, a remote agent with its helper and cloud compute. Add `--network` to skip the file and measure private PDF range downloads. Use `--cold-device` to run the remote helper first. Add `--legacy` if checking an earlier helper without text batching. Run `bun scripts/heavy.ts -- node cloud/tests/mixed.mjs` to check that calculations on a single-slot helper preserve the open large PDF. Use a QA set uploaded with part checksums. A cold cloud run can consume 165 jobs. Run `bun scripts/heavy.ts -- node cloud/renderer/scale.mjs --index --text-first` for a standalone measurement of the ranges PDFium needs to search that entire set.
 
 ## Measure usage
 
