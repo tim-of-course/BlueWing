@@ -1,6 +1,7 @@
 // The peer QA organization runs the same geometry and checks on all routes.
 // --relay sends every request through the hosted endpoint, as a web AI app would.
 import assert from 'node:assert/strict';
+import { once } from 'node:events';
 import { readFileSync } from 'node:fs';
 import process from 'node:process';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -17,6 +18,8 @@ import { studioPdf, sampleCommands, width, height } from './studio-plan.mjs';
 
 const loopback = process.argv.includes('--loopback');
 const relay = process.argv.includes('--relay');
+const measure = process.argv.includes('--measure-device');
+assert.ok(!measure || loopback || relay, 'Choose a device route first.');
 assert.ok(!(relay && loopback), 'Choose one MCP route.');
 const compact = process.argv.includes('--finish');
 const placement = loopback || relay ? 'device' : 'cloud';
@@ -142,7 +145,8 @@ try {
     'POST',
     edit(0, { name: 'batch', payload: { commands } }),
   );
-  if (loopback || relay) helper = await openLoopback(projectId, key.token);
+  if (loopback || relay)
+    helper = await openLoopback(projectId, key.token, [], measure);
   await all(join);
   let revision = 1;
   for (let r = 0; r < rounds; r++) {
@@ -401,6 +405,15 @@ try {
     } while (offset !== null);
   }
   assert.deepEqual(read, expected);
+  if (measure) {
+    const sample = once(helper.device, 'message', {
+      signal: AbortSignal.timeout(5000),
+    });
+    helper.device.send('usage');
+    const [usage] = await sample;
+    assert.ok(usage.peakRssKiB > 0 && usage.elapsedMs > 0);
+    console.log('Helper process', JSON.stringify(usage));
+  }
   console.log(
     'Verified every assigned trace',
     expected.size,

@@ -125,14 +125,24 @@ export class Pilot {
     this.cookie = '';
   }
 }
-export async function openLoopback(projectId, token, options = []) {
+export async function openLoopback(
+  projectId,
+  token,
+  options = [],
+  measure = false,
+) {
+  const preload = measure
+    ? ['--import', new URL('./device-usage.mjs', import.meta.url).href]
+    : [];
   const device = spawn(
     process.execPath,
-    [deviceScript, origin, projectId, '--listen=0', ...options],
+    [...preload, deviceScript, origin, projectId, '--listen=0', ...options],
     {
       env: { ...process.env, BLUEWING_MCP_TOKEN: token },
       windowsHide: true,
-      stdio: ['ignore', 'pipe', 'inherit'],
+      stdio: measure
+        ? ['ignore', 'pipe', 'inherit', 'ipc']
+        : ['ignore', 'pipe', 'inherit'],
     },
   );
   try {
