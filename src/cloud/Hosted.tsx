@@ -703,6 +703,64 @@ function CloudMenu(props: {
                   Members share projects, source PDFs, and the organization’s
                   assembly library. Viewers have read-only access.
                 </p>
+                <details>
+                  <summary>
+                    Cloud jobs today ·{' '}
+                    {account().allowance.used.toLocaleString('en-US')}
+                    {account().allowance.limit === null
+                      ? ''
+                      : ' of ' +
+                        (account().allowance.limit ?? 0).toLocaleString(
+                          'en-US',
+                        )}
+                  </summary>
+                  <small>
+                    New hosted render and calculation jobs across all projects,
+                    including failed attempts. Resets at midnight UTC. Cache
+                    hits and device jobs do not count.
+                  </small>
+                  <Show when={user().role === 'owner'}>
+                    <form
+                      class="cloud-row"
+                      onSubmit={(e) => {
+                        e.preventDefault();
+                        const entry = new FormData(e.currentTarget).get(
+                          'limit',
+                        );
+                        const value =
+                          typeof entry === 'string' ? entry.trim() : '';
+                        const revision = account().allowance.revision;
+                        run(async () => {
+                          await api('allowance', 'PUT', {
+                            revision,
+                            limit: value ? Number(value) : null,
+                          });
+                          await refresh();
+                          setNote('Daily cloud limit saved.');
+                        });
+                      }}
+                    >
+                      <label for="daily-cloud-jobs">Daily limit</label>
+                      <input
+                        id="daily-cloud-jobs"
+                        type="number"
+                        name="limit"
+                        min="0"
+                        step="1"
+                        max="1000000"
+                        value={account().allowance.limit ?? ''}
+                        placeholder="No limit"
+                      />
+                      <button type="submit" disabled={busy()}>
+                        Save limit
+                      </button>
+                    </form>
+                    <small>
+                      Use 0 to stop new hosted jobs. Clear the field to remove
+                      this limit. Storage and other hosting costs still apply.
+                    </small>
+                  </Show>
+                </details>
                 <Show when={user().role === 'owner'}>
                   <form
                     class="cloud-row"

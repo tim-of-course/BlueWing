@@ -391,6 +391,26 @@ test('signed-in editor, browser device, MCP, live sync and reopen share the same
     .filter({ has: page.getByRole('button', { name: 'Revoke' }) });
   await row.getByRole('button', { name: 'Revoke' }).click();
   await modal.getByRole('button', { name: 'Confirm revoke' }).click();
+  await expect(row).toHaveCount(0);
+  await modal.getByRole('button', { name: 'Team', exact: true }).click();
+  await modal
+    .locator('summary')
+    .filter({ hasText: 'Cloud jobs today' })
+    .click();
+  const limit = modal.getByLabel('Daily limit', { exact: true });
+  const initial = await limit.inputValue();
+  const submit = modal.getByRole('button', { name: 'Save limit' });
+  await expect(submit).toBeEnabled();
+  await limit.fill('0');
+  await submit.click();
+  await expect(modal.getByText('Daily cloud limit saved.')).toBeVisible();
+  await expect(
+    modal.locator('summary').filter({ hasText: 'Cloud jobs today' }),
+  ).toHaveText(/ of 0$/);
+  await limit.fill(initial);
+  await submit.click();
+  await expect(modal.getByText('Daily cloud limit saved.')).toBeVisible();
+  await expect(limit).toHaveValue(initial);
   await modal.getByRole('button', { name: 'Sign out' }).click();
   await expect(page.getByLabel('Personal access key')).toBeVisible();
   expect(errors).toEqual([]);

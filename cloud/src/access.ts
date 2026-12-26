@@ -1,4 +1,5 @@
 import { createLibrary, validateLibrary } from '../../src/core/assemblies';
+import { allowance, configure } from './allowance';
 import type {
   Account,
   Connection,
@@ -167,7 +168,7 @@ export function listProjects(
     .then((r) => r.results);
 }
 async function directory(env: Env, actor: Actor): Promise<Directory> {
-  const [projects, members, connections, storage] = await Promise.all([
+  const [projects, members, connections, storage, usage] = await Promise.all([
     listProjects(env, actor),
     env.DIRECTORY.prepare(
       'SELECT id,name,role FROM members WHERE org_id=? AND disabled=0 ORDER BY created',
@@ -184,6 +185,7 @@ async function directory(env: Env, actor: Actor): Promise<Directory> {
     )
       .bind(actor.orgId)
       .first<Directory['storage']>(),
+    allowance(env, actor),
   ]);
   requireThat(storage, 404, 'Organization not found');
   return {
@@ -192,6 +194,7 @@ async function directory(env: Env, actor: Actor): Promise<Directory> {
     members: members.results,
     connections: connections.results,
     storage,
+    allowance: usage,
   };
 }
 export async function issueAccess(
@@ -249,6 +252,8 @@ export async function accountApi(
   path: string,
 ): Promise<Response> {
   const method = request.method;
+  if (method === 'PUT' && path === '/api/allowance')
+    return json(await configure(env, actor, await body(request, 512)));
   if (method === 'GET' && path === '/api/account')
     return json(await directory(env, actor));
   if (method === 'POST' && path === '/api/logout') {

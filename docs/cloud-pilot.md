@@ -172,6 +172,12 @@ Cloudflare returned no container usage rows in the device windows. The cloud win
 
 **Recommendation.** Use the local endpoint for desktop subagents. For hosted agents use a personal helper to keep bursts on the user's hardware, or select `cloud` for predictable availability. Keep server rendering available for machines that sleep or disconnect. The measured savings alone would not justify requiring a helper.
 
+### Cap cloud jobs across an organization
+
+An owner can open **Cloud → Team → Cloud jobs today** to view the count and set a daily allowance. Leave the field empty for no extra limit. Set **0** for device or cache only. A job can be a crop, text operation, vector query, calculation or model render. One tool call can create more than one job. The limit covers new work admitted to the hosted renderers across all projects. It includes failed attempts. In-flight jobs continue after the owner changes the limit. Usage resets at midnight UTC.
+
+The renderer controller joins simultaneous requests with the same key before reserving a job in D1. A short, bounded memory cache also covers the interval while trusted results are being written to R2. An agent that receives `CLOUD_JOB_LIMIT` can use a device, use cached results or wait for a new allowance. Reads, edits, storage and identity checks still use Cloudflare. A daily job count cannot guarantee a dollar amount. Job duration, idle time, requests, storage and other account activity affect the bill.
+
 ## Cost model
 
 These are USD list-price scenarios checked December 26, 2026. Allowances are account-wide. The examples isolate cost drivers and should not be added together as a quote. Use the dashboard for actual costs and **Agents → Project compute today** for routing. A local count means a handoff, not a confirmed completed job. One tool call can generate several jobs.

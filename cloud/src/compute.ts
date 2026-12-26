@@ -18,6 +18,7 @@ import {
 import { attempt, unwrap } from './ledger';
 
 import { directoryKey } from './pdf-index';
+import { reserve } from './allowance';
 const engineVersion = 'pdfium-3';
 type Provenance = 'helper' | 'web' | 'cloud' | 'cache' | 'team';
 export interface Computed {
@@ -25,6 +26,8 @@ export interface Computed {
   bytes: ArrayBuffer;
 }
 interface RenderInput {
+  orgId: string;
+  characters: number;
   key: string;
   source: string | null;
   task: ComputeTask;
@@ -239,13 +242,41 @@ export async function compute(
   );
   const shard = parseInt(documentKey.slice(0, 2), 16) % 2;
   const render = env.RENDER.getByName('render-' + String(shard));
-  return unwrap(await render.render({ key, source, task }));
+  return unwrap(
+    await render.render({
+      key,
+      source,
+      task,
+      orgId: actor.orgId,
+      characters: serialized.length,
+    }),
+  );
 }
 
 /** Keep an expensive source open for a burst. The object coalesces duplicate
  * renders, streams only requested PDF ranges, and sleeps between bursts. */
 export class RenderHost extends DurableObject<Env> {
   private inflight = new Map<string, Promise<Computed>>();
+  private queuedCharacters = 0;
+  // Bridge the brief gap between replying and R2 publishing a trusted result.
+  // Late arrivals in the same burst should not consume another cloud slot.
+  private recent = new Map<string, { bytes: ArrayBuffer; until: number }>();
+  private recentBytes = 0;
+  private remember(key: string, bytes: ArrayBuffer) {
+    const limit = 6 * 1024 * 1024;
+    if (bytes.byteLength > limit) return;
+    while (
+      this.recent.size >= 64 ||
+      this.recentBytes + bytes.byteLength > limit
+    ) {
+      const first = this.recent.entries().next().value;
+      if (!first) break;
+      this.recent.delete(first[0]);
+      this.recentBytes -= first[1].bytes.byteLength;
+    }
+    this.recent.set(key, { bytes, until: Date.now() + 4000 });
+    this.recentBytes += bytes.byteLength;
+  }
   private sizes = new Map<string, number>();
   // Uploaded originals are immutable. Avoid HEAD on every crop or search.
   private async sizeOf(source: string) {
@@ -299,10 +330,17 @@ export class RenderHost extends DurableObject<Env> {
     }
     throw new Problem(503, 'Renderer is starting. Retry shortly.');
   }
-  private async run({ key, source, task }: RenderInput): Promise<Computed> {
-    const [size, assetKey] = source
-      ? await Promise.all([this.sizeOf(source), hash(source)])
-      : [0, 'model'];
+  private async run({
+    key,
+    source,
+    task,
+    orgId,
+  }: RenderInput): Promise<Computed> {
+    const [size, assetKey] = await Promise.all([
+      source ? this.sizeOf(source) : 0,
+      source ? hash(source) : 'model',
+      reserve(this.env, orgId),
+    ]);
     requireThat(size !== undefined, 404, 'PDF no longer available');
     const socket = await this.openRenderer();
     const bytes = await new Promise<ArrayBuffer>((resolve, reject) => {
@@ -395,27 +433,43 @@ export class RenderHost extends DurableObject<Env> {
       socket.send(JSON.stringify({ key: assetKey, size, task, indexed: true }));
     });
     requireThat(valid(bytes, task), 502, 'Renderer returned invalid output');
-    if (cacheable(task))
+    if (cacheable(task)) {
+      this.remember(key, bytes);
       this.ctx.waitUntil(
         this.env.FILES.put(key, bytes, {
           httpMetadata: {
             contentType:
-              task.kind === 'image' ? 'image/png' : 'application/json',
+              task.kind === 'image'
+                ? task.jpegQuality === undefined
+                  ? 'image/png'
+                  : 'image/jpeg'
+                : 'application/json',
           },
         }),
       );
+    }
     return { source: 'cloud', bytes };
   }
   render(input: RenderInput) {
     return attempt(() => {
       const prior = this.inflight.get(input.key);
       if (prior) return prior;
+      const hot = this.recent.get(input.key);
+      if (hot) {
+        if (hot.until > Date.now())
+          return { source: 'cache' as const, bytes: hot.bytes };
+        this.recent.delete(input.key);
+        this.recentBytes -= hot.bytes.byteLength;
+      }
       requireThat(
-        this.inflight.size < 24,
+        this.inflight.size < 24 &&
+          this.queuedCharacters + input.characters <= 12_000_000,
         429,
         'Renderer queue is full. Retry shortly.',
       );
+      this.queuedCharacters += input.characters;
       const result = this.run(input).finally(() => {
+        this.queuedCharacters -= input.characters;
         this.inflight.delete(input.key);
       });
       this.inflight.set(input.key, result);

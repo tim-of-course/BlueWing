@@ -26,12 +26,18 @@ export interface Connection {
   computeOnly: number;
   expires: number;
 }
+export interface Allowance {
+  limit: number | null;
+  used: number;
+  revision: number;
+}
 export interface Directory {
   user: Account;
   members: Member[];
   projects: ProjectInfo[];
   connections: Connection[];
   storage: { bytes: number; limit: number };
+  allowance: Allowance;
 }
 export type JobSource = 'web' | 'helper' | 'team' | 'cloud' | 'cache' | 'local';
 export type Usage = Record<JobSource, number> & { day: string };
