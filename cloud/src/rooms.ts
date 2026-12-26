@@ -421,16 +421,11 @@ export class ProjectRoom extends DurableObject<Env> {
     if (type === 'revision') {
       this.estimates.clear();
       this.estimateChars = 0;
-      const name = session.lastChange?.changes.afterName;
-      const title =
-        label === 'history.undo'
-          ? session.lastChange?.changes.beforeName
-          : name;
       this.ctx.waitUntil(
         this.env.DIRECTORY.prepare(
-          'UPDATE projects SET revision=?,updated=unixepoch(),name=COALESCE(?,name) WHERE id=? AND revision<?',
+          'UPDATE projects SET revision=?,updated=unixepoch(),name=? WHERE id=? AND revision<?',
         )
-          .bind(revision, title ?? null, projectId, revision)
+          .bind(revision, session.projectName, projectId, revision)
           .run(),
       );
     }
@@ -561,6 +556,7 @@ export class ProjectRoom extends DurableObject<Env> {
     includeProject: boolean,
     submit?: Operation,
     finish?: Operation,
+    asText = false,
   ) {
     return this.ledger.run(() => {
       this.checkPause(actor);
@@ -576,7 +572,9 @@ export class ProjectRoom extends DurableObject<Env> {
       if (completed) return { completed };
       const work = requireWork(this.ledger, actor, workId);
       const base = includeProject
-        ? this.ledger.snapshot(work.baseRevision)
+        ? asText
+          ? this.ledger.exportBase(work.baseRevision)
+          : this.ledger.snapshot(work.baseRevision)
         : undefined;
       return { work, base };
     });
@@ -795,11 +793,13 @@ export class WorkRoom extends DurableObject<Env> {
         this.ledger.needsBase,
         submit,
         finish,
+        true,
       ),
     );
     if (state.base)
       this.ledger.seedWorkspace(
         state.base,
+        state.work.baseRevision,
         this.env.WORKSPACE_STORAGE === 'pinned',
       );
     return state;

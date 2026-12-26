@@ -12,7 +12,7 @@ import { survey } from '../../src/cloud/survey';
 import type { ProjectSession } from '../../src/core/session';
 import { measureGeometry } from '../../src/core/geometry';
 import { titleBlockRegion } from '../../src/pdf/page-text';
-import { takeoffProject } from '../../src/core/takeoffs';
+import { required, takeoffProject } from '../../src/core/takeoffs';
 import type { Sheet, Project, Point, CommandCall } from '../../src/core/types';
 import { fields, integer, requireThat, str, type Fields } from './common';
 import { command, type Ledger } from './ledger';
@@ -107,12 +107,12 @@ function sheetFor(session: ProjectSession, args: Fields) {
   requireThat(sheet, 404, 'Sheet not found');
   return sheet;
 }
-function orderedSheets(project: Project) {
-  return Object.values(project.sheets).sort(
-    (a, b) =>
-      (a.order ?? a.pageIndex) - (b.order ?? b.pageIndex) ||
-      (a.id < b.id ? -1 : a.id > b.id ? 1 : 0),
-  );
+function orderedSheets(session: ProjectSession) {
+  return session
+    .sheetIndex()
+    .sort(
+      (a, b) => a.order - b.order || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0),
+    );
 }
 function records(view: Project, collection: string): { id: string }[] {
   const data: Record<string, Record<string, { id: string }>> = {
@@ -159,7 +159,7 @@ export async function query(
   const view = takeoffProject(session.project, info.takeoffId);
   const { offset, limit } = page(args);
   if (!args.collection) {
-    const sheets = orderedSheets(view);
+    const sheets = orderedSheets(session);
     const counts = Object.fromEntries(
       collections.map((k) => [k, records(view, k).length]),
     );
@@ -174,6 +174,7 @@ export async function query(
       counts,
       sheets: sheets
         .slice(offset, offset + limit)
+        .map(({ id }) => required(view.sheets[id]))
         .map(({ id, name, width, height, calibration }) => ({
           id,
           name,
@@ -551,7 +552,7 @@ export function prepare(
     return [{ ...job, task: { ...job.task, project: session.project } }];
   }
   if (args.kind === 'search') {
-    const sheets = orderedSheets(session.project);
+    const sheets = orderedSheets(session);
     const offset = integer(args.offset ?? 0, 'offset');
     const limit = integer(args.limit ?? 12, 'limit', 1, 32);
     requireThat(

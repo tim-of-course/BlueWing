@@ -77,6 +77,9 @@ try {
       })),
     });
     const [a, b] = plan.work;
+    const inspected = await run('project_read', { workId: b.workId });
+    assert.equal(inspected.revision, 0);
+    assert.equal(inspected.counts.geometries, 0);
     const saved = {
       workId: a.workId,
       expectedRevision: 0,

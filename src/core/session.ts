@@ -910,6 +910,15 @@ export class ProjectSession {
   takeoffName(id: string): string | undefined {
     return this.#project.takeoffs[id]?.name;
   }
+  get projectName(): string {
+    return this.#project.name;
+  }
+  /** Searching sheets needs their order, independent of all takeoff records. */
+  sheetIndex() {
+    return Object.values(this.#project.sheets).map(
+      ({ id, order, pageIndex }) => ({ id, order: order ?? pageIndex }),
+    );
+  }
   /** A plan-only crop does not need a copy of every drawing and assembly. */
   sheetInfo(id: string) {
     return Object.hasOwn(this.#project.sheets, id)

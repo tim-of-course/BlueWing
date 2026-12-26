@@ -207,7 +207,8 @@ export class Ledger {
   private active: ProjectSession | undefined;
   // Only a draft may borrow revision zero. Its parent journal is immutable.
   // Retain the base as text between reads, without a second live object graph.
-  private pinned?: string;
+  private pinned?: { revision: number; text: string };
+  private exported: { revision: number; text: string } | undefined;
   private sizes: number[] = [];
   private sizeBound = 0;
   private tail = Promise.resolve();
@@ -230,7 +231,7 @@ export class Ledger {
     return pending;
   }
   get revision() {
-    return this.kv.get<number>('revision');
+    return this.kv.get<number>('revision') ?? (this.pinned ? 0 : undefined);
   }
   get needsBase() {
     return (
@@ -239,20 +240,39 @@ export class Ledger {
       (this.revision === undefined || this.kv.get('baseRevision') !== undefined)
     );
   }
-  seedWorkspace(base: Project, link: boolean) {
-    const project = { ...base, revision: 0 };
-    if (this.revision === undefined) {
-      this.initialize(project, link ? base.revision : undefined);
+  /** A coordinator often launches every worker at one revision. Send the same
+   * immutable string to each, without cloning or replaying the journal again. */
+  exportBase(revision: number) {
+    if (this.exported?.revision === revision) return this.exported.text;
+    const text =
+      revision === this.active?.observation.expectedRevision
+        ? this.active.serializeProject()
+        : JSON.stringify(this.snapshot(revision));
+    if (text.length <= 2_000_000) this.exported = { revision, text };
+    else this.exported = undefined;
+    return text;
+  }
+  seedWorkspace(base: Project | string, revision: number, link: boolean) {
+    const fresh = this.revision === undefined;
+    if (!link && fresh) {
+      const project =
+        typeof base === 'string' ? (JSON.parse(base) as Project) : base;
+      this.initialize({ ...project, revision: 0 });
       return;
     }
     requireThat(
-      this.kv.get<number>('baseRevision') === base.revision,
+      fresh || this.kv.get<number>('baseRevision') === revision,
       409,
       'Workspace is pinned to another project revision',
     );
-    this.pinned = JSON.stringify(project);
+    // The parent already stored the immutable revision with the assignment.
+    // A read-only draft needs no local rows, even across evictions.
+    this.pinned = {
+      revision,
+      text: typeof base === 'string' ? base : JSON.stringify(base),
+    };
   }
-  initialize(project: Project, baseRevision?: number) {
+  initialize(project: Project) {
     if (this.revision !== undefined) return;
     requireThat(
       project.revision === 0,
@@ -262,11 +282,9 @@ export class Ledger {
     const session = new ProjectSession(project);
     const initial = session.serializeProject();
     this.storage.transactionSync(() => {
-      if (baseRevision === undefined) write(this.kv, 'snapshot:0', initial);
-      else this.kv.put('baseRevision', baseRevision);
+      write(this.kv, 'snapshot:0', initial);
       this.kv.put('revision', 0);
     });
-    if (baseRevision !== undefined) this.pinned = initial;
     this.sizeBound = initial.length;
     this.sizes = [];
     this.active = session;
@@ -293,11 +311,20 @@ export class Ledger {
     if (revision === this.active?.observation.expectedRevision)
       return this.active.project;
     const start = revision - (revision % checkpointInterval);
+    const base = start === 0 ? this.pinned : undefined;
     const project = (
-      start === 0 && this.pinned
-        ? (JSON.parse(this.pinned) as unknown)
+      base
+        ? (JSON.parse(base.text) as unknown)
         : read(this.kv, 'snapshot:' + String(start))
     ) as Project;
+    if (base) {
+      requireThat(
+        project.revision === base.revision,
+        409,
+        'Incorrect parent revision',
+      );
+      project.revision = 0;
+    }
     for (let i = start + 1; i <= revision; i++) {
       const edit = unpackRevision(
         read(this.kv, 'edit:' + String(i)) as JournalChange,
@@ -315,7 +342,10 @@ export class Ledger {
       const current = this.snapshot(revision);
       const session = new ProjectSession(current);
       const groups = { ...current.groups };
-      this.sizeBound = session.serializeProject().length;
+      this.sizeBound =
+        !revision && this.pinned
+          ? this.pinned.text.length
+          : session.serializeProject().length;
       this.sizes = [];
       const recent: RevisionChange[] = [];
       let budget = historyBudget;
@@ -490,17 +520,20 @@ export class Ledger {
         while (this.sizes.length > historyLength || length > historyBudget)
           length -= this.sizes.shift() ?? 0;
         session.retainHistory(this.sizes.length);
-        this.kv.put('audit:' + String(revision), {
-          revision,
-          actorId: actor.id,
-          by: actor.name,
-          at: now(),
-          source: actor.kind,
-          command:
-            entry.action === 'edit'
-              ? entry.changes.label
-              : 'history.' + entry.action,
-        } satisfies Audit);
+        // Only the live room has an activity feed. Draft changes already
+        // record their command and actor in the reversible journal.
+        if (!this.pinned)
+          this.kv.put('audit:' + String(revision), {
+            revision,
+            actorId: actor.id,
+            by: actor.name,
+            at: now(),
+            source: actor.kind,
+            command:
+              entry.action === 'edit'
+                ? entry.changes.label
+                : 'history.' + entry.action,
+          } satisfies Audit);
         // A patch includes all new values. Reuse a conservative size estimate
         // on small edits and check the exact snapshot before crossing the cap.
         this.sizeBound += persisted.length * 2 + 128;
@@ -518,6 +551,8 @@ export class Ledger {
           if (revision % checkpointInterval === 0)
             write(this.kv, 'snapshot:' + String(revision), text);
         }
+        if (saved === 0 && this.pinned)
+          this.kv.put('baseRevision', this.pinned.revision);
         this.kv.put('revision', revision);
       }
       save(this.kv, op.key, { digest: op.digest, value }, 1_500_000);

@@ -55,6 +55,7 @@ bun run test:platform
 bun x --no-install tsc --noEmit -p cloud
 bun x --no-install tsc --noEmit -p cloud/client
 bun x --no-install tsc --noEmit -p cloud/renderer
+bun test cloud/tests/ledger.test.mjs
 node --test cloud/renderer/test.mjs cloud/renderer/heartbeat.test.mjs cloud/scripts/rates.test.mjs
 bun run test:cloud
 ```
@@ -177,6 +178,8 @@ Migration 0006 adds a compute policy to each MCP grant and token. Apply it befor
 Migration 0005 adds an optional original asset ID and organization-specific verification key. Apply it before deploying this Worker. Setting `SOURCE_REUSE` to `read` still resolves existing references and writes verified metadata on new originals but disables new links from browser hashes. The normal `verified` setting only links to uploaded originals on a published project. Preserve the canonical object, its directory and the source project while any link exists. Do not downgrade to a build without `source_asset_id` support after creating such links.
 
 The pilot's first compatible rollback version is `197ec853-cadb-4c6c-a29b-b342ccad63e8`. Later deployments must retain readers for all three formats. `WORKSPACE_STORAGE=pinned` writes a reference to revision zero of a draft as the parent project revision number. Each draft keeps its own subsequent edits and checkpoints. A cold read must load that exact parent revision. Preserve the parent journal. With `read`, new workspaces instead store a full starting snapshot. To verify both, run `node cloud/tests/wake.mjs prepare` before upgrading and `node cloud/tests/wake.mjs verify` afterward. Retry with `node cloud/tests/wake.mjs receipt` once closed draft cleanup has had at least one minute to run.
+
+A newly inspected pinned draft can be discarded or evicted without a draft database write. Until its first change, the project's accepted assignment supplies its base. The first edit records its base, change, revision and receipt atomically. The live activity log records the submitted merge. Each draft's own changes remain queryable until it closes. A project may keep one serialized base of up to two million characters in memory to serve parallel readers. Its journal remains authoritative.
 
 ## Recover a member or owner key
 
