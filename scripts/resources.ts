@@ -3,6 +3,7 @@ import { execFile, spawn } from 'node:child_process';
 import { readFile } from 'node:fs/promises';
 import { createConnection, createServer } from 'node:net';
 import { cpus, freemem, loadavg, platform, totalmem } from 'node:os';
+import { setTimeout as delay } from 'node:timers/promises';
 import { promisify } from 'node:util';
 
 // One OS-owned slot for every Bluewing checkout on this host. No stale lock files.
@@ -134,6 +135,8 @@ export async function requireResourceGuard(port = resourcePort): Promise<void> {
       'The parent resource guard is no longer valid. Restart using the guarded command.',
     );
 }
+class BusySlotError extends Error {}
+
 export async function acquireSlot(command: string, port = resourcePort) {
   const token = randomUUID();
   const owner: Owner = { pid: process.pid, command, directory: process.cwd() };
@@ -153,10 +156,12 @@ export async function acquireSlot(command: string, port = resourcePort) {
     });
   } catch {
     const other = await inspectSlot('', port).catch(() => null);
-    throw new Error(
-      other
-        ? `Another Bluewing heavy job is running: ${other.owner.command} (PID ${String(other.owner.pid)}, ${other.owner.directory}). Wait for it to finish.`
-        : `Bluewing's shared resource port ${String(port)} is occupied. Heavy work was not started.`,
+    if (!other?.owner)
+      throw new Error(
+        `Bluewing's shared resource port ${String(port)} is occupied. Heavy work was not started.`,
+      );
+    throw new BusySlotError(
+      `Another Bluewing heavy job is running: ${other.owner.command} (PID ${String(other.owner.pid)}, ${other.owner.directory}). Wait for it to finish.`,
     );
   }
   const address = server.address();
@@ -177,6 +182,45 @@ interface RunOptions {
   sample?: () => Promise<Resources>;
   intervalMs?: number;
   port?: number;
+  waitSeconds?: number;
+}
+
+// Only retry contention. Always acquire the OS slot before checking resources
+// and never retry an actual memory refusal, command failure or resource stop.
+async function waitForSlot(
+  command: string,
+  { port, waitSeconds = 0 }: RunOptions,
+) {
+  if (
+    !Number.isSafeInteger(waitSeconds) ||
+    waitSeconds < 0 ||
+    waitSeconds > 3600
+  )
+    throw new Error(
+      'BLUEWING_HEAVY_WAIT_SECONDS must be an integer from 0 to 3600.',
+    );
+  const deadline = performance.now() + waitSeconds * 1000;
+  let announced = false;
+  for (;;) {
+    try {
+      return await acquireSlot(command, port);
+    } catch (error) {
+      if (!(error instanceof BusySlotError) || !waitSeconds) throw error;
+      if (!announced) {
+        console.warn(
+          `[resource guard] Waiting up to ${String(waitSeconds)}s. ${error.message}`,
+        );
+        announced = true;
+      }
+      await delay(
+        Math.min(2000, waitSeconds * 250, deadline - performance.now()),
+      );
+      if (performance.now() >= deadline)
+        throw new Error(
+          `Timed out waiting for the heavy slot. ${error.message}`,
+        );
+    }
+  }
 }
 /** Runs only the requested process tree; a resource stop is never a test pass. */
 export async function runGuarded(
@@ -188,9 +232,7 @@ export async function runGuarded(
     throw new Error('Usage: bun scripts/heavy.ts -- <command> [arguments]');
   const nested = Boolean(process.env[tokenVariable]);
   if (nested) await requireResourceGuard(options.port);
-  const slot = nested
-    ? null
-    : await acquireSlot(command.join(' '), options.port);
+  const slot = nested ? null : await waitForSlot(command.join(' '), options);
   const sample = options.sample ?? sampleResources;
   let warned = false;
   const warnOnce = (resources: Resources) => {

@@ -11,3 +11,5 @@ For Solid components, reactive state, Solid dependencies, or frontend verificati
 Use [README.md](README.md) for setup and verification. Keep geometry, measurement, and calculation logic independent of Solid and native adapters.
 
 Run browser tests, native builds, and desktop tests through the guarded commands in [README.md](README.md#verify). Keep the resource guard enabled and browser tests at one worker. On a resource refusal or stop, continue lightweight work and report which checks did not run; retry heavy work only after resources recover.
+
+If another checkout is using the heavy slot, set `BLUEWING_HEAVY_WAIT_SECONDS=120` for the pending command to avoid repeated status checks. This waits only for the slot.

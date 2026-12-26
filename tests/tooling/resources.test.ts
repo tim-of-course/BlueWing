@@ -158,6 +158,31 @@ void test('OS-owned slot excludes competing processes from a different checkout'
     await rm(directory, { recursive: true, force: true });
   }
 });
+void test('opt-in wait acquires a released slot and preserves the child exit code', async () => {
+  const slot = await acquireSlot('first checkout tests', 0);
+  const waiting = job('wait', slot.port);
+  try {
+    await eventually(() => waiting.output().includes('Waiting up to'));
+    assert.equal((await inspectSlot(slot.token, slot.port)).authorized, true);
+  } finally {
+    await slot.close();
+  }
+  assert.equal(await waiting.exited, 7, waiting.output());
+  assert.equal(waiting.output().match(/Waiting up to/g)?.length, 1);
+});
+
+void test('timing out leaves the existing owner in control', async () => {
+  const slot = await acquireSlot('first checkout tests', 0);
+  try {
+    const waiting = job('timeout', slot.port);
+    assert.equal(await waiting.exited, 75, waiting.output());
+    assert.match(waiting.output(), /Timed out/);
+    assert.equal((await inspectSlot(slot.token, slot.port)).authorized, true);
+  } finally {
+    await slot.close();
+  }
+});
+
 void test('memory refusal never starts the child and releases the slot', async () => {
   const directory = await mkdtemp(join(tmpdir(), 'bluewing-guard-'));
   const marker = join(directory, 'started');
