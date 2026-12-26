@@ -1839,16 +1839,23 @@ export function executeCommandOnDraft(
 
 function pruneObjectInputs(project: Project): void {
   for (const assignment of Object.values(project.assignments)) {
-    const members = project.groups[assignment.groupId]?.geometryIds ?? [];
-    assignment.geometryDetails = Object.fromEntries(
-      Object.entries(assignment.geometryDetails ?? {}).filter(([id]) =>
-        members.includes(id),
-      ),
+    // A membership edit must not create empty override maps. Doing so
+    // turns every untouched assignment into a conflicting branch edit.
+    if (!assignment.geometryDetails && !assignment.geometryInputs) continue;
+    const members = new Set(
+      project.groups[assignment.groupId]?.geometryIds ?? [],
     );
-    assignment.geometryInputs = Object.fromEntries(
-      Object.entries(assignment.geometryInputs ?? {}).filter(([id]) =>
-        members.includes(id),
-      ),
-    );
+    if (assignment.geometryDetails)
+      assignment.geometryDetails = Object.fromEntries(
+        Object.entries(assignment.geometryDetails).filter(([id]) =>
+          members.has(id),
+        ),
+      );
+    if (assignment.geometryInputs)
+      assignment.geometryInputs = Object.fromEntries(
+        Object.entries(assignment.geometryInputs).filter(([id]) =>
+          members.has(id),
+        ),
+      );
   }
 }

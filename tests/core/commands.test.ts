@@ -234,6 +234,42 @@ void test('partial memberships are ordered, retryable and keep unrelated members
   assert.throws(() => executeCommand(replay, update([])), /add or remove/);
 });
 
+void test('adding group members leaves assignment inputs untouched and removal prunes only their overrides', () => {
+  const initial = drawing();
+  const next = executeCommand(initial, {
+    name: 'geometry.put',
+    payload: { ...initial.geometries.wall, id: 'second' },
+  }).project;
+  const applied = executeCommand(next, {
+    name: 'assignment.put',
+    payload: {
+      id: 'finish',
+      groupId: 'walls',
+      recipeId: 'wall-area',
+      inputs: { height: 8, layers: 2 },
+      allowances: {},
+    },
+  }).project;
+  const result = executeCommand(applied, {
+    name: 'group.updateMembers',
+    payload: { id: 'walls', add: ['second'] },
+  }).project;
+  assert.deepEqual(result.assignments, applied.assignments);
+  const finish = result.assignments.finish;
+  assert.ok(finish);
+  finish.geometryInputs = { wall: { height: 10 }, second: { height: 12 } };
+  const reduced = executeCommand(result, {
+    name: 'group.updateMembers',
+    payload: { id: 'walls', remove: ['wall'] },
+  }).project;
+  assert.ok(reduced.assignments.finish);
+  assert.deepEqual(reduced.assignments.finish.geometryInputs, {
+    second: { height: 12 },
+  });
+  assert.equal(reduced.assignments.finish.geometryDetails, undefined);
+  assert.deepEqual(finish.geometryInputs.wall, { height: 10 });
+});
+
 void test('deletion cascades memberships but deleting groups retains geometry', () => {
   const project = drawing();
   const deleted = executeCommand(project, {
