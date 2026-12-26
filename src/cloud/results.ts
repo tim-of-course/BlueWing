@@ -4,7 +4,7 @@ import { readModelImage } from './model-packet';
 
 export type OutputBlock =
   | { type: 'text'; text: string }
-  | { type: 'image'; mimeType: 'image/png'; data: string };
+  | { type: 'image'; mimeType: 'image/png' | 'image/jpeg'; data: string };
 export interface Prepared {
   version: 1;
   review?: Record<string, unknown>;
@@ -90,7 +90,9 @@ export async function formatJobs<T extends Job | ModelUpdate>(
       } else if (task.kind === 'image') {
         total += bytes.byteLength;
         if (total > 8_000_000)
-          throw new OutputLimit('Request smaller crops or fewer images.');
+          throw new OutputLimit(
+            'Request smaller crops, fewer images, or use jpegQuality for scans.',
+          );
         content.push(
           text({
             ...meta,
@@ -108,7 +110,12 @@ export async function formatJobs<T extends Job | ModelUpdate>(
             ],
             ...frame(task.bounds, task.dimension),
           }),
-          { type: 'image', mimeType: 'image/png', data: base64(bytes) },
+          {
+            type: 'image',
+            mimeType:
+              task.jpegQuality === undefined ? 'image/png' : 'image/jpeg',
+            data: base64(bytes),
+          },
         );
       } else {
         const data: unknown = JSON.parse(new TextDecoder().decode(bytes));

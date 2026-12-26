@@ -99,6 +99,7 @@ export interface SheetTask {
   sheet: Sheet;
   bounds: Box;
   dimension: number;
+  jpegQuality?: number;
   mode: 'plan' | 'combined' | 'takeoff';
   overlay?: Overlay;
 }

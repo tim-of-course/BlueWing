@@ -116,7 +116,9 @@ async function perform(task: ComputeTask, size: number) {
       scale,
     );
   }
-  return canvas.encode('png');
+  return task.jpegQuality === undefined
+    ? canvas.encode('png')
+    : canvas.encode('jpeg', task.jpegQuality);
 }
 port.on(
   'message',

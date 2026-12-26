@@ -61,6 +61,13 @@ try {
     run('sheet_text', { compute: 'device', sheetId: 'sheet' }),
   ]);
   assert.equal(a.meta.source, 'helper');
+  const jpeg = await run('sheet_render', {
+    regions: [{ ...regions[0], jpegQuality: 82 }],
+    compute: 'device',
+  });
+  assert.equal(jpeg.meta.source, 'helper');
+  assert.equal(jpeg.content[1].mimeType, 'image/jpeg');
+  assert.ok(jpeg.image.startsWith('/9j/'));
   assert.equal(b.source, 'helper');
   assert.match(b.data.text, /FLOOR PLAN/);
   const locations = await run('sheet_find', {

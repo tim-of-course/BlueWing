@@ -85,10 +85,14 @@ async function execute(
     paintOverlay(ctx, task.overlay, scale);
   }
   const blob = await new Promise<Blob>((resolve, reject) => {
-    canvas.toBlob((value) => {
-      if (value) resolve(value);
-      else reject(new Error('Encoding failed'));
-    }, 'image/png');
+    canvas.toBlob(
+      (value) => {
+        if (value) resolve(value);
+        else reject(new Error('Encoding failed'));
+      },
+      task.jpegQuality === undefined ? 'image/png' : 'image/jpeg',
+      (task.jpegQuality ?? 85) / 100,
+    );
   });
   return new Uint8Array(await blob.arrayBuffer());
 }

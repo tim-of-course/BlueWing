@@ -93,6 +93,13 @@ try {
   assert.equal(one.meta.source, 'local');
   assert.equal(two.meta.source, 'local');
   assert.ok(two.image === one.image);
+  const jpeg = await run(client, 'sheet_render', {
+    regions: [{ ...regions[0], jpegQuality: 82 }],
+    compute: 'device',
+  });
+  assert.equal(jpeg.meta.source, 'local');
+  assert.equal(jpeg.content[1].mimeType, 'image/jpeg');
+  assert.ok(jpeg.image.startsWith('/9j/'));
   assert.equal(find.sheets[0].matches.length, 1);
   assert.equal(find.sheets[0].source, 'local');
   const publicResult = await run(client, 'sheet_render', {

@@ -29,11 +29,38 @@ interface RenderInput {
   source: string | null;
   task: ComputeTask;
 }
+// Check the dimensions in the encoder's JPEG frame header without decoding
+// the image in a Worker. Canvas produces baseline or progressive JPEGs.
+function jpeg(view: DataView, width: number, height: number) {
+  if (
+    view.byteLength < 20 ||
+    view.getUint16(0) !== 0xffd8 ||
+    view.getUint16(view.byteLength - 2) !== 0xffd9
+  )
+    return false;
+  for (let i = 2; i + 9 < Math.min(view.byteLength, 65536);) {
+    if (view.getUint8(i) !== 255) return false;
+    const marker = view.getUint8(i + 1);
+    const length = view.getUint16(i + 2);
+    if (length < 2 || i + 2 + length > view.byteLength) return false;
+    if (marker >= 0xc0 && marker <= 0xc2)
+      return (
+        length >= 8 &&
+        view.getUint16(i + 5) === height &&
+        view.getUint16(i + 7) === width
+      );
+    if (marker === 0xda) return false;
+    i += length + 2;
+  }
+  return false;
+}
 function valid(bytes: ArrayBuffer, task: ComputeTask | ModelUpdate['task']) {
   if (bytes.byteLength > 8_000_000) return false;
   if (task.kind === 'image') {
     const expected = frame(task.bounds, task.dimension);
     const view = new DataView(bytes);
+    if (task.jpegQuality !== undefined)
+      return jpeg(view, expected.width, expected.height);
     return (
       bytes.byteLength >= 32 &&
       view.getUint32(0) === 0x89504e47 &&

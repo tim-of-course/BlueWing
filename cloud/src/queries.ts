@@ -571,6 +571,8 @@ function prepareOne(
   if (job.task.kind === 'text' && args.needle !== undefined)
     job.task.needle = str(args.needle, 'search string');
   if (job.task.kind === 'text' && args.titleBlock) job.task.titleBlock = true;
+  if (job.task.kind === 'image' && args.jpegQuality !== undefined)
+    job.task.jpegQuality = integer(args.jpegQuality, 'jpegQuality', 50, 95);
   if (
     job.task.kind === 'image' &&
     (mode !== 'plan' || showSheetAnnotations || highlightIds.length)

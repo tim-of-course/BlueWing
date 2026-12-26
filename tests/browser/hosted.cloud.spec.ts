@@ -143,6 +143,12 @@ test('signed-in editor, browser device, MCP, live sync and reopen share the same
     caption: 'Review the floor plan',
   });
   expect(render.source).toBe('web');
+  expect(
+    await mcp('sheet_render', {
+      regions: [{ ...region, jpegQuality: 82 }],
+      compute: 'device',
+    }),
+  ).toMatchObject({ source: 'web', pixelToPage: render.pixelToPage });
   await expect(page.getByText(/Review the floor plan/).first()).toBeVisible();
   await page.getByRole('button', { name: 'Swap to agent view' }).click();
   await page.getByRole('button', { name: 'Return to your view' }).click();

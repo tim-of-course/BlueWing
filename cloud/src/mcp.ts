@@ -77,6 +77,14 @@ const region = {
   sheetId: key,
   bounds: rectangle.optional(),
   maxDimension: z.int().min(64).max(4096).optional(),
+  jpegQuality: z
+    .int()
+    .min(50)
+    .max(95)
+    .optional()
+    .describe(
+      'Use a smaller JPEG for scans and photos, e.g. 82. Omit for lossless PNG.',
+    ),
   mode: modes.optional(),
   highlightIds: z.array(key).max(500).optional(),
   showSheetAnnotations: z.boolean().optional(),
@@ -505,7 +513,7 @@ function createServer(
   );
   tool(
     'sheet_render',
-    'Return 1–6 exact PDF crops with PNGs and inverse transforms. Set maxDimension to the desired longest pixel edge (default 1536). Bounds are page coordinates. Omit bounds for a full page. Use mode combined for takeoff overlays.',
+    'Return 1–6 exact PDF crops with pixel transforms. Set maxDimension for the longest edge (default 1536). Omit bounds for a full page. Use combined for overlays. Keep PNG for linework, or set jpegQuality for scans.',
     {
       ...target,
       ...placement,
