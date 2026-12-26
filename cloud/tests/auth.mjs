@@ -133,6 +133,20 @@ assert.equal(
   !draft,
 );
 assert.ok(descriptors.some((t) => t.name === 'work_edit'));
+const worker = await connect(
+  token.access_token,
+  new URL(endpoint + '?profile=trace'),
+);
+try {
+  const available = (await worker.listTools()).tools.map((t) => t.name);
+  assert.ok(available.includes('work_edit'));
+  assert.ok(
+    !available.includes('work_submit') && !available.includes('project_edit'),
+  );
+  assert.equal((await call(worker, 'project_read')).projectId, project.id);
+} finally {
+  await worker.close();
+}
 console.log(
   'OAuth metadata, dynamic registration, consent, PKCE and project scope verified.',
 );

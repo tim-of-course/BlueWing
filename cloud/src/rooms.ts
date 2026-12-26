@@ -46,6 +46,7 @@ import {
   checkWorkArea,
   requireWork,
   reviewPatch,
+  splitGrid,
   submission,
   type Address,
   type Submission,
@@ -402,17 +403,34 @@ export class ProjectRoom extends DurableObject<Env> {
       return reply;
     });
   }
-  start(actor: Actor, operationId: string, requests: Fields[], queue?: string) {
+  start(
+    actor: Actor,
+    operationId: string,
+    plan: Fields[] | Fields,
+    queue?: string,
+    expectedRevision?: number,
+  ) {
     return this.ledger.run(async () => {
       this.checkPause(actor);
       const projectId = this.ledger.session.observation.projectId;
       await checkWriter(this.env, actor, projectId, 'draft');
       const op = await operation(actor, operationId, {
-        start: requests,
+        start: plan,
         queue,
+        expectedRevision,
       });
       const existing = this.ledger.replay(op) as Work[] | undefined;
       if (existing) return existing;
+      const revision = this.ledger.session.observation.expectedRevision;
+      requireThat(
+        expectedRevision === undefined || expectedRevision === revision,
+        409,
+        'The live project changed before work started. Review the current plan.',
+        { revision },
+      );
+      const requests = Array.isArray(plan)
+        ? plan
+        : splitGrid(this.ledger, plan);
       const open = active(this.ledger);
       requireThat(
         requests.length > 0 &&

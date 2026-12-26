@@ -5,7 +5,15 @@ import type { Project, Geometry, Sheet } from '../../src/core/types';
 import type { Box } from '../../src/cloud/jobs';
 import { sheetBounds } from './queries';
 import { takeoffProject } from '../../src/core/takeoffs';
-import { now, requireThat, str, uid, type Actor, type Fields } from './common';
+import {
+  integer,
+  now,
+  requireThat,
+  str,
+  uid,
+  type Actor,
+  type Fields,
+} from './common';
 import type { Ledger } from './ledger';
 import type { Ticket } from './queue';
 import { referencedTargets, dependencySignature } from './dependencies';
@@ -19,6 +27,8 @@ export interface Work {
   takeoffId: string;
   sheetId?: string;
   bounds?: Box;
+  /** Optional extra visual context. This never enlarges write authority. */
+  viewBounds?: Box;
   scope: string;
   baseRevision: number;
   created: number;
@@ -88,6 +98,67 @@ export function requireWork(
   );
   return work;
 }
+/** Compute common cuts once, on the same project version that will own the
+ * assignments. Adjacent agents must never guess one another's boundaries. */
+export function splitGrid(ledger: Ledger, grid: Fields): Fields[] {
+  const sheetId = str(grid.sheetId, 'sheetId');
+  const sheet = ledger.session.sheetInfo(sheetId);
+  requireThat(sheet, 404, 'Sheet not found');
+  const rows = integer(grid.rows, 'rows', 1, 32);
+  const columns = integer(grid.columns, 'columns', 1, 32);
+  requireThat(rows * columns <= 32, 400, 'Choose up to 32 grid cells.');
+  const margin = grid.margin ?? 0;
+  requireThat(
+    typeof margin === 'number' && Number.isFinite(margin) && margin >= 0,
+    400,
+    'Use a nonnegative margin in page units.',
+  );
+  const area = sheetBounds(grid.bounds, sheet);
+  const cuts = (start: number, length: number, n: number) =>
+    Array.from({ length: n + 1 }, (_, i) =>
+      i === n ? start + length : start + (length * i) / n,
+    );
+  const xs = cuts(area.x, area.width, columns);
+  const ys = cuts(area.y, area.height, rows);
+  const cells: Fields[] = [];
+  for (const [r, y] of ys.slice(0, -1).entries()) {
+    for (const [c, x] of xs.slice(0, -1).entries()) {
+      const right = xs[c + 1],
+        bottom = ys[r + 1];
+      requireThat(
+        right !== undefined && bottom !== undefined && right > x && bottom > y,
+        400,
+        'This area is too small for the requested grid.',
+      );
+      const bounds = { x, y, width: right - x, height: bottom - y };
+      requireThat(
+        x + bounds.width === right && y + bounds.height === bottom,
+        400,
+        'Use rounded page coordinates for this grid.',
+      );
+      const left = Math.max(0, x - margin),
+        top = Math.max(0, y - margin);
+      cells.push({
+        sheetId,
+        takeoffId: grid.takeoffId,
+        scope: grid.scope,
+        agent: 'Row ' + String(r + 1) + ' Column ' + String(c + 1),
+        bounds,
+        ...(margin
+          ? {
+              viewBounds: {
+                x: left,
+                y: top,
+                width: Math.min(sheet.width, right + margin) - left,
+                height: Math.min(sheet.height, bottom + margin) - top,
+              },
+            }
+          : {}),
+      });
+    }
+  }
+  return cells;
+}
 export function allocate(
   ledger: Ledger,
   actor: Actor,
@@ -134,6 +205,9 @@ export function allocate(
     takeoffId,
     ...(sheetId ? { sheetId } : {}),
     ...(bounds ? { bounds } : {}),
+    ...(input.viewBounds && sheet
+      ? { viewBounds: sheetBounds(input.viewBounds, sheet) }
+      : {}),
     scope,
     baseRevision: session.observation.expectedRevision,
     created: now(),

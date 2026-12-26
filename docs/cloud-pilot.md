@@ -46,6 +46,18 @@ If the personal helper is connected and busy, small jobs in automatic mode can q
 
 Treat every enrolled machine as able to see and influence the results it produces. Team helpers are opt-in on every request. Client results are never written into the shared render cache. All edits, including local MCP edits, go through the same authoritative revision checks. No device runs code provided by the AI.
 
+### Select a smaller tool list
+
+Use the main `/mcp` endpoint for the complete authorized set. For a desktop connection or another client that preserves URL queries, append one profile to the remote or loopback address. This can reduce discovery traffic when a parent starts many subagents. A host that already defers tool discovery may see little difference. The profile is a convenience, never an access control. Use the underlying connection key or OAuth grant to enforce read, proposal or edit permissions.
+
+| Address suffix       | Intended use                                                                                      |
+| -------------------- | ------------------------------------------------------------------------------------------------- |
+| `/mcp?profile=plans` | Screen pages, locate details and return plan evidence.                                            |
+| `/mcp?profile=trace` | Pick up assignments, inspect details, check command schemas, edit private drafts and review them. |
+| `/mcp?profile=lead`  | Allocate, watch, review and submit work, check quantities and respond in Wingman.                 |
+
+In a profile, the client may omit `projectId` **only for a credential bound to one project**. An explicit mismatched ID fails. Keep passing each worker's `workId`. Use the main MCP URL to register an OAuth connector. Keep the full endpoint if the connector cannot preserve a query string or prompt for separate connections.
+
 ### Spend fewer calls before buying faster renders
 
 - **Screen the set.** Start with `sheet_search` and up to eight phrases. It scans 12 sheets by default, up to 32, using sheet names and the first 12,000 characters of embedded text per page. It returns matches, short excerpts and a `review` list for missing or truncated text. Follow `next` as the next `offset` and pin `revision`. Use `matchAll` to require every term. First-time searches can use a job per page. Later searches reuse extracted text even when the terms change. For current helpers, one network message can carry up to eight full-page text jobs. The helper uses one slot for that group and retains its individual page results. A device decline or an older installation keeps the normal single-page route available.
@@ -92,6 +104,29 @@ The coordinator calls `project_list` and `project_read`. `project_list` and `lib
 3. Use `command_guide` for payloads and `library_read` for standard sizes and assemblies. Pass the workspace ID on every relevant read and write. Preview changes before `work_edit`. To share an existing group, use `group.updateMembers` with the group `id` and only the `add` or `remove` IDs. Use `group.members` only to replace the entire list. Assignments and group settings are checked again before merging. Batch related commands in one save, with the exact workspace revision and unique `operationId`. Reuse that ID with identical arguments on a transport retry. Refresh after a conflict. Do not retry stale content under a new ID.
 4. Run `work_review` and resolve dependency conflicts or duplicate warnings. Include `quantities: true` to see the change in materials and diagnostics against the current live project. Check for incomplete results. Use the returned live revision for `expectedLiveRevision` when paging or submitting that reviewed proposal. Use `rejectDuplicates` to block potential double counts. For independent scopes, `work_submit` can process up to 32 submissions, with up to six in flight when `parallel` is true. Commits serialize at the project. Every report is individual. A sibling failure leaves successful commits intact.
 5. Retain conflicts for inspection or `work_discard` unneeded work to release the claim. Use `project_edit` for a short direct live change when a workspace adds no value. Agents cannot globally undo a colleague's work. Recalculate the final totals against the committed live revision before reporting them.
+
+### Divide one sheet automatically
+
+Pass `grid` in place of `agents` on `work_start`. This example creates twelve areas in row order. Use the real IDs, a new operation ID and the current live revision. Omit `expectedRevision` to start at the latest saved revision.
+
+```json
+{
+  "projectId": "PROJECT-ID",
+  "operationId": "UNIQUE-START-ID",
+  "expectedRevision": 3,
+  "queue": "Level one",
+  "grid": {
+    "sheetId": "partitions",
+    "takeoffId": "main",
+    "scope": "Interior partitions",
+    "columns": 4,
+    "rows": 3,
+    "margin": 24
+  }
+}
+```
+
+The grid covers the full sheet or a `grid.bounds` rectangle. Choose at most 32 cells per call. `bounds` defines responsibility. With a positive `margin`, `viewBounds` adds surrounding context for `sheet_inspect` and `sheet_render`, clipped to the page. The margin is in page units, with 72 per inch of paper. Use the whole trace's bounding box center to choose its owner. Adjacent workers should never count a shared wall twice.
 
 ### Keep a smaller pool of agents busy
 

@@ -5,6 +5,7 @@ import {
   type ServerResponse,
 } from 'node:http';
 import type { DeviceRequest } from '../../../src/cloud/jobs';
+import { isToolProfile } from '../../../src/cloud/tool-profiles';
 import {
   formatJobs,
   OutputLimit,
@@ -123,10 +124,15 @@ async function serve(
 ) {
   const { projectId, models } = connection;
   res.setHeader('cache-control', 'no-store');
+  const path = req.url ?? '';
   if (
     req.headers.host !== local + ':' + String(req.socket.localPort) ||
     req.headers.origin !== undefined ||
-    req.url !== '/mcp'
+    !(
+      path === '/mcp' ||
+      (path.startsWith('/mcp?profile=') &&
+        isToolProfile(path.slice('/mcp?profile='.length)))
+    )
   ) {
     res.writeHead(403).end();
     return;
@@ -180,7 +186,7 @@ async function serve(
       base.workId + ':' + String(base.project.revision),
     );
   const relay = async (payload: typeof body | string = body) => {
-    const response = await fetch(origin + '/mcp', {
+    const response = await fetch(origin + path, {
       method: 'POST',
       headers,
       body: payload,

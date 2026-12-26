@@ -47,11 +47,11 @@ export class LocalModels {
     const args = call?.params?.arguments;
     if (
       call?.method !== 'tools/call' ||
-      args?.projectId !== this.projectId ||
+      (args?.projectId !== undefined && args.projectId !== this.projectId) ||
       !['estimate', 'construction_render'].includes(call.params?.name ?? '')
     )
       return;
-    return this.entries.get(args.workId ?? '') ?? this.entries.get('');
+    return this.entries.get(args?.workId ?? '') ?? this.entries.get('');
   }
   private remember(workId: string, project: Project) {
     if (project.id !== this.projectId) throw new Error('Mismatched project');

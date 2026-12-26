@@ -54,9 +54,49 @@ try {
     409,
   );
   assert.equal((await run('activity')).work.length, 0);
-  const { work } = await start([0, 1, 2, 3].map(claim));
+  const division = {
+    operationId: uuid(),
+    expectedRevision: 1,
+    grid: {
+      sheetId: 'sheet',
+      takeoffId: 'main',
+      scope: 'Partitions',
+      rows: 2,
+      columns: 2,
+      margin: 18,
+    },
+  };
+  for (const args of [
+    { operationId: uuid() },
+    { ...division, agents: [claim(0)] },
+    { ...division, grid: { ...division.grid, columns: 17 } },
+    { ...division, grid: { ...division.grid, scope: '*' } },
+  ])
+    assert.equal((await run('work_start', args, true)).status, 400);
+  assert.equal(
+    (await run('work_start', { ...division, expectedRevision: 0 }, true))
+      .status,
+    409,
+  );
+  assert.equal((await run('activity')).work.length, 0);
+  const assigned = await run('work_start', division);
+  const { work } = assigned;
   assert.equal(work.length, 4);
   assert.deepEqual(work[2].bounds, claim(2).bounds);
+  assert.deepEqual(work[0].viewBounds, { x: 0, y: 0, width: 324, height: 216 });
+  assert.deepEqual(work[3].viewBounds, {
+    x: 288,
+    y: 180,
+    width: 324,
+    height: 216,
+  });
+  const detail = await run('sheet_render', {
+    workId: work[3].workId,
+    regions: [
+      { sheetId: 'sheet', bounds: work[3].viewBounds, maxDimension: 512 },
+    ],
+  });
+  assert.ok(detail.image.startsWith('iVBOR'));
   assert.equal(
     (await start([{ ...claim(0), scope: '*', bounds: undefined }], true))
       .status,
@@ -214,8 +254,51 @@ try {
     409,
   );
   await run('work_discard', { workId, operationId: uuid() });
+  assert.deepEqual(await run('work_start', division), assigned);
+  assert.equal((await run('activity')).work.length, 0);
+  const queue = 'Inspect';
+  const { work: cells } = await run('work_start', {
+    queue,
+    operationId: uuid(),
+    expectedRevision: 6,
+    grid: {
+      ...division.grid,
+      columns: 3,
+      rows: 1,
+      margin: 32,
+      bounds: { x: 128.75, y: 22, width: 401, height: 196 },
+    },
+  });
+  const picks = await Promise.all(
+    cells.map((_, i) =>
+      run('work_next', {
+        queue,
+        worker: 'Estimator ' + i,
+        operationId: uuid(),
+      }),
+    ),
+  );
+  assert.equal(cells.length, 3);
+  assert.equal(cells[0].bounds.x, 128.75);
+  assert.equal(cells[2].bounds.x + cells[2].bounds.width, 529.75);
+  for (const [index, cell] of cells.entries()) {
+    if (index > 0) {
+      const previous = cells[index - 1].bounds;
+      assert.equal(previous.x + previous.width, cell.bounds.x);
+    }
+    const { assignment } = picks.find(
+      ({ assignment }) => assignment.workId === cell.workId,
+    );
+    assert.deepEqual(assignment.viewBounds, cell.viewBounds);
+    await run('work_discard', {
+      workId: assignment.workId,
+      operationId: uuid(),
+      attempt: assignment.attempt,
+      expectedRevision: 0,
+    });
+  }
   console.log(
-    'Four regions shared one page. Verified seam ownership, cross-boundary wall, atomic edit rollback, membership and release.',
+    'Automatic 2 by 2 grid and fractional subregion queue passed. Margins, seam ownership, atomic edits, stale claims and replay verified.',
   );
 } finally {
   await client?.close();
