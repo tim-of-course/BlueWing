@@ -137,6 +137,15 @@ try {
   const cache = await call(restricted, 'sheet_render', crop('cloud'));
   assert.equal(cache.meta.source, 'cache');
   assert.equal(cache.image, first.image);
+  for (const compute of ['device', 'team']) {
+    const unavailable = await call(
+      restricted,
+      'sheet_render',
+      crop(compute),
+      true,
+    );
+    assert.equal(unavailable.status, 503);
+  }
   assert.equal(await cap(), before + 1);
   bridge = await openLoopback(projectId, localKey.token);
   const direct = await connect(localKey.token, bridge.endpoint);

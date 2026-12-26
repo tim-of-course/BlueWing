@@ -217,6 +217,13 @@ export async function sourceProjects(env: Env, projectId: string, jobs: Job[]) {
   );
   return new Map(files.results.map((row) => [row.id, row]));
 }
+async function preferred(env: Env, orgId: string) {
+  const shard = parseInt((await hash(orgId)).slice(0, 2), 16) % 2;
+  return {
+    host: env.RENDER.getByName('render-' + String(shard)),
+    spare: 1 - shard,
+  };
+}
 export async function compute(
   env: Env,
   actor: Actor,
@@ -282,6 +289,13 @@ export async function compute(
   }
   // A restricted key can reuse an authorized cached result. It must not
   // start paid work, including explicit cloud requests and helper retries.
+  if (actor.noCloudJobs === 1 && cacheable(task)) {
+    // The original caller may have received its response before R2 finishes
+    // publishing the bytes. This read-only RPC can never start a renderer.
+    const { host } = await preferred(env, actor.orgId);
+    const hot = await host.cached(key).catch(() => undefined);
+    if (hot) return hot;
+  }
   requireThat(
     actor.noCloudJobs === 0,
     403,
@@ -297,10 +311,9 @@ export async function compute(
   );
   // Keep the organization's PDFs and quantity jobs on one warm instance.
   // Document identity is still part of the render and PDFium cache keys.
-  const shard = parseInt((await hash(actor.orgId)).slice(0, 2), 16) % 2;
-  const render = env.RENDER.getByName('render-' + String(shard));
+  const { host, spare } = await preferred(env, actor.orgId);
   return unwrap(
-    await render.render(
+    await host.render(
       {
         key,
         source,
@@ -308,7 +321,7 @@ export async function compute(
         orgId: actor.orgId,
         characters: serialized.length,
       },
-      1 - shard,
+      spare,
     ),
   );
 }
@@ -529,17 +542,19 @@ export class RenderHost extends DurableObject<Env> {
     if (cacheable(input.task)) this.remember(input.key, result.bytes);
     return result;
   }
+  cached(key: string): Computed | undefined {
+    const hot = this.recent.get(key);
+    if (!hot) return;
+    if (hot.until > Date.now()) return { source: 'cache', bytes: hot.bytes };
+    this.recent.delete(key);
+    this.recentBytes -= hot.bytes.byteLength;
+  }
   render(input: RenderInput, spare?: number): Promise<Outcome<Computed>> {
     return attempt(() => {
       const prior = this.inflight.get(input.key);
       if (prior) return prior;
-      const hot = this.recent.get(input.key);
-      if (hot) {
-        if (hot.until > Date.now())
-          return { source: 'cache' as const, bytes: hot.bytes };
-        this.recent.delete(input.key);
-        this.recentBytes -= hot.bytes.byteLength;
-      }
+      const hot = this.cached(input.key);
+      if (hot) return hot;
       const local = this.inflight.size - this.forwarded;
       const spill = spare !== undefined && local >= 16;
       requireThat(
