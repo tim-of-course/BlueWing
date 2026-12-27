@@ -31,6 +31,9 @@ uuid = { version = "1", features = ["v4"] }
 mime_guess = "2"
 percent-encoding = "2"
 
+[dev-dependencies]
+tauri = { version = "2.11.5", features = ["test"] }
+
 [features]
 default = ["custom-protocol"]
 custom-protocol = ["tauri/custom-protocol"]
