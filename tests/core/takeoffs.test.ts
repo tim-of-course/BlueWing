@@ -920,7 +920,11 @@ void test('selection deletes prune memberships before reads and recreation, with
     assert.deepEqual(data[2].groups.other?.geometryIds, []);
     assert.deepEqual(result.project.assignments.a?.geometryInputs, { z: {} });
     assert.deepEqual(result.project.assignments.a.geometryDetails, { y: {} });
-    assert.deepEqual(result.project.takeoffs.main?.owned.geometries, [
+    assert.equal(
+      required(result.project.takeoffs.main).owned.geometries,
+      undefined,
+    );
+    assert.deepEqual(Object.keys(takeoffProject(result.project).geometries), [
       'y',
       'z',
       'g',
@@ -957,8 +961,12 @@ void test('selection copies can copy an earlier result and keep the failing chil
     name: 'batch',
     payload: { commands: [...commands, { name: 'takeoff.inspect' }] },
   });
-  const data = result.data as { takeoff: typeof initial.takeoffs.main }[];
-  assert.deepEqual(data[2]?.takeoff?.owned.geometries, [
+  const data = result.data as {
+    takeoff: typeof initial.takeoffs.main;
+    geometries: typeof initial.geometries;
+  }[];
+  assert.equal(required(required(data[2]).takeoff).owned.geometries, undefined);
+  assert.deepEqual(Object.keys(required(data[2]).geometries), [
     'g',
     'first',
     'second',
