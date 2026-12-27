@@ -1,6 +1,8 @@
 // Exercise the same two transports as a T3 agent, including image blocks.
 import assert from 'node:assert/strict';
+import { once } from 'node:events';
 import { mkdtempSync, writeFileSync, rmSync, rmdirSync } from 'node:fs';
+import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { Client } from '@modelcontextprotocol/client';
@@ -11,9 +13,44 @@ const owner = new Pilot();
 await owner.login();
 const folder = mkdtempSync(join(tmpdir(), 'bluewing-stdio-'));
 const config = join(folder, 'connection.json');
+const transport = () =>
+  new StdioClientTransport({
+    command: process.execPath,
+    args: [resolve(process.argv[2] ?? 'cloud/scripts/mcp-stdio.mjs'), config],
+  });
+async function rateLimit() {
+  let calls = 0;
+  const server = createServer((_, response) => {
+    calls++;
+    response.writeHead(429, { 'retry-after': '60' });
+    response.end('private diagnostic');
+  });
+  const limited = new Client({ name: 'rate-limit-check', version: '1' });
+  try {
+    server.listen(0, '127.0.0.1');
+    await once(server, 'listening');
+    const url = 'http://127.0.0.1:' + server.address().port + '/mcp';
+    writeFileSync(config, JSON.stringify({ url, token: 'bwm_test' }), {
+      mode: 0o600,
+      flag: 'wx',
+    });
+    await assert.rejects(limited.connect(transport()), (error) => {
+      assert.match(error.message, /Wait 60 seconds.*same operation ID/);
+      assert.doesNotMatch(error.message, /private diagnostic/);
+      assert.equal(error.data.retryAfterSeconds, 60);
+      return true;
+    });
+    assert.equal(calls, 1);
+  } finally {
+    server.close();
+    await limited.close();
+    rmSync(config, { force: true });
+  }
+}
 const client = new Client({ name: 'bluewing-stdio-test', version: '1' });
 let credential;
 try {
+  await rateLimit();
   const { id: projectId } = await owner.create(
     'Stdio test ' + uuid().slice(0, 6),
   );
@@ -43,11 +80,7 @@ try {
       flag: 'wx',
     },
   );
-  const transport = new StdioClientTransport({
-    command: process.execPath,
-    args: [resolve(process.argv[2] ?? 'cloud/scripts/mcp-stdio.mjs'), config],
-  });
-  await client.connect(transport);
+  await client.connect(transport());
   const [tools, access, render] = await Promise.all([
     client.listTools(),
     call(client, 'project_list'),

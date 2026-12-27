@@ -36,6 +36,24 @@ const remote = new StreamableHTTPClientTransport(target, {
   fetch: (input, init) => fetch(input, { ...init, redirect: 'error' }),
 });
 const reply = (message) => host.send(message).catch(() => remote.close());
+function failure(error) {
+  // Never echo an HTTP body or a URL into the agent's conversation.
+  const status = error.status ?? error.data?.status ?? error.code;
+  if (status === 429)
+    return {
+      code: -32000,
+      message:
+        'Bluewing request limit reached. Wait 60 seconds, then retry the same request. Keep the same operation ID for writes.',
+      data: { status, retryAfterSeconds: 60 },
+    };
+  return {
+    code: -32603,
+    message:
+      status === 401 || status === 403
+        ? 'Bluewing denied access. Check the project connection key.'
+        : 'Bluewing MCP request failed. Check connectivity and retry writes with the same operation ID.',
+  };
+}
 remote.onmessage = (message) => {
   if (message.result?.protocolVersion)
     remote.setProtocolVersion(message.result.protocolVersion);
@@ -44,17 +62,10 @@ remote.onmessage = (message) => {
 host.onmessage = (message) => {
   void remote.send(message).catch((error) => {
     if (message.id === undefined || !message.method) return;
-    const status = error.status ?? error.code;
     void reply({
       jsonrpc: '2.0',
       id: message.id,
-      error: {
-        code: -32603,
-        message:
-          status === 401 || status === 403
-            ? 'Bluewing denied access. Check the project connection key.'
-            : 'Bluewing MCP request failed. Check connectivity and retry writes with the same operation ID.',
-      },
+      error: failure(error),
     });
   });
 };
