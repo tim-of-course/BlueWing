@@ -34,6 +34,8 @@ For a hosted AI app, use `https://bluewing-pilot.tjceight.workers.dev/mcp` as a 
 
 In the estimator interface branch, [Start with Wingman](estimator-review.md#start-with-wingman) guides the user through project selection, connection and a test reply. The browser test uses a temporary OAuth client to read and answer a message in a fresh project. It cannot verify individual subscription entitlements.
 
+For an AI with shell access, choose [Terminal AI](terminal-ai.md). Approve one computer for one project, then use the CLI without installing a provider plugin.
+
 ### What an AI subscription buys
 
 The model runs in the chosen AI client. Bluewing serves tools and stores work, with no inference calls, token resale or background scheduler. Parallelism, model usage, tool permissions and how long an agent can keep running depend on the client. A helper standing by does not spend model tokens. A tool result can be sent to that client's model provider even when rendered locally.

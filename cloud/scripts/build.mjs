@@ -36,6 +36,10 @@ for (const name of [
   contents[name] = new Uint8Array(readFileSync(resolve(renderer, name)));
 }
 writeFileSync(resolve(staged, 'bluewing-device.zip'), zipSync(contents));
+copyFileSync(
+  resolve(root, 'cloud/cli/bluewing-cloud.mjs'),
+  resolve(staged, 'bluewing-cloud.mjs'),
+);
 copyFileSync(resolve(root, 'cloud/headers'), resolve(staged, '_headers'));
 // Vite clears its output first. Keep the directory being watched by local
 // Wrangler intact on Windows, then retire obsolete hashed asset files.

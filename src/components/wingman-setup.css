@@ -175,3 +175,25 @@
     font-size: 16px;
   }
 }
+
+.terminal-setup {
+  display: grid;
+  gap: 12px;
+  grid-template-columns: minmax(0, 1fr);
+}
+.terminal-setup label {
+  display: flex;
+  align-items: center;
+}
+.terminal-setup output {
+  font-size: 21px;
+  letter-spacing: 2px;
+  font-family: monospace;
+  color: #acd4ff;
+}
+@media (max-width: 420px) {
+  .wingman-setup .setup-apps {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+  }
+}

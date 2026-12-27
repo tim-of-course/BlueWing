@@ -29,6 +29,7 @@ import {
   type Env,
 } from './common';
 import { unwrap } from './ledger';
+import { terminalApi, pairingApi } from './terminal';
 import { provider } from './oauth';
 export { ProjectRoom, WorkRoom } from './rooms';
 export { RenderHost } from './compute';
@@ -75,6 +76,7 @@ async function api(request: Request, env: Env, url: URL) {
   const path = url.pathname;
   const method = request.method;
   const bearer = request.headers.get('authorization');
+  if (path.startsWith('/api/terminal/')) return terminalApi(env, request, path);
   const device = !!bearer;
   if (!device) sameSite(request);
   if (!device && path === '/api/login' && method === 'POST')
@@ -94,6 +96,7 @@ async function api(request: Request, env: Env, url: URL) {
   const actor = device
     ? await authenticate(env, 'token', bearer.replace(/^Bearer /i, ''))
     : await session(env, request);
+  requireThat(!actor.terminal, 403, 'Use the MCP endpoint');
   const member =
     action === 'live'
       ? url.searchParams.get('member')
@@ -111,6 +114,8 @@ async function api(request: Request, env: Env, url: URL) {
       'Bluewing has been updated. Reload this tab.',
     );
   }
+  if (path.startsWith('/api/pairings'))
+    return pairingApi(env, actor, request, path);
   if (path === '/api/projects' && method === 'POST')
     return create(env, actor, request);
   if (path === '/api/storage' && method === 'GET')

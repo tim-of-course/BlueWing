@@ -107,6 +107,7 @@ function chatKey(actor: Actor) {
   return 'chat:' + actor.id + ':';
 }
 export function unread(ledger: Ledger, actor: Actor) {
+  if (actor.parentId) return 0;
   const prefix = chatKey(actor);
   const latest = ledger.kv.get<number>(prefix + 'user') ?? 0;
   return latest > 0 &&

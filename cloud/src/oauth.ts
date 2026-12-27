@@ -264,7 +264,7 @@ export function provider(origin: string) {
       });
     },
     async resolveExternalToken({ env, token }) {
-      if (!token.startsWith('bwm_')) return null;
+      if (!token.startsWith('bwm_') && !token.startsWith('bww_')) return null;
       try {
         return {
           props: { external: await authenticate(env, 'token', token) },

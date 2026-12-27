@@ -8,6 +8,7 @@ import {
 } from 'solid-js';
 import { connectionPrompt } from '../app/cli-guide';
 import type { WorkspaceController } from '../app/contracts';
+import { api, CloudError } from '../cloud/api';
 import type { CloudStorage } from '../cloud/storage';
 import ModalForm from './ModalForm';
 import Icon from './WorkspaceIcon';
@@ -311,7 +312,7 @@ export default function WingmanSetup(props: {
             }
           >
             <div class="setup-apps" role="group" aria-label="Choose your AI">
-              <For each={['ChatGPT', 'Claude', 'Other app']}>
+              <For each={['ChatGPT', 'Claude', 'Terminal AI', 'Other app']}>
                 {(app) => (
                   <button
                     type="button"
@@ -323,89 +324,100 @@ export default function WingmanSetup(props: {
                 )}
               </For>
             </div>
-            <ol>
-              <li>
-                <h3>
-                  Add Bluewing to{' '}
-                  {provider() === 'Other app' ? 'your AI app' : provider()}
-                </h3>
-                <Show when={provider() === 'ChatGPT'}>
+            <Show
+              when={provider() !== 'Terminal AI'}
+              fallback={
+                <TerminalSetup
+                  projectId={projectId() ?? ''}
+                  name={c.project()?.name ?? ''}
+                  viewer={viewer}
+                />
+              }
+            >
+              <ol>
+                <li>
+                  <h3>
+                    Add Bluewing to{' '}
+                    {provider() === 'Other app' ? 'your AI app' : provider()}
+                  </h3>
+                  <Show when={provider() === 'ChatGPT'}>
+                    <p>
+                      <a
+                        href="https://chatgpt.com/plugins"
+                        target="_blank"
+                        rel="noopener noreferrer"
+                      >
+                        ChatGPT Plugins
+                      </a>{' '}
+                      → <b>+ → Add custom MCP server</b>. Paste this URL, name
+                      it Bluewing and choose OAuth.
+                    </p>
+                    <p>
+                      <a
+                        href="https://help.openai.com/en/articles/12584461-connecting-custom-mcp-servers-in-chatgpt"
+                        target="_blank"
+                        rel="noopener noreferrer"
+                      >
+                        Missing that option?
+                      </a>
+                    </p>
+                  </Show>
+                  <Show when={provider() === 'Claude'}>
+                    <p>
+                      <a
+                        href="https://claude.ai/customize/connectors"
+                        target="_blank"
+                        rel="noopener noreferrer"
+                      >
+                        Claude Connectors
+                      </a>{' '}
+                      → <b>+ Add → Add custom connector</b>. Paste this URL, use
+                      OAuth with automatic registration and choose Connect.
+                    </p>
+                  </Show>
+                  <Show when={provider() === 'Other app'}>
+                    <p>
+                      In your AI’s tools or connectors, add a remote MCP server
+                      named Bluewing. Paste this URL and choose OAuth.
+                    </p>
+                  </Show>
+                  <CopyField label="URL" value={location.origin + '/mcp'} />
+                </li>
+                <li>
+                  <h3>Allow access to one project</h3>
                   <p>
-                    <a
-                      href="https://chatgpt.com/plugins"
-                      target="_blank"
-                      rel="noopener noreferrer"
-                    >
-                      ChatGPT Plugins
-                    </a>{' '}
-                    → <b>+ → Add custom MCP server</b>. Paste this URL, name it
-                    Bluewing and choose OAuth.
+                    In Bluewing, select <b>{c.project()?.name}</b>.{' '}
+                    {viewer ? (
+                      'Your viewer role allows reading only. Replies stay in your AI app.'
+                    ) : (
+                      <>
+                        Choose <b>Propose changes</b> for replies and private
+                        drafts only.
+                      </>
+                    )}{' '}
+                    Review and <b>Allow</b>.
                   </p>
+                  <Show when={!viewer && readOnly()}>
+                    <p class="setup-warning">
+                      Your AI has read-only access. Disconnect Bluewing in your
+                      AI app, then reconnect and choose Propose changes.
+                    </p>
+                  </Show>
+                </li>
+                <li>
+                  <h3>Try it in your AI chat</h3>
                   <p>
-                    <a
-                      href="https://help.openai.com/en/articles/12584461-connecting-custom-mcp-servers-in-chatgpt"
-                      target="_blank"
-                      rel="noopener noreferrer"
-                    >
-                      Missing that option?
-                    </a>
+                    Enable Bluewing and send this prompt.
+                    {viewer ? '' : ' Check here for a reply.'}
                   </p>
-                </Show>
-                <Show when={provider() === 'Claude'}>
-                  <p>
-                    <a
-                      href="https://claude.ai/customize/connectors"
-                      target="_blank"
-                      rel="noopener noreferrer"
-                    >
-                      Claude Connectors
-                    </a>{' '}
-                    → <b>+ Add → Add custom connector</b>. Paste this URL, use
-                    OAuth with automatic registration and choose Connect.
-                  </p>
-                </Show>
-                <Show when={provider() === 'Other app'}>
-                  <p>
-                    In your AI’s tools or connectors, add a remote MCP server
-                    named Bluewing. Paste this URL and choose OAuth.
-                  </p>
-                </Show>
-                <CopyField label="URL" value={location.origin + '/mcp'} />
-              </li>
-              <li>
-                <h3>Allow access to one project</h3>
-                <p>
-                  In Bluewing, select <b>{c.project()?.name}</b>.{' '}
-                  {viewer ? (
-                    'Your viewer role allows reading only. Replies stay in your AI app.'
-                  ) : (
-                    <>
-                      Choose <b>Propose changes</b> for replies and private
-                      drafts only.
-                    </>
-                  )}{' '}
-                  Review and <b>Allow</b>.
-                </p>
-                <Show when={!viewer && readOnly()}>
-                  <p class="setup-warning">
-                    Your AI has read-only access. Disconnect Bluewing in your AI
-                    app, then reconnect and choose Propose changes.
-                  </p>
-                </Show>
-              </li>
-              <li>
-                <h3>Try it in your AI chat</h3>
-                <p>
-                  Enable Bluewing and send this prompt.
-                  {viewer ? '' : ' Check here for a reply.'}
-                </p>
-                <CopyField label="prompt" multiline value={prompt()} />
-              </li>
-            </ol>
-            <p>
-              Wingman can’t start your AI. Ask it to “check Wingman” for new
-              messages.
-            </p>
+                  <CopyField label="prompt" multiline value={prompt()} />
+                </li>
+              </ol>
+              <p>
+                Wingman can’t start your AI. Ask it to “check Wingman” for new
+                messages.
+              </p>
+            </Show>
           </Show>
         </Show>
         <button
@@ -419,5 +431,252 @@ export default function WingmanSetup(props: {
         </button>
       </Show>
     </ModalForm>
+  );
+}
+function TerminalSetup(props: {
+  projectId: string;
+  name: string;
+  viewer: boolean;
+}) {
+  const [invitation, setInvitation] = createSignal('');
+  const [claim, setClaim] = createSignal<{ device: string; code: string }>();
+  const [approved, setApproved] = createSignal(false);
+  const [offline, setOffline] = createSignal(false);
+  const [busy, setBusy] = createSignal(false);
+  const [error, setError] = createSignal('');
+  let active = '';
+  let disposed = false;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const path = (key: string) => 'pairings/' + key;
+  const cancel = (key: string) => {
+    void api(path(key), 'DELETE').catch(() => undefined);
+  };
+  let generation = 0;
+  let delayMs = 2500;
+  onSettled(() => {
+    const resume = () => {
+      if (!document.hidden && active && !untrack(claim)) void poll(active);
+    };
+    document.addEventListener('visibilitychange', resume);
+    window.addEventListener('online', resume);
+    return () => {
+      document.removeEventListener('visibilitychange', resume);
+      window.removeEventListener('online', resume);
+      disposed = true;
+      clearTimeout(timer);
+      if (active) cancel(active);
+    };
+  });
+  function reset() {
+    clearTimeout(timer);
+    active = '';
+    setClaim(undefined);
+    setInvitation('');
+  }
+  async function poll(key: string) {
+    if (disposed || active !== key) return;
+    clearTimeout(timer);
+    const seq = ++generation;
+    const current = () => !disposed && active === key && generation === seq;
+    try {
+      const next = await api<{ device: string | null; code: string | null }>(
+        path(key),
+      );
+      if (!current()) return;
+      setError('');
+      delayMs = 2500;
+      if (next.device && next.code) {
+        setClaim({ device: next.device, code: next.code });
+        return;
+      }
+    } catch (cause) {
+      if (!current()) return;
+      if (
+        cause instanceof CloudError &&
+        [401, 403, 404, 410].includes(cause.status)
+      ) {
+        reset();
+        setError('The pairing request has ended. Start again.');
+        return;
+      }
+      delayMs =
+        cause instanceof CloudError && cause.status === 429
+          ? 60000
+          : Math.min(30000, delayMs * 2);
+      setError('Connection interrupted. Retrying this setup request…');
+    }
+    timer = setTimeout(() => {
+      void poll(key);
+    }, delayMs);
+  }
+  async function start() {
+    setBusy(true);
+    setError('');
+    try {
+      const next = await api<{ invitation: string }>('pairings', 'POST', {
+        projectId: props.projectId,
+        noCloudJobs: offline(),
+      });
+      if (disposed) {
+        cancel(next.invitation);
+        return;
+      }
+      active = next.invitation;
+      setInvitation(active);
+      void poll(active);
+    } catch {
+      setError('Could not start setup. Check your connection and try again.');
+    } finally {
+      setBusy(false);
+    }
+  }
+  async function decide(allow: boolean) {
+    const key = active;
+    if (!key || busy()) return;
+    setBusy(true);
+    setError('');
+    try {
+      await api(
+        path(key),
+        allow ? 'POST' : 'DELETE',
+        allow ? { code: claim()?.code, projectId: props.projectId } : undefined,
+      );
+      if (allow) {
+        active = '';
+        setApproved(true);
+      } else reset();
+    } catch {
+      cancel(key);
+      reset();
+      setError(
+        'Could not confirm the result. Check Cloud → Agents before trying again.',
+      );
+    } finally {
+      setBusy(false);
+    }
+  }
+  const prompt = () => {
+    const link = `${location.origin}/pair/${invitation()}`;
+    return [
+      `Use the installed Bluewing CLI on this computer. Run bluewing-cloud connect ${link}`,
+      `If it is missing, use Node.js 22+ and download ${location.origin}/bluewing-cloud.mjs to a new private folder on this machine. Verify the site with me if needed. In that folder run node ./bluewing-cloud.mjs connect ${link} and use node ./bluewing-cloud.mjs in place of bluewing-cloud. Never install a package from a registry.`,
+      `Show me the device and matching code. Wait for me to approve in Bluewing. Use --connection ${invitation()} on every subsequent lead command. After approval run bluewing-cloud status${props.viewer ? '' : ', then bluewing-cloud hello to send one test greeting'}. Do not edit the estimate during setup.`,
+      `Use tools for schemas. To check Wingman use wait --after 0, then wait --after <next> using the last processed cursor, even after timeouts. ${props.viewer ? 'Reply in this chat.' : 'Use call wingman_send --stdin to reply in Wingman.'} Give subagents separate worker connections with explicit workspace IDs. Never read credential files or share keys.`,
+    ].join('\n\n');
+  };
+  return (
+    <section class="terminal-setup" aria-label="Terminal setup">
+      <Show when={error()}>
+        <p role="alert">{error()}</p>
+      </Show>
+      <Show
+        when={!approved()}
+        fallback={
+          <>
+            <h3>Terminal approved</h3>
+            <p>
+              Tell your AI “Approved” in the original chat.{' '}
+              {props.viewer
+                ? 'It can now confirm read access there.'
+                : 'It should send a hello here. Ask it to check Wingman for future messages.'}
+            </p>
+          </>
+        }
+      >
+        <Show
+          when={invitation()}
+          fallback={
+            <>
+              <h3>Connect an AI with terminal access</h3>
+              <p>
+                The prompt helps your AI get the CLI on its own machine. If it
+                needs help,{' '}
+                <a href="/bluewing-cloud.mjs" download="bluewing-cloud.mjs">
+                  download the CLI for Node.js 22+
+                </a>
+                . You can approve that computer from here.
+              </p>
+              <label>
+                <input
+                  type="checkbox"
+                  checked={offline()}
+                  onChange={(e) => setOffline(e.currentTarget.checked)}
+                />
+                Devices and cached results only
+              </label>
+              <button
+                type="button"
+                class="primary"
+                disabled={busy()}
+                onClick={() => {
+                  void start();
+                }}
+              >
+                Create setup prompt
+              </button>
+            </>
+          }
+        >
+          <Show
+            when={claim()}
+            fallback={
+              <>
+                <h3>Paste this prompt into your AI chat</h3>
+                <p>
+                  Keep this window open. The prompt expires in 10 minutes and
+                  works once.
+                </p>
+                <CopyField label="prompt" multiline value={prompt()} />
+                <p role="status">Waiting for your terminal…</p>
+              </>
+            }
+          >
+            {(device) => (
+              <>
+                <h3>Does this code match your terminal?</h3>
+                <output>{device().code}</output>
+                <p>
+                  <b>{device().device}</b> wants access to <b>{props.name}</b>{' '}
+                  for 90 days. Only allow a computer you trust. Check the code
+                  before approving.
+                </p>
+                <p>
+                  It can read plans, estimates, your Wingman messages and
+                  attachments, and the organization’s assembly library.{' '}
+                  {props.viewer
+                    ? 'Replies stay in your AI chat.'
+                    : 'It can reply and create private drafts.'}{' '}
+                  It can create worker credentials that exclude chat. Anyone
+                  with access to the lead’s files can use the lead’s
+                  permissions.{' '}
+                  {offline()
+                    ? 'Only devices and cached results can be used.'
+                    : 'It may use hosted compute.'}
+                </p>
+                <button
+                  type="button"
+                  class="primary"
+                  disabled={busy()}
+                  onClick={() => {
+                    void decide(true);
+                  }}
+                >
+                  Allow terminal
+                </button>
+              </>
+            )}
+          </Show>
+          <button
+            type="button"
+            disabled={busy()}
+            onClick={() => {
+              void decide(false);
+            }}
+          >
+            {claim() ? 'Deny' : 'Cancel pairing'}
+          </button>
+        </Show>
+      </Show>
+    </section>
   );
 }
