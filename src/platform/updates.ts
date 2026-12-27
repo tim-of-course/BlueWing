@@ -9,7 +9,7 @@ export interface WebManifest {
 }
 interface CacheInfo {
   bridgeVersion: number;
-  activeVersion: string;
+  runningSource: string;
   cachedVersions: string[];
 }
 
@@ -51,7 +51,27 @@ function manifest(value: unknown): WebManifest {
   return candidate as WebManifest;
 }
 
-/** Downloads the whole manifest before making any native cache change. */
+async function verifiedBytes(
+  file: WebManifest['files'][number],
+  downloaded: Response,
+): Promise<ArrayBuffer> {
+  if (!downloaded.ok)
+    throw new Error(
+      `Download failed for ${file.path}: ${String(downloaded.status)}`,
+    );
+  const bytes = await downloaded.arrayBuffer();
+  if (file.size !== undefined && bytes.byteLength !== file.size)
+    throw new Error(`Size mismatch for ${file.path}`);
+  const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes));
+  const hash = Array.from(digest, (byte) =>
+    byte.toString(16).padStart(2, '0'),
+  ).join('');
+  if (hash !== file.sha256.toLowerCase())
+    throw new Error(`SHA-256 mismatch for ${file.path}`);
+  return bytes;
+}
+
+/** Verify the complete release before making any native cache change. */
 export async function stageWebUpdate(
   manifestUrl: string,
   call: NativeInvoke,
@@ -71,20 +91,21 @@ export async function stageWebUpdate(
   const base = response.url || manifestUrl;
   const files: { path: string; data: string }[] = [];
   for (const file of release.files) {
-    const downloaded = await fetchFile(new URL(file.url ?? file.path, base));
-    if (!downloaded.ok)
-      throw new Error(
-        `Download failed for ${file.path}: ${String(downloaded.status)}`,
-      );
-    const bytes = await downloaded.arrayBuffer();
-    if (file.size !== undefined && bytes.byteLength !== file.size)
-      throw new Error(`Size mismatch for ${file.path}`);
-    const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes));
-    const hash = Array.from(digest, (byte) =>
-      byte.toString(16).padStart(2, '0'),
-    ).join('');
-    if (hash !== file.sha256.toLowerCase())
-      throw new Error(`SHA-256 mismatch for ${file.path}`);
+    let bytes: ArrayBuffer | undefined;
+    if (info.runningSource !== 'development-server') {
+      try {
+        bytes = await verifiedBytes(
+          file,
+          await fetchFile(`/${file.path}`, { mode: 'same-origin' }),
+        );
+      } catch {
+        // Missing paths can also return the bundled index.html fallback.
+      }
+    }
+    bytes ??= await verifiedBytes(
+      file,
+      await fetchFile(new URL(file.url ?? file.path, base)),
+    );
     files.push({ path: file.path, data: encodeBase64(new Uint8Array(bytes)) });
   }
   await call('cache_stage', { version: release.version, files });

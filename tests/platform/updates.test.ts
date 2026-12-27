@@ -10,7 +10,11 @@ void test('update verifies every file before staging and never activates', async
   let corrupt = true;
   const call: NativeInvoke = <T>(command: string): Promise<T> => {
     calls.push(command);
-    return Promise.resolve({ bridgeVersion: 1, cachedVersions: [] } as T);
+    return Promise.resolve({
+      bridgeVersion: 1,
+      cachedVersions: [],
+      runningSource: 'development-server',
+    } as T);
   };
   const hash = createHash('sha256').update('content').digest('hex');
   const fetchFile: typeof fetch = (input) => {
@@ -53,6 +57,7 @@ void test('update verifies every file before staging and never activates', async
     'v2',
   );
   assert.deepEqual(calls, ['cache_info', 'cache_info', 'cache_stage']);
+  assert.ok(urls.every((url) => url.startsWith('https://example.test/')));
   assert.ok(urls.includes('https://example.test/releases/assets/code.js'));
 });
 
@@ -133,4 +138,70 @@ void test('reserved active marker rejects before downloading bundle files', asyn
     assert.equal(downloads, 1);
   }
   assert.deepEqual(calls, ['cache_info', 'cache_info', 'cache_info']);
+});
+
+void test('stages verified installed files alongside downloads for local misses', async () => {
+  const content = 'good';
+  const sha256 = createHash('sha256').update(content).digest('hex');
+  const paths = [
+    'index.html',
+    'assets/engine.wasm',
+    'changed.js',
+    'missing.js',
+    'fallback.js',
+    'unreadable.js',
+  ];
+  const downloads: string[] = [];
+  const calls: unknown[] = [];
+  const call: NativeInvoke = <T>(
+    command: string,
+    args?: unknown,
+  ): Promise<T> => {
+    if (command === 'cache_info')
+      return Promise.resolve({
+        bridgeVersion: 1,
+        cachedVersions: [],
+        runningSource: 'cached',
+      } as T);
+    calls.push({ command, args });
+    return Promise.resolve(undefined as T);
+  };
+  const fetchFile: typeof fetch = (input) => {
+    const url = input instanceof Request ? input.url : String(input);
+    if (url === 'https://host/manifest.json')
+      return Promise.resolve(
+        Response.json({
+          version: 'v2',
+          bridgeVersion: 1,
+          files: paths.map((path) => ({
+            path,
+            url: 'dist/' + path,
+            sha256,
+            size: content.length,
+          })),
+        }),
+      );
+    if (url.startsWith('https://host/')) downloads.push(url);
+    if (url === '/changed.js') return Promise.resolve(new Response('evil'));
+    if (url === '/missing.js')
+      return Promise.resolve(new Response(content, { status: 404 }));
+    if (url === '/fallback.js') return Promise.resolve(new Response('<html>'));
+    if (url === '/unreadable.js')
+      return Promise.reject(new Error('read failed'));
+    return Promise.resolve(new Response(content));
+  };
+  await stageWebUpdate('https://host/manifest.json', call, fetchFile);
+  assert.deepEqual(
+    downloads,
+    paths.slice(2).map((path) => 'https://host/dist/' + path),
+  );
+  assert.deepEqual(calls, [
+    {
+      command: 'cache_stage',
+      args: {
+        version: 'v2',
+        files: paths.map((path) => ({ path, data: btoa(content) })),
+      },
+    },
+  ]);
 });
