@@ -858,3 +858,115 @@ void test('a batch reports a cross-takeoff copy at the offending child before la
     assert.deepEqual(f.session.project, initial);
   }
 });
+
+void test('selection deletes prune memberships before reads and recreation, with one undo', async () => {
+  const f = fixture();
+  const geometry = required(f.session.project.geometries.g);
+  await f.call({
+    name: 'batch',
+    payload: {
+      commands: [
+        ...['x', 'y', 'z'].map((id) => ({
+          name: 'geometry.put',
+          payload: { ...geometry, id },
+        })),
+        {
+          name: 'group.members',
+          payload: { id: 'group', geometryIds: ['y', 'x', 'g', 'z'] },
+        },
+        {
+          name: 'group.put',
+          payload: { id: 'other', name: 'Other', geometryIds: ['g', 'x'] },
+        },
+        {
+          name: 'assignment.put',
+          payload: {
+            ...f.session.project.assignments.a,
+            geometryInputs: { x: {}, z: {} },
+            geometryDetails: { g: {}, y: {} },
+          },
+        },
+      ],
+    },
+  });
+  const initial = f.session.project;
+  const remove = (id: string) => ({ name: 'geometry.delete', payload: { id } });
+  const deletes = [remove('x'), remove('g')];
+  for (const name of ['preview', 'batch']) {
+    await assert.rejects(
+      f.call({
+        name,
+        payload: { commands: [...deletes, remove('x'), remove('missing')] },
+      }),
+      {
+        index: 2,
+        message: 'commands[2] (geometry.delete): Geometry not found: x',
+      },
+    );
+    assert.deepEqual(f.session.project, initial);
+    const result = await f.call({
+      name,
+      payload: {
+        commands: [
+          ...deletes,
+          { name: 'takeoff.inspect' },
+          { name: 'geometry.put', payload: geometry },
+        ],
+      },
+    });
+    const data = result.data as (typeof initial)[];
+    assert.deepEqual(data.slice(0, 2), [null, null]);
+    assert.deepEqual(data[2]?.groups.group?.geometryIds, ['y', 'z']);
+    assert.deepEqual(data[2].groups.other?.geometryIds, []);
+    assert.deepEqual(result.project.assignments.a?.geometryInputs, { z: {} });
+    assert.deepEqual(result.project.assignments.a.geometryDetails, { y: {} });
+    assert.deepEqual(result.project.takeoffs.main?.owned.geometries, [
+      'y',
+      'z',
+      'g',
+    ]);
+    if (name === 'preview') assert.deepEqual(f.session.project, initial);
+  }
+  await f.call({ name: 'history.undo' });
+  assert.deepEqual(f.session.project.groups, initial.groups);
+  assert.deepEqual(f.session.project.assignments, initial.assignments);
+  await f.call({ name: 'history.redo' });
+  assert.deepEqual(f.session.project.groups.group?.geometryIds, ['y', 'z']);
+});
+
+void test('selection copies can copy an earlier result and keep the failing child index', async () => {
+  const f = fixture();
+  const copy = (id: string, newId: string) => ({
+    name: 'geometry.copy',
+    payload: { id, newId, dx: 1, dy: 2 },
+  });
+  const commands = [copy('g', 'first'), copy('first', 'second')];
+  const initial = f.session.project;
+  await assert.rejects(
+    f.call({
+      name: 'batch',
+      payload: { commands: [...commands, copy('g', 'first')] },
+    }),
+    {
+      index: 2,
+      message: 'commands[2] (geometry.copy): Copy id already exists',
+    },
+  );
+  assert.deepEqual(f.session.project, initial);
+  const result = await f.call({
+    name: 'batch',
+    payload: { commands: [...commands, { name: 'takeoff.inspect' }] },
+  });
+  const data = result.data as { takeoff: typeof initial.takeoffs.main }[];
+  assert.deepEqual(data[2]?.takeoff?.owned.geometries, [
+    'g',
+    'first',
+    'second',
+  ]);
+  assert.deepEqual(result.project.groups.group?.geometryIds, [
+    'g',
+    'first',
+    'second',
+  ]);
+  assert.deepEqual(result.project.geometries.second?.points[0], { x: 2, y: 4 });
+});
