@@ -139,6 +139,13 @@ fn file_snapshot_release(state: State<Shared>, token: String) {
     state.lock().unwrap().snapshots.remove(&token);
 }
 #[tauri::command]
+async fn unreadable_paths(paths: Vec<String>) -> Vec<String> {
+    paths
+        .into_iter()
+        .filter(|path| std::fs::File::open(path).is_err())
+        .collect()
+}
+#[tauri::command]
 fn read_file(path: String) -> Result<Value, String> {
     storage::read_file(Path::new(&path))
 }
@@ -417,6 +424,7 @@ pub fn run() {
             app_data_read,
             app_data_write,
             app_data_export,
+            unreadable_paths,
             read_file,
             write_file,
             write_file_bytes,

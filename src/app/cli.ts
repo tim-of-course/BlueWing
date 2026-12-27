@@ -158,7 +158,7 @@ export async function dispatchCli(
   let finish: FinishPerformanceSpan | undefined;
   let success = false;
   let connectHistory: { projectId: string | null; lastId: number } | undefined;
-  const delivery = (
+  const delivery = async (
     snapshot?: { projectId: string | null; messages: Message[] },
     openedProjectId?: string,
   ) => {
@@ -175,6 +175,7 @@ export async function dispatchCli(
               : (request?.messagesAfter ?? 0),
             openedProjectId ?? bound,
           );
+    await application.messaging.checkImages(rows);
     const historyEnd =
       connectHistory?.projectId === projectId
         ? connectHistory.lastId
@@ -234,12 +235,12 @@ export async function dispatchCli(
       response: {
         ok: true,
         ...result,
-        ...delivery(
+        ...(await delivery(
           snapshot,
           request.name === 'project.open'
             ? (result.projectId ?? undefined)
             : undefined,
-        ),
+        )),
       },
     };
     success = true;
@@ -288,7 +289,7 @@ export async function dispatchCli(
             ? error.revision
             : (branch?.revision ?? open?.expectedRevision ?? null),
         ...(branch ? { branch } : {}),
-        ...(request ? delivery() : {}),
+        ...(request ? await delivery() : {}),
       },
     };
   } finally {

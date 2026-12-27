@@ -48,23 +48,35 @@ void test('project open tolerates missing images and protects unreadable transcr
       sender: 'user',
       createdAt: '2026-11-17',
       attachments: [image, { ...image, path: 'readable.png' }],
+      views: [{ image }],
     },
   ]);
+  let reads = 0;
   let source = history;
-  let writes = 0;
+  const writes: string[] = [];
   const previous = Object.getOwnPropertyDescriptor(globalThis, 'window');
   Object.defineProperty(globalThis, 'window', {
     configurable: true,
     value: {
       __TAURI_INTERNALS__: {
-        invoke(command: string, args: { path?: string; key?: string }) {
+        invoke(
+          command: string,
+          args: { path?: string; key?: string; data?: string },
+        ) {
           if (command === 'app_data_read')
             return Promise.resolve(
               args.key?.startsWith('wingman-activity-') ? null : source,
             );
+          if (command === 'unreadable_paths')
+            return Promise.resolve(['missing.png']);
+          if (command === 'read_file') reads++;
           if (command === 'read_file' && args.path === 'readable.png')
             return Promise.resolve({ data: 'eA==' });
-          if (command === 'app_data_write') writes++;
+          if (command === 'app_data_write') {
+            if (args.key?.startsWith('wingman-messages-'))
+              writes.push(args.data ?? '');
+            return Promise.resolve();
+          }
           return Promise.reject(new Error('Unreadable file'));
         },
       },
@@ -83,12 +95,47 @@ void test('project open tolerates missing images and protects unreadable transcr
       if (source === history) {
         const row = (await app.messaging.read())[0];
         assert.equal(app.messaging.status().loadError, null);
-        assert.deepEqual(row?.attachments[0], { ...image, unavailable: true });
-        assert.equal(row.attachments[1]?.dataUrl, image.dataUrl + 'eA==');
+        assert.equal(reads, 0);
+        assert.deepEqual(row?.attachments[0], image);
+        const reply = await dispatchCli(app, ['messages.read']);
+        assert.deepEqual(reply.response.messages?.[0]?.attachments, [
+          {
+            id: 'a',
+            name: image.name,
+            width: 2,
+            height: 3,
+            path: image.path,
+            unavailable: true,
+          },
+          {
+            id: 'a',
+            name: image.name,
+            width: 2,
+            height: 3,
+            path: 'readable.png',
+          },
+        ]);
+        assert.equal(reads, 0);
+        const readable = row.attachments[1];
+        assert.ok(readable);
+        assert.deepEqual(
+          await Promise.all([
+            app.messaging.loadImage(readable),
+            app.messaging.loadImage(readable),
+          ]),
+          [image.dataUrl + 'eA==', image.dataUrl + 'eA=='],
+        );
+        assert.equal(reads, 1);
+        await assert.rejects(app.messaging.loadImage(image), /Unreadable/);
+        assert.equal(readable.dataUrl, image.dataUrl);
         assert.equal(
-          app.messaging.delivery().messages[0]?.attachments[0]?.unavailable,
+          reply.response.messages[0].views?.[0]?.image?.unavailable,
           true,
         );
+        await app.messaging.send('Reply', [], 'agent');
+        const saved = JSON.parse(writes[0] ?? '[]') as Message[];
+        assert.deepEqual(saved[0], row);
+        assert.equal(reads, 2);
       } else {
         assert.match(app.messaging.status().loadError ?? '', /load Wingman/);
         await assert.rejects(app.messaging.read(), /load Wingman/);
@@ -99,7 +146,7 @@ void test('project open tolerates missing images and protects unreadable transcr
         );
       }
     }
-    assert.equal(writes, 0);
+    assert.equal(writes.length, 1);
   } finally {
     if (previous) Object.defineProperty(globalThis, 'window', previous);
     else Reflect.deleteProperty(globalThis, 'window');
@@ -876,4 +923,70 @@ void test('activity storage evicts complete turns before trimming details and co
     ['101', '102'],
   );
   assert.ok(Buffer.byteLength(JSON.stringify(trimmed)) <= 2 * 1024 * 1024);
+});
+
+void test('a screenshot returning just after a skipped read shares one fresh read', async () => {
+  const { messaging, storage } = fixture();
+  await messaging.bind('one');
+  const image = {
+    id: 'a',
+    name: 'a.png',
+    dataUrl: 'data:image/png;base64,',
+    path: 'a.png',
+    width: 100,
+    height: 100,
+  };
+  let reads = 0;
+  storage.readImage = () => Promise.resolve(String(++reads));
+  const scrolling = new AbortController();
+  const skipped = messaging.loadImage(image, scrolling.signal);
+  scrolling.abort();
+  // Let the queue skip the read before its promise settles.
+  await Promise.resolve();
+  const returning = messaging.loadImage(image);
+  await skipped;
+  const duplicate = messaging.loadImage(image);
+  assert.deepEqual(await Promise.all([returning, duplicate]), [
+    image.dataUrl + '1',
+    image.dataUrl + '1',
+  ]);
+});
+
+void test('scrolling skips queued screenshots and switching projects discards late reads', async () => {
+  const { messaging, storage } = fixture();
+  await messaging.bind('one');
+  const image = {
+    id: 'a',
+    name: 'a.png',
+    dataUrl: 'data:image/png;base64,',
+    path: 'a.png',
+    width: 100,
+    height: 100,
+  };
+  const reads: string[] = [];
+  let finish!: (data: string) => void;
+  storage.readImage = (path) => {
+    reads.push(path);
+    return new Promise((resolve) => {
+      finish = resolve;
+    });
+  };
+  const first = messaging.loadImage(image);
+  const scrolling = new AbortController();
+  const skipped = messaging.loadImage(
+    { ...image, path: 'b.png' },
+    scrolling.signal,
+  );
+  scrolling.abort();
+  await Promise.resolve();
+  assert.deepEqual(reads, ['a.png']);
+  await messaging.bind('two');
+  finish('old');
+  assert.deepEqual(await Promise.all([first, skipped]), [
+    image.dataUrl,
+    image.dataUrl,
+  ]);
+  assert.deepEqual(reads, ['a.png']);
+  storage.readImage = () => Promise.resolve('new');
+  assert.equal(await messaging.loadImage(image), image.dataUrl + 'new');
 });

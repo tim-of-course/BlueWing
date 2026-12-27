@@ -65,6 +65,8 @@ export function wireMessage(message: Message) {
 }
 type MessagingChange = 'bind' | 'message' | 'status' | 'activity';
 export interface MessagingStorage {
+  readImage?(path: string): Promise<string>;
+  unreadablePaths?(paths: string[]): Promise<string[]>;
   read(projectId: string): Promise<Message[]>;
   write(projectId: string, messages: Message[]): Promise<void>;
   readActivity(projectId: string): Promise<WingmanActivity[]>;
@@ -176,6 +178,63 @@ export class Messaging {
     return `${this.conversationToken}.${String(this.resumes)}`;
   }
   constructor(private storage: MessagingStorage) {}
+
+  async checkImages(rows: ReturnType<typeof wireMessage>[]) {
+    if (!this.storage.unreadablePaths) return;
+    const images = rows.flatMap((row) => [
+      ...row.attachments,
+      ...(row.views ?? []).flatMap((view) => (view.image ? [view.image] : [])),
+    ]);
+    const paths = new Set(
+      images.flatMap((image) => (image.path ? [image.path] : [])),
+    );
+    if (!paths.size) return;
+    const missing = new Set(await this.storage.unreadablePaths([...paths]));
+    for (const image of images) {
+      if (!image.path) continue;
+      if (missing.has(image.path)) image.unavailable = true;
+      else delete image.unavailable;
+    }
+  }
+
+  private imageQueue = Promise.resolve();
+  private imageReads = new Map<
+    string,
+    { result: Promise<string>; consumers: (AbortSignal | undefined)[] }
+  >();
+  async loadImage(image: Attachment, signal?: AbortSignal): Promise<string> {
+    const { path, dataUrl } = image;
+    if (!path || !dataUrl.endsWith(',') || !this.storage.readImage)
+      return dataUrl;
+    const read = this.storage.readImage.bind(this.storage);
+    const project = this.imageReads;
+    const existing = project.get(path);
+    if (existing) {
+      existing.consumers.push(signal);
+      return dataUrl + (await existing.result);
+    }
+    const consumers = [signal];
+    // Recheck visibility when the previous read finishes. Fast scrolling can
+    // move many thumbnails through the viewport during one disk read.
+    const result = this.imageQueue.then(async () => {
+      if (
+        project !== this.imageReads ||
+        consumers.every((item) => item?.aborted)
+      ) {
+        // A returning thumbnail must not join the skipped read before finish runs.
+        project.delete(path);
+        return '';
+      }
+      const data = await read(path);
+      return project === this.imageReads ? data : '';
+    });
+    project.set(path, { result, consumers });
+    const finish = () => {
+      if (project.get(path)?.result === result) project.delete(path);
+    };
+    this.imageQueue = result.then(finish, finish);
+    return dataUrl + (await result);
+  }
   status() {
     return {
       projectId: this.projectId,
@@ -272,6 +331,7 @@ export class Messaging {
       this.activityError = activityError;
       this.loadError = loadError;
       this.projectId = projectId;
+      this.imageReads = new Map();
       this.messages = messages;
       this.conversationToken = crypto.randomUUID();
       this.waiters.clear();
@@ -395,12 +455,19 @@ export class Messaging {
         throw new Error('View belongs to another project');
       if (!text.trim() && copies.length === 0 && !savedViews.length)
         throw new Error('A message needs text or an attachment');
+      const images = [
+        ...copies,
+        ...savedViews.flatMap((view) => (view.image ? [view.image] : [])),
+      ];
+      for (const image of images)
+        if (image.path && image.dataUrl.endsWith(','))
+          image.dataUrl = await this.loadImage(image);
       if (
         copies.length + savedViews.length > 8 ||
-        [
-          ...copies,
-          ...savedViews.flatMap((view) => (view.image ? [view.image] : [])),
-        ].reduce((size, attachment) => size + attachment.dataUrl.length, 0) >
+        images.reduce(
+          (size, attachment) => size + attachment.dataUrl.length,
+          0,
+        ) >
           32 * 1024 * 1024
       )
         throw new Error(

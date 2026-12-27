@@ -51,6 +51,27 @@ export function messagingStorage(native: boolean): MessagingStorage {
     return `wingman-${record}-${Array.from(new Uint8Array(hash), (byte) => byte.toString(16).padStart(2, '0')).join('')}.json`;
   };
   return {
+    async readImage(path) {
+      const file = await invoke<{ data: string }>('read_file', { path });
+      return file.data;
+    },
+    async unreadablePaths(paths) {
+      if (!native) return [];
+      try {
+        return await invoke<string[]>('unreadable_paths', { paths });
+      } catch {
+        // Older bridge 9 shells only offer full reads.
+        const missing: string[] = [];
+        for (const path of paths) {
+          try {
+            await invoke('read_file', { path });
+          } catch {
+            missing.push(path);
+          }
+        }
+        return missing;
+      }
+    },
     async read(projectId) {
       let messages: Message[];
       if (native) {
@@ -89,17 +110,6 @@ export function messagingStorage(native: boolean): MessagingStorage {
               typeof attachment.path !== 'string')
           )
             throw new Error('Invalid Wingman attachment');
-          if (native && attachment.path && attachment.dataUrl.endsWith(',')) {
-            try {
-              const file = await invoke<{ data: string }>('read_file', {
-                path: attachment.path,
-              });
-              attachment.dataUrl += file.data;
-              delete attachment.unavailable;
-            } catch {
-              attachment.unavailable = true;
-            }
-          }
         }
       }
       return messages;
@@ -158,7 +168,14 @@ export function messagingStorage(native: boolean): MessagingStorage {
         key: `attachment-${crypto.randomUUID()}.${image[1] ?? 'png'}`,
         data: image[2],
       });
-      return { ...attachment, path };
+      return {
+        ...attachment,
+        path,
+        dataUrl: attachment.dataUrl.slice(
+          0,
+          attachment.dataUrl.indexOf(',') + 1,
+        ),
+      };
     },
   };
 }

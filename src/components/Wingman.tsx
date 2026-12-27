@@ -13,7 +13,7 @@ import type { WorkspaceController } from '../app/contracts';
 import { connectionPrompt } from '../app/cli-guide';
 import ViewAnnotationEditor from './ViewAnnotationEditor';
 import WingmanMessageView from './WingmanMessageView';
-import type { Attachment, MessageView } from '../app/messaging';
+import type { Attachment, MessageView, Messaging } from '../app/messaging';
 import { groupActivity } from '../app/wingman-activity';
 import WorkspacePanel, { type PanelPreferences } from './WorkspacePanel';
 import WingmanTurn from './WingmanTurn';
@@ -701,26 +701,11 @@ export default function Wingman(props: Props) {
                         <div class="wingman-message-images">
                           <For each={message.attachments}>
                             {(attachment) => (
-                              <Show
-                                when={!attachment.unavailable}
-                                fallback={
-                                  <span class="wingman-empty">
-                                    {attachment.name} (image unavailable)
-                                  </span>
-                                }
-                              >
-                                <a
-                                  href={attachment.dataUrl}
-                                  target="_blank"
-                                  rel="noreferrer"
-                                  title="Open screenshot"
-                                >
-                                  <img
-                                    src={attachment.dataUrl}
-                                    alt={attachment.name}
-                                  />
-                                </a>
-                              </Show>
+                              <Screenshot
+                                attachment={attachment}
+                                visible={visible()}
+                                messaging={messaging}
+                              />
                             )}
                           </For>
                         </div>
@@ -962,5 +947,82 @@ export default function Wingman(props: Props) {
         />
       </Show>
     </>
+  );
+}
+
+function Screenshot(props: {
+  attachment: Attachment;
+  visible: boolean;
+  messaging: Messaging;
+}) {
+  let slot!: HTMLSpanElement;
+  const [near, setNear] = createSignal(false);
+  const [url, setUrl] = createSignal<string | null>();
+  const scale = () =>
+    Math.min(1, 130 / props.attachment.width, 100 / props.attachment.height);
+  onSettled(() => {
+    const observer = new IntersectionObserver(
+      ([entry]) => setNear(!!entry?.isIntersecting),
+      { root: slot.closest('[role="log"]'), rootMargin: '150px 0px' },
+    );
+    observer.observe(slot);
+    return () => {
+      observer.disconnect();
+    };
+  });
+  createEffect(
+    () => (props.visible && near() ? props.attachment : undefined),
+    (image) => {
+      if (!image) {
+        setUrl(undefined);
+        return;
+      }
+      const request = new AbortController();
+      void props.messaging.loadImage(image, request.signal).then(
+        (value) => {
+          if (!request.signal.aborted)
+            setUrl(value.endsWith(',') ? null : value);
+        },
+        () => {
+          if (!request.signal.aborted) setUrl(null);
+        },
+      );
+      return () => {
+        request.abort();
+      };
+    },
+    { name: 'wingman.screenshot' },
+  );
+  return (
+    <span
+      ref={slot}
+      style={{
+        width: String(props.attachment.width * scale()) + 'px',
+        height: String(props.attachment.height * scale()) + 'px',
+        overflow: 'hidden',
+      }}
+    >
+      <Show when={url() === null}>
+        <span class="wingman-empty">
+          {props.attachment.name} (image unavailable)
+        </span>
+      </Show>
+      <Show when={url()}>
+        {(src) => (
+          <a
+            href={src()}
+            target="_blank"
+            rel="noreferrer"
+            title="Open screenshot"
+          >
+            <img
+              src={src()}
+              alt={props.attachment.name}
+              onError={() => setUrl(null)}
+            />
+          </a>
+        )}
+      </Show>
+    </span>
   );
 }
