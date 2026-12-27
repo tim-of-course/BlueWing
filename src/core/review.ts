@@ -75,7 +75,29 @@ function byReference<T>(items: T[], reference: (item: T) => string) {
   return result;
 }
 
+const sourceKey = (source: SourceReference) => `${source.kind}:${source.id}`;
+
+function indexSnippets(snippets: PlanSnippet[]) {
+  if (!snippets.length) return () => [];
+  const positions = new Map<string, number[]>();
+  for (const [position, snippet] of snippets.entries())
+    for (const source of snippet.sources) {
+      const key = sourceKey(source);
+      const bucket = positions.get(key) ?? [];
+      bucket.push(position);
+      positions.set(key, bucket);
+    }
+  return (sources: SourceReference[]) => {
+    // A snippet can match several dependencies. Emit it once in global byId order.
+    const matches = new Set<number>();
+    for (const key of new Set(sources.map(sourceKey)))
+      for (const position of positions.get(key) ?? []) matches.add(position);
+    return [...matches].sort((a, b) => a - b).map((i) => snippets[i]);
+  };
+}
+
 function prepareReview(project: Project, construction: ConstructionData) {
+  let evidence: ReturnType<typeof indexSnippets> | undefined;
   const assignments = new Map<string, Assignment[]>();
   for (const assignment of byId(project.assignments))
     for (const id of new Set(
@@ -104,9 +126,12 @@ function prepareReview(project: Project, construction: ConstructionData) {
       Object.values(construction.ceilings),
       (ceiling) => ceiling.geometryId,
     ),
-    // Keep global material and snippet order in the canonical dependency text.
+    // Keep global material order in the canonical dependency text.
     materials: Object.values(construction.materials ?? {}),
-    snippets: byId(project.review?.snippets),
+    snippetsFor(sources: SourceReference[]) {
+      evidence ??= indexSnippets(byId(project.review?.snippets));
+      return evidence(sources);
+    },
   };
 }
 
@@ -279,16 +304,7 @@ function fingerprint(
   }
   // Elevations affect member position even when wall dimensions are unchanged.
   for (const id of [...levels].sort()) related.push(construction.levels[id]);
-  const sourceKeys = new Set(
-    sources.map((source) => `${source.kind}:${source.id}`),
-  );
-  related.push(
-    ...prepared.snippets.filter((snippet) =>
-      snippet.sources.some((source) =>
-        sourceKeys.has(`${source.kind}:${source.id}`),
-      ),
-    ),
-  );
+  related.push(...prepared.snippetsFor(sources));
   return canonical(related);
 }
 

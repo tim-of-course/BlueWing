@@ -646,6 +646,52 @@ void test('board ceiling review follows the selected project sheet stock', async
   );
 });
 
+void test('stored reviews include each matching snippet once in global ID order', async () => {
+  const { session, call, wall } = fixture();
+  await call({ name: 'wall.put', payload: wall });
+  const project = session.project;
+  const target = { kind: 'wall' as const, id: 'w' };
+  const trace = { kind: 'geometry' as const, id: 'g' };
+  const original = reviewFingerprint(project, target);
+  // Fields in saved canonical order, including each repeated link.
+  const snippet = (id: string, sources: (typeof target | typeof trace)[]) => ({
+    annotations: [],
+    bounds: { height: 20, width: 20, x: 0, y: 0 },
+    geometryIds: [],
+    id,
+    name: id,
+    note: '',
+    sheetId: 's',
+    sources: sources.map(({ id, kind }) => ({ id, kind })),
+  });
+  const z = snippet('z', [target]);
+  const a = snippet('a', [trace]);
+  const m = snippet('m', [trace, target, trace]);
+  const fingerprint =
+    original.slice(0, -1) + ',' + JSON.stringify([a, m, z]).slice(1);
+  project.review = {
+    snippets: {
+      z,
+      m,
+      a,
+      other: snippet('other', [{ kind: 'geometry', id: 'w' }]),
+    },
+    marks: {
+      checked: {
+        id: 'checked',
+        target,
+        status: 'reviewed',
+        note: '',
+        fingerprint,
+      },
+    },
+  };
+  assert.equal(reviewFingerprint(project, target), fingerprint);
+  assert.equal(inspectReview(project).marks[0]?.effectiveStatus, 'reviewed');
+  m.note = 'Revised';
+  assert.equal(inspectReview(project).marks[0]?.effectiveStatus, 'changed');
+});
+
 void test('review follows linked header evidence and relevant levels, independent of record insertion order', async () => {
   const { session, call, wall } = fixture();
   await call({
