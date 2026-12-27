@@ -2,6 +2,7 @@ import { createSignal, onSettled } from 'solid-js';
 
 export default function WingmanMenu(props: {
   waiting: boolean;
+  hosted: boolean;
   onCopyPrompt(): void;
   onEnd(): void;
 }) {
@@ -98,7 +99,7 @@ export default function WingmanMenu(props: {
             props.onCopyPrompt();
           }}
         >
-          Copy AI prompt
+          {props.hosted ? 'Connect AI app' : 'Copy AI prompt'}
         </button>
         <button
           ref={end}

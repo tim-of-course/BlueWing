@@ -56,6 +56,7 @@ import { prepareHandoff, type HandoffDocument } from './app/handoff';
 import { formatScale } from './core/scale';
 import { resolveConstruction } from './core/applied-assemblies';
 import { constructionKind } from './app/wingman-activity';
+import WingmanSetup from './components/WingmanSetup';
 import Wingman, { type WingmanHandle } from './components/Wingman';
 import type {
   ModelView,
@@ -187,6 +188,15 @@ export default function App(props: {
   const [view, setView] = createSignal<'plan' | '3d' | 'split'>('plan');
   const [showPlan, setShowPlan] = createSignal(true);
   const [chat, setChat] = createSignal(false);
+  const [setup, setSetup] = createSignal(false);
+  let setupOpener: HTMLElement | undefined;
+  const startWingman = () => {
+    setupOpener =
+      document.activeElement instanceof HTMLElement
+        ? document.activeElement
+        : undefined;
+    setSetup(true);
+  };
   const [wingman, setWingman] = createSignal<WingmanHandle>();
   const reviewing = () => reviewMode() && projectOpen();
   const chatOpen = () => reviewing() && chat();
@@ -798,6 +808,7 @@ export default function App(props: {
       />
       <WorkspaceHeader
         controller={controller}
+        onSetup={startWingman}
         cloudMenu={props.cloudMenu}
         blocked={recipeOpen() || constructionOpen() || reviewOpen()}
         hasDraft={hasDraft()}
@@ -929,8 +940,32 @@ export default function App(props: {
                   height="52"
                   alt=""
                 />
-                <h1>No project open</h1>
-                <p>Your plans and takeoff will appear here.</p>
+                <h1>
+                  {props.application?.cloud
+                    ? 'Welcome to Bluewing'
+                    : 'No project open'}
+                </h1>
+                <Show when={!props.application?.cloud}>
+                  <p>Your plans and takeoff will appear here.</p>
+                </Show>
+                <Show when={props.application?.cloud || controller.native}>
+                  <button
+                    type="button"
+                    class="wingman-start"
+                    onClick={startWingman}
+                  >
+                    <Icon name="wingman" size={22} />
+                    <span>
+                      <strong>Start with Wingman</strong>
+                      <small>
+                        {props.application?.cloud
+                          ? 'Connect ChatGPT, Claude or another AI to your project.'
+                          : 'Connect an AI agent on this computer.'}
+                      </small>
+                    </span>
+                    <Icon name="down" />
+                  </button>
+                </Show>
                 <div class="button-row">
                   <button
                     class="primary"
@@ -1450,6 +1485,7 @@ export default function App(props: {
         <Wingman
           reviewOpen={reviewing() ? chatOpen() : undefined}
           onReady={setWingman}
+          onSetup={startWingman}
           cloud={props.application?.cloud}
           preferences={panels.wingman}
           temporarilyCollapsed={wingmanCollapsed()}
@@ -1707,6 +1743,20 @@ export default function App(props: {
             onClose={() => setSheetNamesDialog(null)}
           />
         )}
+      </Show>
+      <Show when={setup()}>
+        <WingmanSetup
+          controller={controller}
+          cloud={props.application?.cloud}
+          opener={setupOpener}
+          lastReply={() => wingman()?.lastReply()}
+          onClose={() => setSetup(false)}
+          onOpen={() => {
+            setSetup(false);
+            if (reviewing()) changeView('wingman');
+            else pinPanel('wingman', true);
+          }}
+        />
       </Show>
       <Show when={projectAction()}>
         <ModalForm

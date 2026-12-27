@@ -6,6 +6,18 @@ Give the estimator one row of permanent controls. Leave the plan visible while m
 
 This proposal is implemented in the interface PR against the cloud branch. It uses the same web app, project, permissions, calculation engine, and Wingman conversation. It needs no new app install, project conversion, AI subscription, or hosted service. The pilot changes only when a build from this branch is deployed.
 
+## Start with Wingman
+
+After signing in, choose **Start with Wingman**. Pick an existing project or create an empty one. You can have the first conversation before importing a drawing. If a project link opened the plan directly, use **Wingman → Connect AI app** or the project menu (**More** on a phone).
+
+1. Choose **ChatGPT**, **Claude** or **Other app**. Copy the URL and follow the link to the app’s settings. Check your [ChatGPT workspace support](https://help.openai.com/en/articles/12584461-connecting-custom-mcp-servers-in-chatgpt) or [Claude connector permissions](https://support.claude.com/en/articles/11175166-get-started-with-custom-connectors-using-remote-mcp) if you cannot add a server. Keep your personal Bluewing sign-in key out of chat.
+2. Check the app and project on the Bluewing approval screen. **Propose changes** lets an agent reply and prepare drafts without publishing changes. **Read only** keeps replies in the external AI chat. Viewers have read-only access.
+3. Enable Bluewing in your AI chat. Copy the test prompt from setup and send it there. Approve the message if requested. Open Wingman when a new reply arrives. Only a new incoming message changes the panel to **New reply in Wingman**. Another agent on the same private conversation could also send it, so check the reply itself.
+
+For the next question, send a message in Wingman. Ask your AI to “check Wingman” if it is idle. Setup does not run a model in the background. Reopen setup from **Wingman options → Connect AI app**. Use **Cloud → Agents** for advanced settings and revocation.
+
+The native desktop app offers a local connection prompt for agents that can run commands on the same computer. Keep Bluewing open while the agent works.
+
 ## Desktop
 
 Two stacked control rows become one 50 px header. The project name opens the file menu. The active takeoff stays visible on the left, workspace views are in the middle, and edit history and tools are on the right. **Cloud** stays available in the hosted build. A narrow window drops secondary icons and shortens long names.

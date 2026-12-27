@@ -86,7 +86,7 @@ async function authorize(env: Env, req: Request) {
         <input type="hidden" name="member" value="${escape(actor.id)}">
         <label>Share<select name="projectId" required>${options || '<option value="" selected disabled>Select access</option>'}<option value="*">All current and future organization projects</option></select></label>
         <p>The app can read estimates, plan images and text, your Wingman messages and attachments in these projects, and the organization’s assembly library. It can request calculations on connected devices or in the cloud.</p>
-        ${canWrite(actor) ? '<label>Access<select name="write"><option value="no">Read only</option><option value="draft">Propose changes</option><option value="yes">Edit live projects</option></select></label><p>Propose changes lets agents save private drafts and send Wingman messages. Review drafts in Bluewing before applying them.</p>' : ''}
+        ${canWrite(actor) ? '<label>Access<select name="write"><option value="no">Read only</option><option value="draft">Propose changes</option><option value="yes">Edit live projects</option></select></label><p>For Wingman replies, choose Propose changes. The app can send messages and save private drafts. Review drafts in Bluewing before applying them.</p>' : ''}
         <label><input type="checkbox" name="noCloudJobs" value="yes"> Devices and cached results only<br><small>Block new hosted rendering and calculation jobs. Storage and other online services still apply.</small></label>
         <p><small>Requested scopes · ${escape(details.scope.join(', ') || 'Bluewing')}<br>Revoke this connection in Bluewing at any time.</small></p>
         <button name="decision" value="approve">Allow</button> <button name="decision" value="deny">Deny</button>

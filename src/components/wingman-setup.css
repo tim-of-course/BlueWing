@@ -1,0 +1,177 @@
+.workspace[data-empty] .main-workspace {
+  overflow-y: auto;
+}
+.empty-workspace .wingman-start + .button-row {
+  margin-top: 16px;
+}
+.wingman-start {
+  display: flex;
+  align-items: center;
+  text-align: left;
+  margin: 18px auto;
+  max-width: 100%;
+  padding: 13px 15px;
+  gap: 12px;
+  background: #18273c;
+  border-color: #334f74;
+  border-radius: 10px;
+}
+.wingman-start svg,
+.wingman-setup header svg {
+  color: #87beff;
+  flex: none;
+}
+.wingman-start svg:last-child {
+  transform: rotate(-90deg);
+}
+.wingman-start strong {
+  font-size: 14px;
+}
+.wingman-start small {
+  display: block;
+  font-size: 12px;
+  color: #b8c9de;
+  margin-top: 4px;
+  line-height: 1.4;
+}
+.dialog.compact.wingman-setup {
+  width: min(510px, 94vw);
+  padding: clamp(15px, 3vw, 21px);
+  border-radius: 14px;
+  font-size: 13px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+  overscroll-behavior: contain;
+}
+.wingman-setup[open],
+.wingman-setup form,
+.wingman-setup ol {
+  display: grid;
+  gap: 13px;
+  grid-template-columns: minmax(0, 1fr);
+}
+.wingman-setup header,
+.setup-apps,
+.setup-copy {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+}
+.wingman-setup :is(h2, h3, p, ol) {
+  margin: 0;
+}
+.wingman-setup h2 {
+  flex: 1;
+  font-size: 18px;
+  letter-spacing: -0.3px;
+}
+.wingman-setup h3 {
+  font-size: 14px;
+}
+.wingman-setup p {
+  color: #b5c4db;
+}
+.wingman-setup .setup-project {
+  margin-top: -7px;
+  padding-left: 33px;
+}
+.wingman-setup .setup-warning,
+.wingman-setup [role='alert'] {
+  color: #ffbc88;
+}
+.wingman-setup a {
+  color: #91c4ff;
+  text-underline-offset: 2px;
+}
+.wingman-setup ol {
+  padding-left: 29px;
+  list-style: none;
+  counter-reset: setup;
+}
+.wingman-setup li {
+  position: relative;
+  counter-increment: setup;
+}
+.wingman-setup li::before {
+  content: counter(setup);
+  position: absolute;
+  left: -29px;
+  width: 21px;
+  line-height: 21px;
+  border-radius: 50%;
+  text-align: center;
+  font-weight: 600;
+  color: #9dc7ff;
+  background: #233854;
+}
+.wingman-setup li p {
+  margin-top: 4px;
+}
+.wingman-setup b {
+  font-weight: 600;
+  color: #e1ebfd;
+}
+.wingman-setup label {
+  display: grid;
+  gap: 6px;
+}
+.wingman-setup :is(button, input, select, textarea) {
+  min-width: 0;
+  padding: 8px 10px;
+  border-radius: 7px;
+}
+.setup-apps {
+  background: #10151d;
+  border-radius: 9px;
+  padding: 4px;
+  gap: 2px;
+}
+.setup-apps button {
+  flex: 1;
+  padding-inline: 2px;
+  background: transparent;
+  border-color: transparent;
+}
+.setup-apps button[aria-pressed='true'] {
+  background: #2a3c57;
+  color: #d4e9ff;
+  border-color: #3d577a;
+}
+.setup-copy {
+  margin-top: 9px;
+  flex-wrap: wrap;
+}
+.setup-copy details {
+  flex: 1 1 105px;
+  min-width: 0;
+}
+.setup-copy summary {
+  color: #9ac7ff;
+  cursor: pointer;
+  padding-block: 8px;
+}
+.setup-copy details[open] {
+  flex-basis: 100%;
+}
+.setup-copy :is(input, textarea) {
+  flex: 1 1 130px;
+  width: 100%;
+  font-size: 12px;
+  background: #0f141c;
+  resize: vertical;
+}
+.setup-result {
+  text-align: center;
+  padding: 24px 0;
+}
+.setup-result svg {
+  color: #4adea4;
+}
+@media (pointer: coarse), (max-width: 719px) {
+  .wingman-setup :is(button, input, select, textarea) {
+    min-height: 44px;
+  }
+  .wingman-setup :is(input, select, textarea) {
+    font-size: 16px;
+  }
+}
