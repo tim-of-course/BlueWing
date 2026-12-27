@@ -166,6 +166,9 @@ test('live readers, regions and overlays stay on one takeoff and revision', asyn
     prepare(ledger, { kind: 'inspect', sheetId: 'plan' })[0].inspection
       .traceCount;
   const first = ledger.readTakeoff('main');
+  assert.equal(first.geometries, ledger.session.workspaceView().geometries);
+  assert.throws(() => first.geometries.wall.points.pop(), TypeError);
+  assert.throws(() => ledger.readTakeoff('missing'), /Takeoff not found/);
   assert.deepEqual(crop(), ['wall']);
   assert.equal((await query(ledger, {})).counts.geometries, 1);
   assert.equal(ledger.readTakeoff('main'), first);
@@ -231,5 +234,11 @@ test('live readers, regions and overlays stay on one takeoff and revision', asyn
     ledger.revision,
     true,
   );
-  assert.notEqual(draft.readTakeoff('main'), draft.readTakeoff('main'));
+  const draftView = draft.readTakeoff('main');
+  assert.notEqual(draftView, draft.readTakeoff('main'));
+  assert.equal(
+    draftView.geometries.wall,
+    draft.readTakeoff('main').geometries.wall,
+  );
+  assert.equal(Object.isFrozen(draftView.geometries.wall.points), true);
 });
