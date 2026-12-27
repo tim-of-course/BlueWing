@@ -12,3 +12,6 @@
   Cache-Control: no-cache
 /bluewing-device.zip
   Cache-Control: no-cache
+/bluewing-cloud.mjs
+  Content-Disposition: attachment; filename="bluewing-cloud.mjs"
+  Cache-Control: no-cache

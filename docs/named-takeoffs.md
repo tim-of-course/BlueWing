@@ -12,7 +12,7 @@ Use **Active takeoff** beside the project name. Switching clears drawing/group s
 
 Wingman previews and saved return views belong to one takeoff and clear when switching. CLI renders for another takeoff still export that takeoff, but do not replace the active takeoff's preview.
 
-Open **Takeoffs** to create, rename or delete a takeoff. Choose a source takeoff, check drawing items, choose Addition or (for change orders) Deduction, then **Copy selected items**. Copies include associated groups, assignments, independent definitions and construction references. The copy records the source takeoff/entity IDs and project revision. Copies reference the same shared pages and calibration; no scale transfer or conflict rules exist.
+Use the **Takeoffs** settings button next to the active takeoff to create, rename or delete a takeoff. On mobile, tap the sheet title to switch takeoffs. Choose a source takeoff, check drawing items, choose Addition or (for change orders) Deduction, then **Copy selected items**. Copies include associated groups, assignments, independent definitions and construction references. The copy records the source takeoff/entity IDs and project revision. Copies reference the same shared pages and calibration; no scale transfer or conflict rules exist.
 
 For a changed wall, copy the original Main wall as a deduction, then author its replacement as an addition. Neither wall follows later changes to the other. Deleting a takeoff deletes its owned work in one undoable transaction and retains shared PDF assets.
 

@@ -2,10 +2,10 @@ import { writeFile } from 'node:fs/promises';
 import { expect, test } from '@playwright/test';
 import { expectNoDiagnostics, expectNoSilentHolds } from '@solidjs/diagnostics';
 import { captureBrowserArtifact } from '@solidjs/diagnostics/playwright';
-import { pagePoint, startProject } from './takeoff';
+import { actualSize, pagePoint, startProject } from './takeoff';
 import { moveTo, selectionWorkflow } from './selection';
 
-test('paint selection, subtraction, reticle and collapsed toolbar stay usable', async ({
+test('paint selection, subtraction, reticle and collapsed panels stay usable', async ({
   page,
 }, testInfo) => {
   const errors: string[] = [];
@@ -33,10 +33,9 @@ test('a body drag moves the whole selection and preserves overlapping group tota
 }) => {
   await page.setViewportSize({ width: 1760, height: 800 });
   await startProject(page);
-  const canvas = page.getByLabel('Drawing canvas', { exact: true });
-  const selected = page.locator('.workspace-toolbar .muted');
-  await canvas.press('Control+1');
+  const selected = page.locator('.selection-actions .muted');
   await page.getByRole('button', { name: 'Path (L)', exact: true }).click();
+  await actualSize(page);
   for (const y of [100, 160, 220, 280]) {
     await pagePoint(page, 72, y);
     await pagePoint(page, 360, y);

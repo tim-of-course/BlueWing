@@ -21,3 +21,4 @@ __pycache__/
 .env.*
 cloud/build/
 cloud/renderer/build/
+.bun-cache/

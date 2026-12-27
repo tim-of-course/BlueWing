@@ -1,3 +1,4 @@
+import { openTool } from './workspace-actions';
 import { test, expect, type Page } from '@playwright/test';
 import type { PlanSnippet } from '../../src/core/review';
 import { cli, mutate, startWingmanProject } from './wingman';
@@ -32,7 +33,7 @@ async function openSnippets(page: Page, importSecondPlan = false) {
     id: 'snippet-b',
     name: 'Snippet B',
   });
-  await page.getByRole('button', { name: 'Review', exact: true }).click();
+  await openTool(page, 'Review');
   const review = page.getByRole('dialog', { name: 'Takeoff review' });
   await review.getByRole('button', { name: 'Plan snippets' }).click();
   await review.getByRole('button', { name: 'Snippet A' }).click();

@@ -1,3 +1,4 @@
+import { closeProject, workspaceTab } from './workspace-actions';
 import { expect, type Page } from '@playwright/test';
 import { drawWall, pagePoint } from './takeoff';
 
@@ -39,14 +40,14 @@ export async function compactWorkflow(page: Page) {
   await page.getByRole('button', { name: 'Path 1', exact: true }).click();
   await expect(page.getByText('1 selected', { exact: true })).toBeVisible();
   await page.getByRole('button', { name: /^Hide Walls on/ }).click();
-  await page.getByRole('button', { name: 'Drawing', exact: true }).click();
+  await workspaceTab(page, 'plan').click();
   await page.getByLabel('Filter sheets and groups').fill('wall');
   await expect(group).toBeVisible();
   await page
     .getByRole('button', { name: 'Clear sheet and group filter' })
     .click();
   await expect(page.getByLabel('Filter sheets and groups')).toHaveValue('');
-  await page.getByRole('button', { name: 'Close', exact: true }).click();
+  await closeProject(page);
   await page.getByRole('button', { name: 'Open project', exact: true }).click();
   await expect(
     page.getByRole('button', { name: /^Show Walls on/ }),

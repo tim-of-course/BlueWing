@@ -1,4 +1,5 @@
 import WingmanMenu from './WingmanMenu';
+import Icon from './WorkspaceIcon';
 import {
   createEffect,
   createMemo,
@@ -29,8 +30,17 @@ import { RegionImages } from '../pdf/region-images';
 import './wingman.css';
 import type { CloudStorage } from '../cloud/storage';
 
+export interface WingmanHandle {
+  askAboutView(kind: 'plan' | '3d'): void;
+  unread(): number;
+  lastReply(): number | undefined;
+}
+
 interface Props {
   cloud?: CloudStorage | undefined;
+  reviewOpen?: boolean | undefined;
+  onSetup(): void;
+  onReady?(handle: WingmanHandle): void;
   preferences: PanelPreferences;
   temporarilyCollapsed: boolean;
   onPinnedChange(value: boolean): void;
@@ -63,7 +73,8 @@ export default function Wingman(props: Props) {
   const [entries, setEntries] = createSignal(messaging.activity);
   const [peeking, setPeeking] = createSignal(false);
   const visible = () =>
-    (props.preferences.pinned() && !props.temporarilyCollapsed) || peeking();
+    props.reviewOpen ??
+    ((props.preferences.pinned() && !props.temporarilyCollapsed) || peeking());
   const [peek, setPeek] = createSignal(0);
   const replyIds = createMemo(
     () =>
@@ -313,8 +324,17 @@ export default function Wingman(props: Props) {
       glowTimer = setTimeout(() => setGlowing(false), 1800);
     },
   };
+  function askAboutView(kind: '3d' | 'plan') {
+    if (!props.canAttachView || sending()) return;
+    attachView(kind);
+  }
   onSettled(() => {
     props.controller.setPresentation(presentation);
+    props.onReady?.({
+      askAboutView,
+      unread,
+      lastReply: () => replyIds().at(-1),
+    });
     const keydown = (event: KeyboardEvent) => {
       if (
         (event.metaKey || event.ctrlKey) &&
@@ -452,8 +472,24 @@ export default function Wingman(props: Props) {
   return (
     <>
       <Show when={props.controller.project()}>
+        <Show when={props.reviewOpen === false && swapped()}>
+          <button
+            type="button"
+            class={['review-return', props.viewMode === '3d' && 'over-model']}
+            disabled={props.navigationDisabled || changingView()}
+            title="Return to your view"
+            aria-label="Return to your view"
+            onClick={() => {
+              action(restore);
+            }}
+          >
+            <Icon name="back" />
+            My view
+          </button>
+        </Show>
         <WorkspacePanel
           name="wingman"
+          reviewOpen={props.reviewOpen}
           label="Wingman"
           side="right"
           preferences={props.preferences}
@@ -524,9 +560,10 @@ export default function Wingman(props: Props) {
                 </svg>
               </button>
               <WingmanMenu
+                hosted={!!props.cloud}
                 waiting={conversation().waiting}
                 onCopyPrompt={() => {
-                  if (props.cloud) props.cloud.show('agents');
+                  if (props.cloud) props.onSetup();
                   else setPromptOpen((v) => !v);
                 }}
                 onEnd={() => {
@@ -636,16 +673,24 @@ export default function Wingman(props: Props) {
                 aria-label="Messages"
                 aria-live="polite"
               >
-                <Show when={!messages().length && !entries().length}>
+                <Show
+                  when={
+                    props.cloud
+                      ? !replyIds().length
+                      : !messages().length && !entries().length
+                  }
+                >
                   <div class="wingman-empty">
                     <p>
                       {props.cloud
-                        ? 'Connect your AI app to Bluewing to work on this estimate. Your agent can read messages and shared views here.'
+                        ? messages().length
+                          ? 'Your message is saved. Ask your AI to check Wingman, or connect an app below.'
+                          : 'Use your own AI to review plans and ask questions here. Already connected? Ask your AI to check Wingman.'
                         : firstConnection()
                           ? 'Wingman connects to an AI agent you run on this computer. Copy a prompt below and paste it into your AI to get started.'
                           : 'Messages are saved here. Your AI sees them on its next Bluewing command.'}
                     </p>
-                    <Show when={firstConnection()}>
+                    <Show when={props.cloud || firstConnection()}>
                       <button
                         type="button"
                         class="primary"
@@ -657,7 +702,7 @@ export default function Wingman(props: Props) {
                               : 'false'
                         }
                         onClick={() => {
-                          if (props.cloud) props.cloud.show('agents');
+                          if (props.cloud) props.onSetup();
                           else setPromptOpen((open) => !open);
                         }}
                       >
@@ -844,6 +889,7 @@ export default function Wingman(props: Props) {
                       <div class="wingman-view-choice">
                         <button
                           type="button"
+                          aria-label="Attach plan view"
                           onClick={() => {
                             attachView('plan');
                           }}
@@ -852,6 +898,7 @@ export default function Wingman(props: Props) {
                         </button>
                         <button
                           type="button"
+                          aria-label="Attach 3D view"
                           onClick={() => {
                             attachView('3d');
                           }}
@@ -917,7 +964,7 @@ export default function Wingman(props: Props) {
               setDraftViews((items) => [...items, saved]);
               setEditingView(null);
               props.onPinnedChange(true);
-              setPeek((value) => value + 1);
+              if (props.reviewOpen === undefined) setPeek((value) => value + 1);
             }}
           />
         )}

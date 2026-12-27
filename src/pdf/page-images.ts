@@ -5,6 +5,7 @@ import { ImageDecoder } from './image-decoder';
 import type { PerformanceRecorder } from '../performance/recorder';
 import {
   imageDimension,
+  displayDimension,
   pageImageDimension,
   PAGE_PREVIEW_DIMENSION,
 } from './image-resolution';
@@ -101,6 +102,7 @@ export class PageImages {
   private suspended = false;
   private held = false;
   private userPaused = false;
+  private memoryLimit = Infinity;
   private notBefore = 0;
   private epoch = 0;
   private cancelScheduled: (() => void) | undefined;
@@ -174,9 +176,17 @@ export class PageImages {
       Math.min(4096, Math.max(64, dimension)) /
       Math.max(bounds.width, bounds.height);
     const fullDimension = pageImageDimension(sheet);
-    if (fullDimension / Math.max(sheet.width, sheet.height) < scale)
+    const full = size(sheet, fullDimension);
+    // Never decode a large master just to serve a small message thumbnail.
+    // Reuse an overview already held by the viewer when it has enough detail.
+    const overBudget = full.width * full.height * 4 > this.memoryLimit;
+    const sourceDimension = overBudget
+      ? displayDimension(sheet, true)
+      : fullDimension;
+    if (sourceDimension / Math.max(sheet.width, sheet.height) < scale)
       return null;
-    const lease = this.peek(sheet, fullDimension);
+    const lease = this.peek(sheet, sourceDimension);
+    if (!lease && overBudget) return null;
     let bitmap: ImageBitmap | undefined;
     try {
       if (!lease) {
@@ -186,7 +196,7 @@ export class PageImages {
         bitmap = (
           await this.decoder.decode(
             bytes,
-            size(sheet, fullDimension),
+            full,
             signal ?? new AbortController().signal,
           )
         ).bitmap;
@@ -213,7 +223,7 @@ export class PageImages {
       this.recorder?.event('page.cache.hit', {
         pageId: sheet.id,
         cacheSource: lease ? 'memory' : 'disk',
-        dimension: fullDimension,
+        dimension: sourceDimension,
         purpose: 'region',
       });
       return canvas;
@@ -595,11 +605,22 @@ export class PageImages {
       for (const resource of job.resources) resource.release();
       job.resources = [];
     }
+    this.evict();
+  }
+  /** Lower the retention budget without invalidating visible images' leases. */
+  setMemoryLimit(bytes: number) {
+    if (this.memoryLimit === bytes) return;
+    this.memoryLimit = bytes;
+    this.evict();
+  }
+  private evict() {
     for (const preview of [false, true]) {
       let bytes = [...this.images.values()]
         .filter((entry) => entry.preview === preview)
         .reduce((sum, entry) => sum + entry.resource.pixelBytes, 0);
-      const budget = preview ? this.previewBytes : this.memoryBytes;
+      const budget = preview
+        ? this.previewBytes
+        : Math.min(this.memoryLimit, this.memoryBytes);
       for (const [id, entry] of this.images) {
         if (bytes <= budget) break;
         if (entry.preview !== preview || this.jobs.has(id)) continue;

@@ -1,3 +1,4 @@
+import { openTool } from './workspace-actions';
 import { expect, test } from '@playwright/test';
 import { expectNoDiagnostics, expectNoSilentHolds } from '@solidjs/diagnostics';
 import { captureBrowserArtifact } from '@solidjs/diagnostics/playwright';
@@ -85,7 +86,7 @@ test('assembly preview is lazy while closed and current when reopened', async ({
   const errors = await captureErrors(page);
   await startWingmanProject(page, true);
   await drawWall(page);
-  await page.getByRole('button', { name: 'Assemblies', exact: true }).click();
+  await openTool(page, 'Assemblies');
   const editor = page.getByRole('dialog', {
     name: 'Assembly editor',
     exact: true,

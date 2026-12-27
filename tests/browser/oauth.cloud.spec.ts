@@ -3,6 +3,8 @@ import { readFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { once } from 'node:events';
 import { expect, test } from '@playwright/test';
+import { fits } from './review-actions';
+import { workspaceTab } from './workspace-actions';
 import { apiVersion, type Directory } from '../../src/cloud/protocol';
 
 // Leave both forms, their redirects and their Origin headers to the browser.
@@ -128,14 +130,6 @@ test('OAuth browser sign-in, denial, approval and PKCE token exchange', async ({
     await submit('Continue', 303);
     const select = page.getByRole('combobox', { name: 'Share', exact: true });
     await expect(select).toBeVisible();
-    const before = await account();
-    if (!before.projects.length) {
-      const created = await session('/api/projects', 'POST', {
-        name: 'Browser OAuth',
-        id: randomUUID(),
-      });
-      expect(created.status).toBe(201);
-    }
     await select.selectOption('*');
     await submit('Deny', 302);
     await expect(page.getByText('Back in the test client')).toBeVisible();
@@ -146,9 +140,77 @@ test('OAuth browser sign-in, denial, approval and PKCE token exchange', async ({
     expect(
       (await account()).connections.some((c) => c.label.startsWith(label)),
     ).toBe(false);
-    const approved = await authorize();
-    const project = (await account()).projects[0];
+    // Begin with only a signed-in workspace. No project, key or tool
+    // configuration is supplied to the setup panel by the test.
+    await member.goto('/');
+    const button = (name: string) =>
+      member.getByRole('button', { name, exact: true });
+    const capture = async (name: string) => {
+      if (
+        process.env.BLUEWING_SCREENSHOTS === '1' &&
+        origin.startsWith('http:') &&
+        member.context().browser()?.browserType().name() === 'chromium'
+      ) {
+        await member.screenshot({
+          path: 'tmp/setup-' + name + '.png',
+          animations: 'disabled',
+        });
+      }
+    };
+    const launch = member.getByRole('button', { name: /Start with Wingman/ });
+    await expect(launch).toBeInViewport();
+    await capture('start');
+    await member.setViewportSize({ width: 360, height: 640 });
+    await expect(launch).toBeInViewport();
+    await fits(member, '.wingman-start');
+    await launch.click();
+    await member.setViewportSize({ width: 1280, height: 720 });
+    const setup = member.getByRole('dialog', { name: 'Set up Wingman' });
+    if ((await account()).projects.length)
+      await setup.getByRole('combobox').selectOption('');
+    const name = 'Wingman trial ' + run.slice(0, 8);
+    await setup.getByLabel('New project name').fill(name);
+    await button('Create and continue').click();
+    await expect(setup.getByLabel('URL')).toHaveValue(rpc);
+    const project = (await account()).projects.find((p) => p.name === name);
     if (!project) throw new Error('No test project');
+    await setup.getByText('View prompt').click();
+    await expect(setup.getByLabel('prompt')).toHaveValue(
+      new RegExp(project.id + '.*wingman_read.*wingman_send'),
+    );
+    await expect(setup).toContainText('Propose changes');
+    await setup.getByText('View prompt').click();
+    await capture('apps');
+    await member.setViewportSize({ width: 360, height: 740 });
+    await fits(member, '.wingman-setup');
+    await capture('mobile');
+    await button('Claude').click();
+    await expect(
+      setup.getByRole('link', { name: /Claude Connectors/ }),
+    ).toBeVisible();
+    await button('Other app').click();
+    await member.evaluate(() => {
+      Object.defineProperty(navigator, 'clipboard', { value: undefined });
+    });
+    await button('Copy prompt').click();
+    await expect(setup.getByLabel('prompt')).toBeFocused();
+    await expect(setup.getByRole('status')).toContainText('Copy command');
+    await button('Open Wingman').click();
+    await expect(workspaceTab(member, 'wingman')).toHaveAttribute(
+      'aria-pressed',
+      'true',
+    );
+    await member
+      .getByLabel('Message', { exact: true })
+      .fill('Can you hear me?');
+    await button('Send').click();
+    await expect(member.getByRole('log')).toContainText('Can you hear me?');
+    await member
+      .getByRole('log')
+      .getByRole('button', { name: 'Connect AI app' })
+      .click();
+    await expect(setup.getByLabel('URL')).toHaveValue(rpc);
+    const approved = await authorize();
     await select.selectOption(project.id);
     await page
       .getByRole('combobox', { name: 'Access', exact: true })
@@ -183,18 +245,56 @@ test('OAuth browser sign-in, denial, approval and PKCE token exchange', async ({
     const { access_token: bearer } = (await token.json()) as {
       access_token: string;
     };
+    const headers = {
+      accept: 'application/json, text/event-stream',
+      authorization: 'Bearer ' + bearer,
+      'mcp-protocol-version': '2025-11-25',
+    };
     const tools = await api.post('/mcp', {
-      headers: {
-        accept: 'application/json, text/event-stream',
-        authorization: 'Bearer ' + bearer,
-        'mcp-protocol-version': '2025-11-25',
-      },
+      headers,
       data: { jsonrpc: '2.0', id: 1, method: 'tools/list' },
     });
     expect(tools.status()).toBe(200);
     const catalog = await tools.text();
     expect(catalog.includes('"work_edit"')).toBe(true);
     expect(catalog.includes('"work_submit"')).toBe(false);
+    const call = async (name: string, args: object) => {
+      const response = await api.post('/mcp', {
+        headers,
+        data: {
+          jsonrpc: '2.0',
+          id: 2,
+          method: 'tools/call',
+          params: { name, arguments: { projectId: project.id, ...args } },
+        },
+      });
+      expect(response.status()).toBe(200);
+      return response.text();
+    };
+    expect(await call('wingman_read', {})).toContain('Can you hear me?');
+    await expect(setup.getByText('New reply in Wingman')).toBeHidden();
+    await call('wingman_send', {
+      operationId: randomUUID(),
+      text: 'Hello from the test client',
+    });
+    await member.bringToFront();
+    await expect(setup.getByText('New reply in Wingman')).toBeVisible();
+    await button('Open Wingman').click();
+    await expect(member.getByRole('log')).toContainText(
+      'Hello from the test client',
+    );
+    await button('Wingman options').click();
+    await member.getByRole('menuitem', { name: 'Connect AI app' }).click();
+    await expect(setup.getByLabel('URL')).toHaveValue(rpc);
+    await button('Close').click();
+    await member.setViewportSize({ width: 1280, height: 720 });
+    await button('Project menu').click();
+    await member.locator('.project-menu').getByText('Connect AI app').click();
+    await expect(setup.getByLabel('URL')).toHaveValue(rpc);
+    await button('Open Wingman').click();
+    await expect(member.getByRole('log')).toContainText(
+      'Hello from the test client',
+    );
   } finally {
     receiver.close();
     receiver.closeAllConnections();

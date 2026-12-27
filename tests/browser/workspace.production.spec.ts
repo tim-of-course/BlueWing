@@ -1,3 +1,4 @@
+import { openPanel } from './panels';
 import { expect, test } from '@playwright/test';
 
 test('built workspace responds and omits the diagnostics bridge', async ({
@@ -9,6 +10,9 @@ test('built workspace responds and omits the diagnostics bridge', async ({
   await expect(
     page.getByRole('heading', { name: 'No project open' }),
   ).toBeVisible();
+  await page.getByRole('button', { name: 'Create project' }).click();
+  await page.getByRole('button', { name: 'Save', exact: true }).click();
+  await openPanel(page, 'Sheets');
   const sheets = page.locator(
     '.workspace-panel[data-side=left] > .workspace-panel-control',
   );

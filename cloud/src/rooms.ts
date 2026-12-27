@@ -123,11 +123,16 @@ export class ProjectRoom extends DurableObject<Env> {
   private lastContact = new Map<string, number>();
   private watchers = new Set<{
     member: string;
+    messages: boolean;
     finish: (reason: string) => void;
   }>();
   private wake(reason: string, member?: string) {
     for (const watcher of this.watchers)
-      if (!member || watcher.member === member) watcher.finish(reason);
+      if (
+        (!member || watcher.member === member) &&
+        (reason !== 'message' || watcher.messages)
+      )
+        watcher.finish(reason);
   }
 
   private privateNotice(
@@ -325,6 +330,7 @@ export class ProjectRoom extends DurableObject<Env> {
         reason = await new Promise<string>((resolve) => {
           const watch = {
             member: actor.id,
+            messages: !actor.parentId,
             finish: (event: string) => {
               clearTimeout(timeout);
               this.watchers.delete(watch);

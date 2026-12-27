@@ -59,37 +59,6 @@
 .cloud-state.is-live {
   background: #4adea4;
 }
-.workspace-header:has(.cloud-action) > div:has(> select) {
-  display: flex;
-  gap: 5px;
-  align-items: center;
-}
-.workspace-header:has(.cloud-action) > div > select {
-  max-width: clamp(80px, 9vw, 165px);
-}
-.workspace-header:has(.cloud-action) .project-title {
-  min-width: 64px;
-}
-.workspace-header:has(.cloud-action) > button {
-  white-space: nowrap;
-}
-@media (max-width: 1360px) {
-  .workspace-header:has(.cloud-action) {
-    gap: 5px;
-  }
-  .workspace-header:has(.cloud-action) .brand {
-    margin-right: 3px;
-  }
-  .workspace-header:has(.cloud-action) .recent-projects {
-    flex-basis: 116px;
-    width: 116px;
-  }
-}
-@media (max-width: 1200px) {
-  .workspace-header:has(.cloud-action) .recent-projects {
-    display: none;
-  }
-}
 .dialog.compact.cloud-menu {
   width: min(540px, 95vw);
   display: flex;
@@ -181,6 +150,12 @@
 .cloud-menu details > * {
   margin-bottom: 8px;
 }
+.cloud-project-files > summary {
+  padding: 6px 0;
+}
+.cloud-project-files:not([open]) > summary {
+  margin-bottom: 0;
+}
 .cloud-menu code {
   display: block;
   overflow-wrap: anywhere;
@@ -227,4 +202,78 @@
 }
 .draft-caution {
   color: #ffd395;
+}
+
+@media (max-width: 719px), (pointer: coarse) and (max-width: 1100px) {
+  .dialog.compact.cloud-menu {
+    height: 100dvh;
+    width: 100%;
+    max-width: 100%;
+    max-height: 100dvh;
+    margin: 0;
+    padding: max(12px, env(safe-area-inset-top))
+      max(12px, env(safe-area-inset-right))
+      max(12px, env(safe-area-inset-bottom))
+      max(12px, env(safe-area-inset-left));
+    gap: 10px;
+    border: 0;
+    border-radius: 0;
+    font-size: 14px;
+  }
+  .cloud-menu nav {
+    overflow-x: auto;
+    flex: none;
+    gap: 4px;
+  }
+  .cloud-menu nav button {
+    padding-inline: 8px;
+    min-height: 42px;
+  }
+  .cloud-menu .cloud-row {
+    flex-wrap: wrap;
+  }
+  .cloud-menu .cloud-row div {
+    min-width: min(43vw, 160px);
+  }
+  .cloud-menu .cloud-content {
+    flex: 1;
+    overscroll-behavior: contain;
+    overflow-wrap: anywhere;
+    padding-bottom: 12px;
+  }
+  .cloud-menu .cloud-content > * {
+    min-width: 0;
+  }
+  .cloud-menu .cloud-row button {
+    min-height: 40px;
+    max-width: 100%;
+    white-space: normal;
+  }
+  .cloud-menu .cloud-copy-actions input {
+    flex-basis: 100%;
+  }
+  .cloud-menu :is(input, select, textarea),
+  .cloud-login input {
+    font-size: 16px;
+  }
+  .cloud-menu .cloud-footer {
+    flex-wrap: nowrap;
+  }
+  .cloud-menu .cloud-reveal {
+    max-height: 32dvh;
+    overflow: auto;
+  }
+  .cloud-menu .cloud-reveal input {
+    min-width: 100%;
+  }
+}
+@media (max-height: 490px) and (pointer: coarse) {
+  .dialog.compact.cloud-menu {
+    gap: 4px;
+    padding-block: 5px;
+  }
+  .cloud-menu nav,
+  .cloud-footer {
+    padding-block: 3px;
+  }
 }

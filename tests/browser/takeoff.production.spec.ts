@@ -1,3 +1,4 @@
+import { workspaceTab } from './workspace-actions';
 import { expect, test } from '@playwright/test';
 import { calculateAndReopen, drawWall, startProject } from './takeoff';
 
@@ -10,7 +11,7 @@ test('built takeoff workflow imports, calculates, exports and reopens', async ({
   await drawWall(page);
   await calculateAndReopen(page);
   await page.screenshot({ path: testInfo.outputPath('takeoff.png') });
-  await page.getByRole('button', { name: 'Drawing', exact: true }).click();
+  await workspaceTab(page, 'plan').click();
   await page.getByRole('button', { name: 'Select (V)', exact: true }).click();
   await page
     .getByRole('button', { name: 'Collapse Inspector', exact: true })

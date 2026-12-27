@@ -1,0 +1,658 @@
+/* Review keeps both viewports in place underneath the conversation. */
+.workspace[data-review] {
+  padding-inline: env(safe-area-inset-left) env(safe-area-inset-right);
+  padding-top: env(safe-area-inset-top);
+  font-size: 14px;
+}
+.workspace:is([data-review], [data-empty]) {
+  background: var(--surface);
+}
+.workspace[data-review] :is(.workspace-header, .review-tabs) {
+  padding-inline: 8px;
+}
+.workspace[data-review] .workspace-header {
+  height: 58px;
+  gap: 8px;
+}
+.workspace[data-review] .project-menu {
+  flex: none;
+}
+.workspace[data-review] .project-menu .action-trigger {
+  justify-content: center;
+}
+.workspace[data-review] .project-menu .action-trigger,
+.workspace[data-review] .workspace-header .cloud-action {
+  padding: 0;
+  height: 44px;
+  width: 44px;
+  border: 0;
+  position: relative;
+}
+.workspace[data-review] .cloud-action .cloud-state {
+  position: absolute;
+  right: 7px;
+  bottom: 11px;
+}
+.workspace[data-review] .cloud-action > span:last-child {
+  display: none;
+}
+.workspace[data-review] .cloud-action svg {
+  display: block;
+}
+.workspace[data-review] .project-menu .action-panel {
+  width: min(320px, calc(100vw - 16px));
+}
+.workspace[data-review] .action-panel > :is(button, label) {
+  min-height: 44px;
+}
+.workspace[data-review] .workspace-body {
+  display: flex;
+  background: #0e141d;
+}
+.workspace[data-review] .workspace-panel:not([data-bottom-control]),
+.workspace[data-review] .tool-rail,
+.workspace[data-review] footer,
+.workspace[data-review] .workspace-panel-control,
+.workspace[data-review] .workspace-panel-separator,
+.workspace[data-review]:not([data-chat]) .workspace-panel[data-bottom-control] {
+  display: none;
+}
+.workspace[data-review] .workspace-panel[data-bottom-control] {
+  position: absolute;
+  inset: 0;
+  border: none;
+  width: auto !important;
+}
+.workspace[data-review] #wingman-panel {
+  border: none;
+  width: 100% !important;
+}
+.review-current {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-width: 0;
+  flex: 1;
+  height: 48px;
+  text-align: left;
+  background: transparent;
+  border: 0;
+  border-radius: 8px;
+}
+.review-current > span,
+.review-sheet-list span {
+  display: grid;
+  min-width: 0;
+  gap: 3px;
+}
+.review-current :is(strong, small),
+.review-sheet-list :is(strong, small) {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.review-current strong {
+  font-weight: 600;
+}
+.review-current small,
+.review-sheet-list small {
+  font-size: 12px;
+  color: var(--quiet);
+}
+.review-tabs {
+  flex: none;
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 4px;
+  padding: 6px 8px max(6px, env(safe-area-inset-bottom));
+  border-top: 1px solid var(--divider);
+}
+.review-tabs button {
+  position: relative;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 12px;
+  font-weight: 500;
+  height: 54px;
+  border-radius: 10px;
+}
+.review-tabs button[aria-pressed='true'] {
+  background: #213953;
+  color: #a1d7ff;
+}
+.view-badge {
+  position: absolute;
+  top: 0;
+  left: calc(50% + 5px);
+  height: 18px;
+  min-width: 18px;
+  padding: 2px 5px;
+  font-size: 11px;
+  line-height: 14px;
+  border-radius: 10px;
+  background: #97d9ff;
+  color: #112a41;
+}
+.dialog.compact.review-sheets[open] {
+  display: flex;
+  flex-direction: column;
+  width: min(100vw, 520px);
+  max-width: 100%;
+  max-height: 90dvh;
+  margin: auto auto 0;
+  gap: 12px;
+  padding: 12px 16px max(14px, env(safe-area-inset-bottom));
+  border-radius: 18px 18px 0 0;
+  overflow: hidden;
+}
+.review-heading,
+.review-takeoff,
+.review-search,
+.review-sheet-list button {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.review-heading h2 {
+  font-size: 18px;
+  margin: 0;
+}
+.review-takeoff,
+.review-search {
+  font-size: 14px;
+}
+.review-takeoff select {
+  min-width: 0;
+  flex: 1;
+}
+.review-search {
+  background: #101721;
+  border-radius: 8px;
+  padding: 0 12px;
+  gap: 4px;
+  border: 1px solid var(--divider);
+  flex: none;
+}
+.review-search input {
+  background: transparent;
+  border: none;
+  flex: 1;
+  min-width: 0;
+}
+.review-sheet-list {
+  overflow: auto;
+  overscroll-behavior: contain;
+  min-height: 0;
+}
+.review-heading button,
+.review-sheet-list button {
+  border: 0;
+  background: transparent;
+  text-align: left;
+  min-height: 44px;
+  min-width: 44px;
+}
+.review-sheet-list button {
+  justify-content: start;
+  width: 100%;
+  padding: 13px 10px;
+  border-radius: 9px;
+}
+.review-sheet-list button[aria-current='page'] {
+  color: #a9dbff;
+  background: #203b58;
+}
+.review-sheet-list button svg:last-child {
+  margin-left: auto;
+}
+.review-sheet-list svg {
+  flex: none;
+}
+.review-sheets .category-filter summary {
+  padding: 10px 0;
+}
+.review-sheets .category-filter > div {
+  position: static !important;
+  border-radius: 8px;
+  overflow: auto;
+  max-height: 24dvh;
+}
+.review-sheets .category-filter label {
+  padding-block: 6px;
+}
+.workspace[data-review] .plan-zoom {
+  bottom: auto;
+  top: 10px;
+  right: 10px;
+}
+.workspace[data-review] .plan-zoom button {
+  height: 40px;
+  min-width: 40px;
+}
+.workspace[data-review]
+  .plan-zoom
+  > button:is([aria-label='Zoom in'], [aria-label='Zoom out']) {
+  display: none;
+}
+.workspace[data-review] .plan-zoom button[aria-label='Fit'] {
+  margin: 0;
+}
+.review-inspection {
+  position: absolute;
+  bottom: 12px;
+  left: 50%;
+  transform: translateX(-50%);
+  width: min(440px, calc(100% - 24px));
+  max-height: 36%;
+  padding: 14px;
+  border: 1px solid #364962;
+  border-radius: 12px;
+  overflow: auto;
+  background: #17202ef7;
+  box-shadow: 0 8px 30px #080c1770;
+  font-size: 13px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.review-inspection > button:not(.ask-view) {
+  float: right;
+  display: grid;
+  place-items: center;
+  width: 40px;
+  height: 40px;
+  margin: -6px -6px 4px 6px;
+  background: transparent;
+  border: 0;
+}
+.workspace[data-review] .wingman-header {
+  padding: 4px 12px;
+  min-height: 48px;
+}
+.workspace[data-review] .wingman-header h2 {
+  font-size: 16px;
+}
+.workspace[data-review] .wingman-messages {
+  padding: 6px 14px;
+}
+.workspace[data-review] .wingman-empty {
+  font-size: 14px;
+}
+.workspace[data-review] .wingman-message {
+  font-size: 15px;
+  line-height: 1.45;
+}
+.workspace[data-review] .wingman-message-user {
+  border-radius: 14px 14px 4px 14px;
+  padding: 9px 12px;
+}
+.workspace[data-review] .wingman-chat form {
+  border-radius: 14px;
+  margin: 8px 12px;
+  padding: 7px;
+}
+.workspace[data-review] .wingman-chat textarea {
+  font-size: 16px;
+  max-height: 25dvh;
+}
+.workspace[data-review] .wingman-icon {
+  height: 42px;
+  width: 42px;
+}
+.workspace[data-review] .wingman-send {
+  border-radius: 11px;
+}
+.workspace[data-review] .wingman-view-action > button::after {
+  content: 'Attach view';
+  font-size: 13px;
+}
+.workspace[data-review] .wingman-view-action > button {
+  width: auto;
+  padding: 0 10px;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+@media (max-height: 500px) {
+  .workspace[data-review] .workspace-header {
+    height: 46px;
+  }
+  .workspace[data-review] .review-tabs {
+    padding-top: 3px;
+    padding-bottom: max(3px, env(safe-area-inset-bottom));
+  }
+  .review-tabs button {
+    height: 40px;
+    flex-direction: row;
+    gap: 7px;
+  }
+  .dialog.compact.review-sheets[open] {
+    max-height: 99dvh;
+    gap: 4px;
+  }
+  .workspace[data-review] .wingman-chat form {
+    margin: 3px 10px;
+    padding: 3px;
+  }
+}
+@media (max-width: 719px), (pointer: coarse) and (max-width: 1100px) {
+  .workspace
+    :is(textarea, input:not([type='checkbox'], [type='radio']), select),
+  .cloud-login input {
+    font-size: 16px;
+  }
+  .workspace[data-empty] :is(button, select),
+  .review-sheets :is(select, input[type='search']) {
+    min-height: 44px;
+  }
+  .workspace[data-empty] .empty-workspace {
+    padding: 15px;
+  }
+}
+
+@media (max-width: 719px), (pointer: coarse) and (max-width: 1100px) {
+  .view-editor[open] {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    width: 96vw;
+    max-width: 96vw;
+    max-height: 96dvh;
+    border-radius: 12px;
+    overflow: auto;
+  }
+  .view-editor .view-editor-frame {
+    flex: none;
+    width: min(94vw, calc((94dvh - 88px) * var(--ratio)));
+  }
+  .view-editor .view-editor-tools {
+    position: static;
+    width: 100%;
+    padding: 7px;
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: center;
+    gap: 6px;
+    border: 0;
+    border-radius: 0;
+  }
+  .view-editor-tools small {
+    order: -1;
+    flex: 1 0 100%;
+    max-width: none !important;
+    text-align: center;
+    color: #bdd0e5;
+  }
+  .view-editor-tools select {
+    flex: 1;
+    font-size: 16px;
+  }
+  .view-editor-tools button {
+    min-height: 42px;
+    font-size: 14px;
+  }
+  .view-editor input {
+    font-size: 16px;
+  }
+}
+
+.ask-view {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-height: 42px;
+  justify-content: center;
+  font-weight: 600;
+}
+.review-inspection .ask-view {
+  width: 100%;
+  color: #bde2ff;
+  background: #213b55;
+  margin-top: 10px;
+  border: 0;
+  border-radius: 8px;
+  position: sticky;
+  bottom: 0;
+  box-shadow: 0 8px 0 6px #17202e;
+}
+.review-return {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  z-index: 8;
+  position: absolute;
+  top: 10px;
+  left: 10px;
+  min-height: 46px;
+  padding: 0 12px 0 7px;
+  color: #a9dbff;
+  border: 1px solid #364962;
+  background: #17202ef7;
+  border-radius: 9px;
+  box-shadow: 0 3px 10px #10172318;
+}
+.review-return.over-model {
+  top: 70px;
+}
+.workspace[data-review] .wingman-message-view .wingman-caption {
+  font-size: 12px;
+  color: #a9dbff;
+}
+.workspace[data-review] .wingman-view-media {
+  width: min(100%, calc(158px * var(--view-ratio)));
+  --wingman-preview-height: 158px;
+  border-radius: 8px;
+  overflow: hidden;
+}
+.workspace[data-review] .wingman-message-user .wingman-message-view {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  width: 100%;
+  padding: 8px;
+  border-radius: 9px;
+  background: #112c42;
+  text-align: left;
+}
+.workspace[data-review] .wingman-message-user .wingman-view-media {
+  flex: none;
+  width: min(45%, calc(108px * var(--view-ratio)));
+  --wingman-preview-height: 108px;
+  border-radius: 5px;
+}
+.workspace[data-review] .wingman-message-user .wingman-caption {
+  font-size: 13px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  color: #e2eef9;
+}
+.workspace[data-review]
+  .wingman-message-user
+  .wingman-message-view:enabled
+  .wingman-caption::after {
+  display: block;
+  content: 'Open view →';
+  color: #a9dbff;
+  margin-top: 4px;
+}
+@media (max-height: 500px) {
+  .review-inspection {
+    max-height: 54%;
+    left: 10px;
+    width: min(310px, calc(100% - 20px));
+    transform: none;
+  }
+  .review-inspection .ask-view {
+    position: static;
+  }
+}
+
+/* The keyboard can leave less than half the screen in landscape. */
+.workspace[data-review][data-chat] {
+  position: fixed;
+  inset-inline: 0;
+  top: var(--review-top, 0px);
+  height: var(--review-height, 100dvh);
+}
+.workspace[data-review] .review-sheets[open] {
+  top: var(--review-top, 0px);
+  bottom: calc(100dvh - var(--review-height, 100dvh) - var(--review-top, 0px));
+  max-height: min(96dvh, var(--review-height, 100dvh));
+}
+.workspace[data-review][data-short] .review-sheets[open] {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-rows: auto minmax(52px, 1fr) auto auto;
+  gap: 4px;
+  padding-block: 6px;
+  overflow: auto;
+}
+.workspace[data-review][data-short] .review-sheets .review-heading {
+  grid-area: 1 / 2;
+}
+.workspace[data-review][data-short] .review-sheets .review-search {
+  grid-area: 1 / 1;
+}
+.workspace[data-review][data-short] .review-sheets .review-sheet-list {
+  grid-area: 2 / 1 / 3 / -1;
+}
+.workspace[data-review][data-short]
+  .review-sheets
+  :is(.review-takeoff, .category-filter) {
+  grid-column: 1 / -1;
+}
+.workspace[data-review][data-short] .review-sheets h2,
+.workspace[data-review][data-short][data-chat]
+  :is(.workspace-header, .wingman-header) {
+  display: none;
+}
+.workspace[data-review][data-short] .wingman-chat form {
+  margin: 2px 8px;
+  padding: 3px;
+  max-height: 100%;
+  overflow: auto;
+}
+.workspace[data-review][data-short] .wingman-chat textarea {
+  max-height: max(36px, calc(var(--review-height) * 0.18));
+}
+.workspace[data-review][data-short] .wingman-attachments {
+  max-height: 42px;
+}
+.workspace[data-review][data-short] .wingman-attachments img {
+  width: 52px;
+  height: 34px;
+}
+.workspace[data-review][data-short] .review-tabs {
+  padding-block: 1px max(1px, env(safe-area-inset-bottom));
+}
+.workspace[data-review][data-short] .review-tabs button {
+  flex-direction: row;
+  height: 40px;
+}
+
+/* Keep the report's single set of numbers and source links. Reflow its
+   permanent totals, and let expanded piece schedules scroll independently. */
+.workspace:not([data-review]) .quantity-exports > summary {
+  display: none;
+}
+.workspace[data-review] .quantities {
+  min-width: 0;
+  padding: 14px 16px;
+  overflow-wrap: anywhere;
+  overscroll-behavior: contain;
+}
+.workspace[data-review] .quantities .panel-heading {
+  align-items: baseline;
+  padding: 0;
+  flex-wrap: wrap;
+}
+.workspace[data-review] .quantities .panel-heading h1 {
+  font-size: 18px;
+  margin: 0;
+}
+.workspace[data-review] .quantities .panel-heading p {
+  display: none;
+}
+.workspace[data-review] .quantities :is(button, summary) {
+  min-height: 40px;
+  font-size: 14px;
+}
+.workspace[data-review] .quantities summary {
+  padding-block: 10px;
+  color: #a9dbff;
+}
+.workspace[data-review] .quantity-exports[open] {
+  flex: 1 0 100%;
+}
+.workspace[data-review] :is(.order-lines, .change-totals),
+.workspace[data-review]
+  :is(.order-lines, .change-totals)
+  :is(caption, tbody, tr, td) {
+  display: block;
+}
+.workspace[data-review] :is(.order-lines, .change-totals) caption {
+  margin-top: 6px;
+  font-size: 16px;
+}
+.workspace[data-review] :is(.order-lines, .change-totals) thead {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+.workspace[data-review] :is(.order-lines, .change-totals) tr {
+  margin-bottom: 12px;
+  padding: 13px;
+  border: 1px solid var(--divider);
+  border-radius: 10px;
+  background: var(--surface);
+}
+.workspace[data-review] :is(.order-lines, .change-totals) td {
+  border: 0;
+  line-height: 1.45;
+  padding: 4px 0;
+}
+.workspace[data-review] :is(.order-lines, .change-totals) td:first-child {
+  font-weight: 600;
+  font-size: 15px;
+}
+.workspace[data-review] :is(.order-lines, .change-totals) td small {
+  display: block;
+  line-height: 1.5;
+  color: var(--quiet);
+  font-size: 12px;
+  font-weight: 400;
+}
+.workspace[data-review] :is(.order-lines, .change-totals) td[data-label] {
+  position: relative;
+  padding-left: 100px;
+}
+.workspace[data-review]
+  :is(.order-lines, .change-totals)
+  td[data-label]::before {
+  content: attr(data-label);
+  position: absolute;
+  left: 0;
+  color: var(--quiet);
+  font-size: 13px;
+}
+.workspace[data-review] .order-lines td:last-child button {
+  width: 100%;
+  margin-top: 6px;
+}
+.workspace[data-review] .quantities details table {
+  display: block;
+  overflow-x: auto;
+}
+.workspace[data-review] .quantities details td {
+  min-width: 116px;
+  padding: 6px;
+}
+.workspace[data-review] .quantity-output summary span {
+  float: none;
+  display: block;
+  padding-top: 5px;
+}

@@ -1,3 +1,9 @@
+import {
+  closeProject,
+  openTool,
+  workspaceTab,
+  showModelFilters,
+} from './workspace-actions';
 import { expect, type Page } from '@playwright/test';
 import { drawWall, pagePoint, startProject } from './takeoff';
 import { openPanel } from './panels';
@@ -5,7 +11,7 @@ import { openPanel } from './panels';
 export async function assemblyWorkflow(page: Page): Promise<void> {
   await startProject(page);
   await drawWall(page);
-  await page.getByRole('button', { name: 'Assemblies', exact: true }).click();
+  await openTool(page, 'Assemblies');
   const editor = page.getByRole('dialog', {
     name: 'Assembly editor',
     exact: true,
@@ -136,14 +142,14 @@ export async function assemblyWorkflow(page: Page): Promise<void> {
   await expect(
     page.getByRole('table', { name: 'Material totals' }),
   ).toContainText('438 ft²');
-  await page.getByRole('button', { name: 'Close', exact: true }).click();
+  await closeProject(page);
   await page.reload();
   await page.getByRole('button', { name: 'Open project', exact: true }).click();
   await page.getByRole('button', { name: 'Quantities', exact: true }).click();
   await expect(
     page.getByRole('table', { name: 'Material totals' }),
   ).toContainText('438 ft²');
-  await page.getByRole('button', { name: 'Assemblies', exact: true }).click();
+  await openTool(page, 'Assemblies');
   await editor
     .getByRole('button', { name: 'Global library', exact: true })
     .click();
@@ -240,7 +246,7 @@ export async function ceilingWorkflow(page: Page): Promise<void> {
   ] as const)
     await pagePoint(page, x, y);
   await page.getByRole('button', { name: 'Finish', exact: true }).click();
-  await page.getByRole('button', { name: 'Assemblies', exact: true }).click();
+  await openTool(page, 'Assemblies');
   const editor = page.getByRole('dialog', {
     name: 'Assembly editor',
     exact: true,
@@ -321,7 +327,7 @@ export async function ceilingWorkflow(page: Page): Promise<void> {
     'ceiling-wall-angle-12ft',
   ])
     expect(csv).toContain(material);
-  await page.getByRole('button', { name: 'Close', exact: true }).click();
+  await closeProject(page);
   await page.reload();
   await page.getByRole('button', { name: 'Open project', exact: true }).click();
   await page.getByRole('button', { name: 'Quantities', exact: true }).click();
@@ -346,7 +352,7 @@ export async function ceilingLayoutWorkflow(page: Page): Promise<void> {
   ];
   for (const { x, y } of points) await pagePoint(page, x, y, true);
   await page.getByRole('button', { name: 'Finish', exact: true }).click();
-  await page.getByRole('button', { name: 'Assemblies', exact: true }).click();
+  await openTool(page, 'Assemblies');
   const editor = page.getByRole('dialog', { name: 'Assembly editor' });
   await editor
     .getByRole('button', { name: 'Global library', exact: true })
@@ -390,20 +396,20 @@ export async function ceilingLayoutWorkflow(page: Page): Promise<void> {
     await expect(
       totals.getByRole('row').filter({ hasText: material }),
     ).toContainText(amount);
-  await page
-    .getByLabel('Workspace view', { exact: true })
-    .selectOption('split');
+  await workspaceTab(page, 'split').click();
   const viewer = page.getByRole('region', { name: '3D construction viewer' });
+  await showModelFilters(page);
   await viewer
     .getByRole('combobox', { name: 'Role', exact: true })
     .selectOption('ceiling-main');
+  await page.keyboard.press('Escape');
   await expect(viewer).toContainText('1 objects shown');
   await expect(viewer.getByRole('status')).toBeHidden();
   await viewer.getByRole('img').click();
   await expect(
     viewer.getByRole('complementary', { name: 'Selected construction item' }),
   ).toContainText("Cut length: 12'");
-  await page.getByRole('button', { name: 'Close', exact: true }).click();
+  await closeProject(page);
   await page.reload();
   await page.getByRole('button', { name: 'Open project', exact: true }).click();
   await page.getByRole('button', { name: 'Quantities', exact: true }).click();

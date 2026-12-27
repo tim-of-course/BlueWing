@@ -46,6 +46,7 @@ function firstSheet(project: Project | null | undefined) {
 
 export function createWorkspace(
   app = new Application(isTauri()),
+  reviewing: () => boolean = () => false,
 ): WorkspaceController {
   onCleanup(() => {
     app.performance.stop();
@@ -156,26 +157,31 @@ export function createWorkspace(
     setHistoryIndex(-1);
   }
   function historyTarget(direction: -1 | 1) {
+    // The UI already holds the immutable view. Reading app.project here
+    // would clone the entire job on every back/forward availability check.
+    const sheets = project()?.sheets;
     let index = historyPosition + direction;
     while (index >= 0 && index < history.length) {
       const id = history[index];
-      if (id && app.project?.sheets[id]) return index;
+      if (id && sheets?.[id]) return index;
       index += direction;
     }
     return -1;
   }
-  const canGoBack = createMemo(() => {
-    sheetHistory();
-    historyIndex();
-    project();
-    return historyTarget(-1) !== -1;
-  });
-  const canGoForward = createMemo(() => {
-    sheetHistory();
-    historyIndex();
-    project();
-    return historyTarget(1) !== -1;
-  });
+  const canNavigate = (direction: -1 | 1) =>
+    createMemo(
+      () => {
+        sheetHistory();
+        historyIndex();
+        return historyTarget(direction) !== -1;
+      },
+      {
+        name:
+          direction === -1 ? 'workspace.canGoBack' : 'workspace.canGoForward',
+      },
+    );
+  const canGoBack = canNavigate(-1);
+  const canGoForward = canNavigate(1);
   function goSheetHistory(direction: -1 | 1) {
     const index = historyTarget(direction);
     if (index === -1) return;
@@ -354,9 +360,13 @@ export function createWorkspace(
       sheets: cacheSheets(),
       activeId: activeSheetId(),
       suspended: busy(),
-      held: !humanPresent(),
+      held: !humanPresent() || reviewing(),
+      review: reviewing(),
     }),
-    ({ sheets, activeId, suspended, held }) => {
+    ({ sheets, activeId, suspended, held, review }) => {
+      // Review follows the visible sheet only. Do not fan out over a whole
+      // plan set or retain the desktop working set on a phone.
+      app.pageImages.setMemoryLimit(review ? 32 * 1024 * 1024 : Infinity);
       app.pageImages.prepare(sheets, activeId, suspended, held);
     },
     { name: 'workspace.preparePages' },
@@ -1052,8 +1062,8 @@ export function createWorkspace(
     previewSheet: (sheet, signal) => app.pageImages.preview(sheet, signal),
     cachedSheetPreview: (sheet) =>
       app.pageImages.peek(sheet, PAGE_PREVIEW_DIMENSION),
-    cachedSheetImage: (sheet) =>
-      app.pageImages.peek(sheet, pageImageDimension(sheet)),
+    cachedSheetImage: (sheet, dimension = pageImageDimension(sheet)) =>
+      app.pageImages.peek(sheet, dimension),
     renderSheet: (sheet, maxDimension, signal) =>
       app.pageImages.render(sheet, maxDimension, signal),
     renderRegion: async (sheet, bounds, maxDimension, signal) =>

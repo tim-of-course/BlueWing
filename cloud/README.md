@@ -18,6 +18,10 @@ node cloud/scripts/build.mjs
 
 The script builds the renderer and invokes the [guarded browser build](../README.md#verify). The publishable directory is `cloud/build/site`. It contains the hosted UI, response headers and helper zip. Keep owner keys, D1 bootstrap SQL and local Wrangler state outside it. Build again after modifying client or engine code. A Worker-only change can use the existing site.
 
+## Terminal AI
+
+Apply D1 migration 0007 before deploying the updated Worker. See [Terminal AI setup, permissions and packaging](../docs/terminal-ai.md) for the provider-independent CLI. The hosted build serves the Node file. Native executables are separate release artifacts.
+
 ## Connect T3 and other stdio clients
 
 The [stdio adapter](scripts/mcp-stdio.mjs) uses the same MCP SDK as the pilot. It forwards requests to Bluewing over HTTPS. It starts no listener, renderer or model. A running device helper for the same Bluewing member and project can still supply compute.

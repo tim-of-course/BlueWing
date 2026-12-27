@@ -19,6 +19,7 @@ export interface WorkspacePanelProps {
   bottomControl?: boolean;
   bottomControlHost?: () => HTMLElement | undefined;
   unread?: number;
+  reviewOpen?: boolean | undefined;
   peekState?: ReturnType<typeof createSignal<boolean>>;
 }
 
@@ -71,7 +72,7 @@ export default function WorkspacePanel(props: WorkspacePanelProps) {
     setLocalPeek,
   ];
   const [resizing, setResizing] = createSignal(false);
-  const visible = () => pinned() || peeking();
+  const visible = () => props.reviewOpen ?? (pinned() || peeking());
   let root!: HTMLDivElement;
   let control!: HTMLButtonElement;
   let pointerInside = false;
@@ -89,7 +90,7 @@ export default function WorkspacePanel(props: WorkspacePanelProps) {
   const engaged = () => pointerInside || root.contains(document.activeElement);
   const enter = () => {
     clearTimers();
-    if (!pinned() && !peeking()) {
+    if (props.reviewOpen === undefined && !pinned() && !peeking()) {
       enterTimer = setTimeout(() => {
         enterTimer = undefined;
         if (!pinned() && engaged()) setPeeking(true);
@@ -282,10 +283,8 @@ export default function WorkspacePanel(props: WorkspacePanelProps) {
         aria-label={props.label}
         aria-hidden={visible() ? 'false' : 'true'}
         inert={!visible()}
-        style={{
-          width: `${String(width())}px`,
-          visibility: visible() ? 'visible' : 'hidden',
-        }}
+        hidden={!visible()}
+        style={{ width: `${String(width())}px` }}
       >
         <div class="workspace-panel-content">{props.children}</div>
         {/* A focusable ARIA separator is the keyboard-operated window splitter. */}
@@ -310,6 +309,7 @@ export default function WorkspacePanel(props: WorkspacePanelProps) {
         type="button"
         class="workspace-panel-control"
         aria-label={`${pinned() ? 'Collapse' : 'Pin'} ${props.label}${props.unread ? ` (${String(props.unread)} unread)` : ''}`}
+        data-panel={props.label}
         aria-controls={spec.id}
         aria-expanded={visible() ? 'true' : 'false'}
         title={

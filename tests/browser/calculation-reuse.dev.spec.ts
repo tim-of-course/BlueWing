@@ -1,3 +1,4 @@
+import { workspaceTab, showModelFilters } from './workspace-actions';
 import { writeFile } from 'node:fs/promises';
 import { expect, test, type Page } from '@playwright/test';
 import { captureBrowserArtifact } from '@solidjs/diagnostics/playwright';
@@ -155,7 +156,7 @@ test('idle plan edits wait for the first visible reader or export', async ({
   await expect(
     page.getByRole('table', { name: 'Material totals' }),
   ).toContainText("40'");
-  await page.getByRole('button', { name: 'Drawing', exact: true }).click();
+  await workspaceTab(page, 'plan').click();
   await coldEdits(21, 3);
   const report = await cli<string>(page, 'quantities.export', {
     format: 'json',
@@ -166,7 +167,7 @@ test('idle plan edits wait for the first visible reader or export', async ({
     ]),
   });
   await coldEdits(24, 4);
-  await page.getByLabel('Workspace view', { exact: true }).selectOption('3d');
+  await workspaceTab(page, '3d').click();
   await expect(
     page.getByRole('region', { name: '3D construction viewer' }),
   ).toBeVisible();
@@ -184,7 +185,7 @@ test('idle plan edits wait for the first visible reader or export', async ({
   await expect(page.locator('.construction-status')).not.toContainText(
     `${String(pieces)} objects shown`,
   );
-  await page.getByLabel('Workspace view', { exact: true }).selectOption('plan');
+  await workspaceTab(page, 'plan').click();
   await coldEdits(18, 6);
   await parsing.evaluate((probe) => {
     probe.dispose();
@@ -234,12 +235,11 @@ test('UI, CLI reports and camera renders share one calculation and metadata reta
       const rendering = await page.evaluateHandle(() =>
         window.wingmanWatchModelBuilds(),
       );
-      await page
-        .getByLabel('Workspace view', { exact: true })
-        .selectOption('split');
+      await workspaceTab(page, 'split').click();
       const viewer = page.getByRole('region', {
         name: '3D construction viewer',
       });
+      await showModelFilters(page);
       await viewer
         .getByRole('combobox', { name: 'Level', exact: true })
         .selectOption('floor');

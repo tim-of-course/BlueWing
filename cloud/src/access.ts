@@ -50,7 +50,7 @@ export async function authenticate(
   const digest = kind === 'grant' ? handle : await hash(handle);
   const result = await env.DIRECTORY.prepare(
     `SELECT m.id, m.name, m.role, o.id AS orgId, o.name AS orgName,
-    c.id AS key, c.kind, c.project_id AS projectId, c.writable,c.compute_only AS computeOnly,
+    c.id AS key, c.kind, c.terminal, c.parent_id AS parentId, c.project_id AS projectId, c.writable,c.compute_only AS computeOnly,
     c.no_cloud_jobs AS noCloudJobs,
     CASE WHEN p.id IS NOT NULL THEN EXISTS (
       SELECT 1 FROM assets WHERE project_id=p.id AND source_project_id IS NOT NULL
@@ -251,7 +251,7 @@ async function directory(env: Env, actor: Actor): Promise<Directory> {
       .bind(actor.orgId)
       .all<Member>(),
     env.DIRECTORY.prepare(
-      "SELECT id,kind,label,project_id AS projectId,writable,compute_only AS computeOnly,no_cloud_jobs AS noCloudJobs,expires FROM credentials WHERE member_id=? AND kind IN ('token','grant') AND expires>unixepoch() ORDER BY created DESC",
+      "SELECT id,kind,label,project_id AS projectId,writable,compute_only AS computeOnly,no_cloud_jobs AS noCloudJobs,expires FROM credentials WHERE member_id=? AND parent_id IS NULL AND kind IN ('token','grant') AND expires>unixepoch() ORDER BY created DESC",
     )
       .bind(actor.id)
       .all<Connection>(),

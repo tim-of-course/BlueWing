@@ -1,5 +1,11 @@
+import {
+  closeProject,
+  workspaceTab,
+  projectMenu,
+  showModelFilters,
+} from './workspace-actions';
 import { expect, type Page } from '@playwright/test';
-import { drawWall, pagePoint } from './takeoff';
+import { actualSize, drawWall, pagePoint } from './takeoff';
 import type { Project } from '../../src/core/types';
 import type { Message, MessageWait } from '../../src/app/messaging';
 import type { PerformanceReport } from '../../src/performance/recorder';
@@ -254,7 +260,7 @@ export async function activityWorkflow(page: Page) {
   await endConversation(page);
   expect((await wait).exitCode).toBe(0);
   await expect(working).toBeVisible();
-  await page.getByRole('button', { name: 'Close', exact: true }).click();
+  await closeProject(page);
   await page.getByRole('button', { name: 'Open project', exact: true }).click();
   await expect(working).toBeVisible();
 }
@@ -298,7 +304,7 @@ export async function unreadWorkflow(page: Page) {
     (await cli(page, 'messages.send', { text: 'Previous reply' })).exitCode,
   ).toBe(0);
   await expect(chat).toHaveAccessibleName('Pin Wingman (1 unread)');
-  await page.getByRole('button', { name: 'Close', exact: true }).click();
+  await closeProject(page);
   await page.getByRole('button', { name: 'Open project', exact: true }).click();
   await expect(chat).toHaveAccessibleName('Pin Wingman');
   expect(
@@ -458,30 +464,32 @@ export async function promptWorkflow(page: Page) {
   await expect(panel).toBeHidden();
 }
 export async function draftWorkflow(page: Page) {
-  await page.getByRole('button', { name: 'Close', exact: true }).click();
+  await closeProject(page);
   await page
     .getByRole('button', { name: 'Create project', exact: true })
     .click();
   await page.getByLabel('Project name', { exact: true }).fill('Second job');
   await page.getByRole('button', { name: 'Save', exact: true }).click();
   await expect(
-    page.getByRole('button', { name: 'Second job', exact: true }),
+    page.locator('.project-title').filter({ hasText: 'Second job' }),
   ).toBeVisible();
   const recent = page.getByLabel('Recent projects');
+  await projectMenu(page).click();
   await recent.selectOption({ label: 'Wingman fixture' });
   await expect(
-    page.getByRole('button', { name: 'Wingman fixture', exact: true }),
+    page.locator('.project-title').filter({ hasText: 'Wingman fixture' }),
   ).toBeVisible();
   const chat = page.getByRole('button', { name: /^(Pin|Collapse) Wingman/ });
   const input = page.getByLabel('Message', { exact: true });
   await input.fill('Keep this correction');
   await chat.click();
+  await projectMenu(page).click();
   await recent.selectOption({ label: 'Second job' });
   await expect(page.getByRole('alert')).toContainText(
     'Send or discard your Wingman draft.',
   );
   await expect(
-    page.getByRole('button', { name: 'Wingman fixture', exact: true }),
+    page.locator('.project-title').filter({ hasText: 'Wingman fixture' }),
   ).toBeVisible();
   await page
     .getByRole('alert')
@@ -505,16 +513,17 @@ export async function draftWorkflow(page: Page) {
   await page.getByRole('button', { name: 'Return to your view' }).click();
   await expect(input).toHaveValue('Keep this correction');
   await input.fill('');
+  await projectMenu(page).click();
   await recent.selectOption({ label: 'Second job' });
   await expect(
-    page.getByRole('button', { name: 'Second job', exact: true }),
+    page.locator('.project-title').filter({ hasText: 'Second job' }),
   ).toBeVisible();
 }
 
 export async function viewWorkflow(page: Page) {
   await drawWall(page);
   const canvas = page.getByLabel('Drawing canvas', { exact: true });
-  await canvas.press('Control+1');
+  await actualSize(page);
   const camera = await canvas.evaluate((element) =>
     ['data-camera-x', 'data-camera-y', 'data-camera-zoom'].map((name) =>
       element.getAttribute(name),
@@ -931,7 +940,7 @@ export async function messagingWorkflow(page: Page) {
   await expect(
     page.getByText('Waiting for you', { exact: true }),
   ).toBeVisible();
-  await page.getByRole('button', { name: 'Close', exact: true }).click();
+  await closeProject(page);
   const closed = await closing;
   expect(closed.exitCode).toBe(0);
   expect(closed.response).toMatchObject({
@@ -965,10 +974,9 @@ export async function modelWorkflow(page: Page) {
     id: 'wingman-reference',
     name: 'Wingman reference',
   });
-  await page
-    .getByLabel('Workspace view', { exact: true })
-    .selectOption('split');
+  await workspaceTab(page, 'split').click();
   const viewer = page.getByRole('region', { name: '3D construction viewer' });
+  await showModelFilters(page);
   await viewer
     .getByRole('combobox', { name: 'Role', exact: true })
     .selectOption('stud');
@@ -980,6 +988,7 @@ export async function modelWorkflow(page: Page) {
   });
   await view.selectOption('front');
   await display.selectOption('framing');
+  await showModelFilters(page);
   await viewer
     .getByRole('button', { name: 'Fit selection', exact: true })
     .click();
@@ -1155,9 +1164,11 @@ export async function modelWorkflow(page: Page) {
   await page
     .getByRole('button', { name: 'Swap to agent view', exact: true })
     .click();
-  await expect(page.getByLabel('Workspace view', { exact: true })).toHaveValue(
-    '3d',
+  await expect(workspaceTab(page, '3d')).toHaveAttribute(
+    'aria-pressed',
+    'true',
   );
+  await showModelFilters(page);
   await expect(
     viewer.getByRole('combobox', { name: 'Role', exact: true }),
   ).toHaveValue('top-track');
@@ -1173,7 +1184,7 @@ export async function modelWorkflow(page: Page) {
     .poll(async () => (await inspect(page)).data.main)
     .toEqual(before);
   // An unfinished drawing gesture must not be discarded by swapping or a render.
-  await page.getByLabel('Workspace view', { exact: true }).selectOption('plan');
+  await workspaceTab(page, 'plan').click();
   await page.getByRole('button', { name: 'Path (L)', exact: true }).click();
   await pagePoint(page, 110, 200);
   await expect(
@@ -1394,7 +1405,7 @@ export async function captureWorkflow(page: Page) {
   );
   await expect(page.locator('.wingman-attachments img')).toHaveCount(3);
   await expect(page.getByLabel('Message', { exact: true })).toHaveValue('');
-  await page.getByRole('button', { name: 'Close', exact: true }).click();
+  await closeProject(page);
   await expect(page.getByRole('alert')).toContainText(
     'Send or discard your Wingman draft.',
   );
@@ -1454,7 +1465,7 @@ export async function captureWorkflow(page: Page) {
   await expect(
     page.getByRole('button', { name: 'Undo', exact: true }),
   ).toBeEnabled();
-  await page.getByRole('button', { name: 'Close', exact: true }).click();
+  await closeProject(page);
   await page.getByRole('button', { name: 'Open project', exact: true }).click();
   const log = page.getByRole('log', { name: 'Messages' });
   await expect(log).toContainText('Screenshot review');

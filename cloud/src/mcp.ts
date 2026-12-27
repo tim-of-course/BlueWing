@@ -197,6 +197,7 @@ function createServer(
     ) => Promise<CallToolResult> | CallToolResult,
     write = false,
   ) {
+    if (actor.parentId && name.startsWith('wingman_')) return;
     if (view && !view.tools.includes(name)) return;
     const bound = binding && 'projectId' in shape;
     const proposalTool = [
@@ -226,6 +227,11 @@ function createServer(
         try {
           checkTree(input);
           const args = fields(input);
+          requireThat(
+            !actor.parentId || !args.showInWingman,
+            403,
+            'Only the conversation lead may share views.',
+          );
           if (bound && args.projectId === undefined) args.projectId = binding;
           let unread = 0;
           let offer: ModelBase | undefined;
@@ -1416,7 +1422,7 @@ export async function mcp(
   const project = request.headers.get('x-bluewing-local-v1');
   if (project !== null)
     requireThat(
-      actor.kind === 'token' && actor.projectId === project,
+      !actor.terminal && actor.kind === 'token' && actor.projectId === project,
       403,
       'Local MCP requires a personal key scoped to this project.',
     );

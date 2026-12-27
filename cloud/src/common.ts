@@ -22,6 +22,8 @@ export interface Env {
 }
 export interface Actor extends Account {
   key: string;
+  terminal?: number;
+  parentId?: string | null;
   kind: 'session' | 'token' | 'grant';
   projectId: string | null;
   /** Source links for a project-scoped grant, checked on this request. */
