@@ -88,6 +88,9 @@ test('an estimator approves a separate terminal and receives a real test greetin
       .click();
     await button('Terminal AI').click();
     await expect(dialog.getByText(/Its setup code/)).toBeVisible();
+    const live = dialog.getByLabel('Allow live edits to this project');
+    await expect(live).toBeChecked();
+    if (test.info().project.name === 'firefox') await live.uncheck();
     await dialog.getByText('Connection options').click();
     await dialog.getByLabel('Devices and cached results only').check();
     await fits(page, '.wingman-setup');
@@ -106,7 +109,7 @@ test('an estimator approves a separate terminal and receives a real test greetin
       greeting: true,
     });
     expect(await run('status')).toMatchObject({
-      access: 'propose',
+      access: test.info().project.name === 'firefox' ? 'propose' : 'edit',
       project: name,
       devicesOnly: true,
     });

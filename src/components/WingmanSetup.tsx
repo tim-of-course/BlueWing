@@ -539,7 +539,7 @@ function TerminalSetup(props: {
       );
       if (disposed) return;
       setOffline(!!next.offline);
-      setEdit(false);
+      setEdit(!props.viewer);
       active = next.invitation;
       setInvitation(active);
       void poll(active);
@@ -565,7 +565,7 @@ function TerminalSetup(props: {
           ? {
               code: claim()?.code,
               projectId: props.projectId,
-              edit: edit(),
+              edit: !props.viewer && edit(),
               noCloudJobs: offline(),
             }
           : undefined,
