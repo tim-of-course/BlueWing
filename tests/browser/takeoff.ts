@@ -1,5 +1,25 @@
+import { closeProject, workspaceTab } from './workspace-actions';
 import { expect, type Page } from '@playwright/test';
 import { openPanel } from './panels';
+
+// Choosing a tool can trade the Sheets pane for the wider Inspector.
+// Wait for its ResizeObserver and paint before aiming at exact drawing points.
+export async function actualSize(page: Page) {
+  const canvas = page.getByLabel('Drawing canvas', { exact: true });
+  await canvas.press('Control+1');
+  await expect
+    .poll(() =>
+      canvas.evaluate((element: HTMLCanvasElement) => {
+        const box = element.getBoundingClientRect();
+        return (
+          element.width === Math.round(box.width * devicePixelRatio) &&
+          element.height === Math.round(box.height * devicePixelRatio) &&
+          Math.abs(Number(element.dataset.cameraZoom) - 1) < 1e-8
+        );
+      }),
+    )
+    .toBe(true);
+}
 
 export async function pagePoint(
   page: Page,
@@ -74,8 +94,8 @@ export async function drawWall(page: Page): Promise<void> {
   ).toBeHidden();
   // Use one CSS pixel per page unit so WebKit's pointer rounding cannot
   // alter the independent printed-scale fixture measurements.
-  await page.getByLabel('Drawing canvas', { exact: true }).press('Control+1');
   await page.getByRole('button', { name: 'Path (L)', exact: true }).click();
+  await actualSize(page);
   await pagePoint(page, 72, 144);
   await pagePoint(page, 360, 144);
   await page.getByRole('button', { name: 'Finish', exact: true }).click();
@@ -170,7 +190,7 @@ export async function calculateAndReopen(page: Page): Promise<void> {
   expect((await download).suggestedFilename()).toMatch(
     /^Workflow[ _]fixture-main\.csv$/,
   );
-  await page.getByRole('button', { name: 'Close', exact: true }).click();
+  await closeProject(page);
   await expect(
     page.getByRole('heading', { name: 'No project open', exact: true }),
   ).toBeVisible();
@@ -182,7 +202,7 @@ export async function calculateAndReopen(page: Page): Promise<void> {
     page.getByRole('button', { name: 'Undo', exact: true }),
   ).toBeDisabled();
 
-  await page.getByRole('button', { name: 'Drawing', exact: true }).click();
+  await workspaceTab(page, 'plan').click();
   await page.getByRole('button', { name: 'Area (F)', exact: true }).click();
   for (const [x, y] of [
     [72, 144],
@@ -225,7 +245,7 @@ export async function calculateAndReopen(page: Page): Promise<void> {
         360,
     ),
   ).toBeLessThan(2);
-  await page.getByRole('button', { name: 'Drawing', exact: true }).click();
+  await workspaceTab(page, 'plan').click();
   const drawingGroup = page.getByLabel('Add new items to', { exact: true });
   const drawIntoFloor = page.getByRole('button', {
     name: 'Draw into Floor',

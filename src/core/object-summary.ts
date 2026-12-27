@@ -5,6 +5,21 @@ import { quantityLabel } from './quantity-presentation';
 import type { ReviewMark } from './review';
 import type { GeometryKind, Project, SourceCoverage } from './types';
 
+// These catalog identifiers encode fractional inches. Keep user part
+// numbers verbatim, including hyphens, and leave exported data untouched.
+export function starterMaterialName(id: string): string | undefined {
+  switch (id) {
+    case 'steel-stud-3-5-8-20eq':
+      return '3-5/8″ 20EQ steel stud';
+    case 'steel-kicker-3-5-8-20eq':
+      return '3-5/8″ 20EQ steel kicker';
+    case 'steel-track-3-5-8-unspecified':
+      return '3-5/8″ steel track';
+    case 'drywall-5-8-unspecified':
+      return '5/8″ drywall';
+  }
+}
+
 const CUT_LENGTH_EPSILON_FEET = 0.000001;
 
 type Output = CalculationSnapshot['outputs'][number];
@@ -178,8 +193,23 @@ export function buildObjectSummary(
             modeling: entry.modeling,
           });
           const firstCut = entry.cutLengths[0];
+          const starter =
+            entry.modeling === 'modeled' && !entry.output.specialOrder
+              ? starterMaterialName(entry.output.materialId)
+              : undefined;
+          const role = entry.output.role;
           return {
-            description: label.description,
+            description: starter
+              ? [
+                  starter,
+                  entry.output.orderDetail,
+                  role && role !== 'member' && !starter.endsWith(' ' + role)
+                    ? role
+                    : '',
+                ]
+                  .filter(Boolean)
+                  .join(' · ')
+              : label.description,
             category: label.category,
             unit: entry.output.unit,
             value: entry.value,

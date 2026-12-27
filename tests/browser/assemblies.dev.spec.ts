@@ -1,3 +1,4 @@
+import { closeProject, openTool } from './workspace-actions';
 import { writeFile } from 'node:fs/promises';
 import { expect, test } from '@playwright/test';
 import { expectNoDiagnostics, expectNoSilentHolds } from '@solidjs/diagnostics';
@@ -142,10 +143,6 @@ test('company sizes copy into new jobs and project purchasing settings persist i
   page,
 }) => {
   await startProject(page);
-  const openEditor = page.getByRole('button', {
-    name: 'Assemblies',
-    exact: true,
-  });
   const editor = page.getByRole('dialog', {
     name: 'Assembly editor',
     exact: true,
@@ -163,7 +160,7 @@ test('company sizes copy into new jobs and project purchasing settings persist i
     exact: true,
   });
   const minimum = 'Special-order minimum (studs of one cut length)';
-  await openEditor.click();
+  await openTool(page, 'Assemblies');
   await editor
     .getByRole('button', { name: 'Global library', exact: true })
     .click();
@@ -185,21 +182,21 @@ test('company sizes copy into new jobs and project purchasing settings persist i
   await special.click();
   await expect(special).not.toBeChecked();
   await editor.getByRole('button', { name: 'Close', exact: true }).click();
-  await page.getByRole('button', { name: 'Close', exact: true }).click();
+  await closeProject(page);
   await page.getByRole('button', { name: 'Open project', exact: true }).click();
-  await openEditor.click();
+  await openTool(page, 'Assemblies');
   await expect(special).not.toBeChecked();
   await sizes.click();
   await expect(job.getByLabel(minimum)).toHaveValue('88');
   await job.getByRole('button', { name: 'Cancel' }).click();
   await editor.getByRole('button', { name: 'Close', exact: true }).click();
-  await page.getByRole('button', { name: 'Close', exact: true }).click();
+  await closeProject(page);
   await page
     .getByRole('button', { name: 'Create project', exact: true })
     .click();
   await page.getByLabel('Project name', { exact: true }).fill('Next job');
   await page.getByRole('button', { name: 'Save', exact: true }).click();
-  await openEditor.click();
+  await openTool(page, 'Assemblies');
   await expect(special).toBeChecked();
   await sizes.click();
   await expect(job.getByLabel(minimum)).toHaveValue('135');

@@ -1,3 +1,4 @@
+import { workspaceTab, showModelFilters } from './workspace-actions';
 import { expect, type Locator, type Page } from '@playwright/test';
 import type { Project } from '../../src/core/types';
 import { cli, startWingmanProject } from './wingman';
@@ -185,9 +186,10 @@ export async function alignmentDesktopWorkflow(
   const first = sheets[0];
   const second = sheets[1];
   if (!first || !second) throw new Error('Two sheets required');
-  await page.getByLabel('Workspace view', { exact: true }).selectOption('3d');
+  await workspaceTab(page, '3d').click();
   const viewer = page.getByRole('region', { name: '3D construction viewer' });
   const scope = viewer.getByLabel('3D page scope', { exact: true });
+  await showModelFilters(page);
   await expect(scope).toHaveValue('current');
   await expect(viewer).toContainText('13 objects shown');
   await scope.selectOption('combined');
@@ -208,6 +210,7 @@ export async function alignmentDesktopWorkflow(
     exact: true,
   });
   await alignmentMode.selectOption('none');
+  await showModelFilters(page);
   await viewer
     .getByRole('button', { name: 'Align pages', exact: true })
     .click();
@@ -221,10 +224,13 @@ export async function alignmentDesktopWorkflow(
     before.revision,
   );
   await editor.getByRole('button', { name: 'Cancel', exact: true }).click();
+  await showModelFilters(page);
   await expect(alignmentMode).toHaveValue('none');
   expect(
     (await cli<Project>(page, 'project.inspect')).response.data.sheets,
   ).toEqual(before.data.sheets);
+
+  await showModelFilters(page);
 
   await viewer
     .getByRole('button', { name: 'Align pages', exact: true })
@@ -264,6 +270,7 @@ export async function alignmentDesktopWorkflow(
   expect(transform?.offset.x).toBeCloseTo(11);
   expect(transform?.offset.y).toBeCloseTo(3);
   expect(aligned.data.geometries).toEqual(before.data.geometries);
+  await showModelFilters(page);
   await scope.selectOption('current');
   await expect(viewer).toContainText('13 objects shown');
   // A reference calibration is needed for matching, not numeric entry or reset.
@@ -274,6 +281,7 @@ export async function alignmentDesktopWorkflow(
     page.locator(`[data-sheet-id="${first.id}"] .sheet-row`),
   ).toHaveAttribute('aria-label', `${first.name}, scale not set`);
   await scope.selectOption('combined');
+  await showModelFilters(page);
   await viewer
     .getByRole('button', { name: 'Align pages', exact: true })
     .click();
@@ -293,6 +301,7 @@ export async function alignmentDesktopWorkflow(
       second.id
     ]?.combined3dAlignment?.offset.x,
   ).toBeCloseTo(12);
+  await showModelFilters(page);
   await viewer
     .getByRole('button', { name: 'Align pages', exact: true })
     .click();

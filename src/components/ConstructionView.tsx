@@ -1,4 +1,7 @@
+import ActionMenu from './ActionMenu';
+import Icon from './WorkspaceIcon';
 import { formatLength } from '../core/length';
+import { starterMaterialName } from '../core/object-summary';
 import {
   createEffect,
   createMemo,
@@ -22,7 +25,10 @@ import type { Sheet, Combined3dAlignment } from '../core/types';
 import { resolveConstruction } from '../core/applied-assemblies';
 import AlignmentEditor from './AlignmentEditor';
 import type { RasterLease } from '../pdf/raster';
-import { PAGE_PREVIEW_DIMENSION, pageImageDimension } from '../pdf/page-images';
+import {
+  PAGE_PREVIEW_DIMENSION,
+  displayDimension,
+} from '../pdf/image-resolution';
 import {
   buildConstructionScene,
   constructionSceneInput,
@@ -53,9 +59,11 @@ const viewOptions: readonly { value: ViewPreset; label: string }[] = [
 ];
 
 export interface ConstructionViewProps {
+  reviewing?: boolean;
+  onAsk?(): void;
   result: ConstructionSnapshot;
   controller: WorkspaceController;
-  alignmentController?: WorkspaceController;
+  alignmentController?: WorkspaceController | undefined;
   alignmentDisabled?: boolean;
   onDraftChange?: (dirty: boolean) => void;
   sheet: Sheet | undefined;
@@ -63,7 +71,7 @@ export interface ConstructionViewProps {
   showPlan: boolean;
   onShowPlanChange: (show: boolean) => void;
   estimateOutputs?: number;
-  onViewport?: (port: ViewportPort<ModelView>) => void;
+  onViewport?: (port: ViewportPort<ModelView> | undefined) => void;
   interactionDisabled?: boolean;
   presentationActive?: boolean;
   messageView?: WingmanVisual | null;
@@ -107,8 +115,8 @@ export default function ConstructionView(props: ConstructionViewProps) {
     });
   }
   const [viewport, setViewport] = createSignal({
-    width: 640,
-    height: 480,
+    width: 0,
+    height: 0,
     pixelRatio: 1,
   });
   const framed = () =>
@@ -194,13 +202,16 @@ export default function ConstructionView(props: ConstructionViewProps) {
   const imageRequest = createMemo(
     () => {
       const sheet = scopedSheet();
-      return planVisible() && sheet?.calibration ? { sheet } : undefined;
+      return planVisible() && sheet?.calibration
+        ? { sheet, reviewing: props.reviewing }
+        : undefined;
     },
     {
       equals: (a, b) =>
         a === b ||
         (!!a &&
           !!b &&
+          a.reviewing === b.reviewing &&
           a.sheet.id === b.sheet.id &&
           a.sheet.assetId === b.sheet.assetId &&
           a.sheet.pageIndex === b.sheet.pageIndex &&
@@ -469,13 +480,17 @@ export default function ConstructionView(props: ConstructionViewProps) {
       };
       const preview = props.controller.cachedSheetPreview(sheet);
       if (preview) void publish(preview, false).catch(() => undefined);
-      else
+      else if (!request.reviewing)
         void props.controller
           .acquireSheet(sheet, PAGE_PREVIEW_DIMENSION, abort.signal)
           .then((lease) => publish(lease, false))
           .catch(() => undefined);
       void props.controller
-        .acquireSheet(sheet, pageImageDimension(sheet), abort.signal)
+        .acquireSheet(
+          sheet,
+          displayDimension(sheet, request.reviewing),
+          abort.signal,
+        )
         .then((lease) => publish(lease, true))
         .catch(() => undefined);
       return () => {
@@ -499,6 +514,7 @@ export default function ConstructionView(props: ConstructionViewProps) {
       plan: plan(),
     }),
     (state) => {
+      if (!state.viewport.width) return;
       const frame = requestAnimationFrame(() => {
         if (!state.renderer) return;
         try {
@@ -532,38 +548,41 @@ export default function ConstructionView(props: ConstructionViewProps) {
   };
   onSettled(() => {
     props.onViewport?.({
-      read: () => ({
-        kind: '3d',
-        frame: { width: viewport().width, height: viewport().height },
-        ...(props.sheet ? { activeSheetId: props.sheet.id } : {}),
-        camera: resolveCamera(scene(), camera()),
-        displayMode: displayMode(),
-        showPlan: props.showPlan,
-        planCorners: planCorners() ?? undefined,
-        sheetIds: [...scopedIds()],
-        alignment: alignment(),
-        pageMode: pageMode(),
-        ...((
-          props.presentationActive
-            ? presentation()?.geometryIds
-            : props.isolatedGeometryIds
-        )
-          ? {
-              geometryIds: [
-                ...((props.presentationActive
+      read: () =>
+        !viewport().width
+          ? null
+          : {
+              kind: '3d',
+              frame: { width: viewport().width, height: viewport().height },
+              ...(props.sheet ? { activeSheetId: props.sheet.id } : {}),
+              camera: resolveCamera(scene(), camera()),
+              displayMode: displayMode(),
+              showPlan: props.showPlan,
+              planCorners: planCorners() ?? undefined,
+              sheetIds: [...scopedIds()],
+              alignment: alignment(),
+              pageMode: pageMode(),
+              ...((
+                props.presentationActive
                   ? presentation()?.geometryIds
-                  : props.isolatedGeometryIds) ?? []),
-              ],
-            }
-          : {}),
-        levelId: levelId(),
-        materialId: material(),
-        role: role(),
-        selectedOnly: selectedOnly(),
-        selectedGeometryIds: [...displayIds()],
-        selectedPieceId: selectedId(),
-        categories: props.controller.categoryFilter(),
-      }),
+                  : props.isolatedGeometryIds
+              )
+                ? {
+                    geometryIds: [
+                      ...((props.presentationActive
+                        ? presentation()?.geometryIds
+                        : props.isolatedGeometryIds) ?? []),
+                    ],
+                  }
+                : {}),
+              levelId: levelId(),
+              materialId: material(),
+              role: role(),
+              selectedOnly: selectedOnly(),
+              selectedGeometryIds: [...displayIds()],
+              selectedPieceId: selectedId(),
+              categories: props.controller.categoryFilter(),
+            },
       apply(view) {
         const mode = view.pageMode ?? (view.sheetIds ? 'explicit' : 'current');
         const ids =
@@ -592,26 +611,33 @@ export default function ConstructionView(props: ConstructionViewProps) {
         setSelectedId(view.selectedPieceId ?? null);
       },
     });
+    return () => props.onViewport?.(undefined);
   });
   onSettled(() => {
     const element = canvas;
     if (!element) return;
-    const resize = () => {
-      const bounds = element.getBoundingClientRect();
-      if (bounds.width > 0 && bounds.height > 0)
+    // Let layout finish before the first draw. Measuring the whole workspace
+    // synchronously when the model mounts stalls switching into 3D.
+    const observer = new ResizeObserver(([entry]) => {
+      const bounds = entry?.contentRect;
+      if (bounds && bounds.width > 0 && bounds.height > 0)
         setViewport({
           width: bounds.width,
           height: bounds.height,
           pixelRatio: window.devicePixelRatio || 1,
         });
-    };
-    resize();
-    const observer = new ResizeObserver(resize);
+    });
     observer.observe(element);
-    window.addEventListener('resize', resize);
+    const updateDensity = () => {
+      const pixelRatio = window.devicePixelRatio || 1;
+      setViewport((size) =>
+        size.pixelRatio === pixelRatio ? size : { ...size, pixelRatio },
+      );
+    };
+    window.addEventListener('resize', updateDensity);
     return () => {
       observer.disconnect();
-      window.removeEventListener('resize', resize);
+      window.removeEventListener('resize', updateDensity);
     };
   });
   function reset() {
@@ -658,195 +684,219 @@ export default function ConstructionView(props: ConstructionViewProps) {
       aria-label="3D construction viewer"
     >
       <div class="construction-toolbar">
-        <strong>
-          Construction · 3D
-          <Show
-            when={
-              props.controller.quantities()?.context?.kind === 'change-order'
-            }
-          >
-            {' · deductions hatched'}
-          </Show>
-        </strong>
-        <CategoryFilter controller={props.controller} />
-        <label>
-          Pages{' '}
-          <select
-            aria-label="3D page scope"
-            value={pageMode()}
-            onChange={(event) => {
-              setPageMode(
-                event.currentTarget.value as
-                  'current' | 'combined' | 'explicit',
-              );
-            }}
-          >
-            <option value="current">Current page</option>
-            <option value="combined">Combined pages</option>
-            <Show when={pageMode() === 'explicit'}>
-              <option value="explicit">Agent pages</option>
-            </Show>
-          </select>
-        </label>
-        <Show when={pageMode() !== 'current'}>
-          <details class="construction-pages">
-            <summary>Pages ({scopedIds().length})</summary>
-            <div>
+        <select
+          aria-label="View"
+          title="Camera angle"
+          value={preset()}
+          onChange={(event) => {
+            applyPreset(event.currentTarget.value as ViewPreset);
+          }}
+        >
+          <option value="" disabled>
+            Custom angle
+          </option>
+          <For each={viewOptions}>
+            {(view) => <option value={view.value}>{view.label}</option>}
+          </For>
+        </select>
+        <select
+          aria-label="Display"
+          title="Display style"
+          value={displayMode()}
+          onChange={(event) =>
+            setDisplayMode(event.currentTarget.value as DisplayMode)
+          }
+        >
+          <option value="solid">Solid</option>
+          <option value="framing">Framing only</option>
+          <option value="xray">X-ray</option>
+        </select>
+        <ActionMenu
+          class="model-options"
+          label="Model filters"
+          title="Pages, categories and model filters"
+          keepOpen
+          icon={
+            <>
+              <Icon name="settings" />
+              <Show
+                when={
+                  levelId() ||
+                  material() ||
+                  role() ||
+                  selectedOnly() ||
+                  pageMode() !== 'current' ||
+                  props.controller.categoryFilter() !== undefined
+                }
+              >
+                <span class="filter-dot" aria-label="Filters applied" />
+              </Show>
+            </>
+          }
+        >
+          <CategoryFilter controller={props.controller} />
+          <label>
+            Pages{' '}
+            <select
+              aria-label="3D page scope"
+              value={pageMode()}
+              onChange={(event) => {
+                setPageMode(
+                  event.currentTarget.value as
+                    'current' | 'combined' | 'explicit',
+                );
+              }}
+            >
+              <option value="current">Current page</option>
+              <option value="combined">Combined pages</option>
+              <Show when={pageMode() === 'explicit'}>
+                <option value="explicit">Agent pages</option>
+              </Show>
+            </select>
+          </label>
+          <Show when={pageMode() !== 'current'}>
+            <details class="construction-pages">
+              <summary>Pages ({scopedIds().length})</summary>
+              <div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setCombinedIds(undefined);
+                  }}
+                >
+                  All
+                </button>
+                <button type="button" onClick={() => setCombinedIds([])}>
+                  Clear
+                </button>
+                <For each={sheets()}>
+                  {(sheet) => (
+                    <label>
+                      <input
+                        type="checkbox"
+                        checked={scopedIds().includes(sheet.id)}
+                        onChange={(event) => {
+                          const ids = scopedIds();
+                          setCombinedIds(
+                            event.currentTarget.checked
+                              ? [...ids, sheet.id]
+                              : ids.filter((id) => id !== sheet.id),
+                          );
+                        }}
+                      />
+                      {sheet.name}
+                    </label>
+                  )}
+                </For>
+              </div>
+            </details>
+            <label>
+              Alignment{' '}
+              <select
+                value={alignment()}
+                onChange={(event) =>
+                  setAlignment(event.currentTarget.value as 'saved' | 'none')
+                }
+              >
+                <option value="saved">Saved alignment</option>
+                <option value="none">Construction placement</option>
+              </select>
+            </label>
+            <Show when={!props.reviewing}>
               <button
                 type="button"
+                data-dismiss
+                disabled={
+                  !props.alignmentController ||
+                  props.alignmentDisabled ||
+                  sheets().length < 2 ||
+                  aligning()
+                }
                 onClick={() => {
-                  setCombinedIds(undefined);
+                  alignmentBeforeEdit = alignment();
+                  setAligning(true);
+                  props.onDraftChange?.(true);
                 }}
               >
-                All
+                Align pages
               </button>
-              <button type="button" onClick={() => setCombinedIds([])}>
-                Clear
-              </button>
-              <For each={sheets()}>
-                {(sheet) => (
-                  <label>
-                    <input
-                      type="checkbox"
-                      checked={scopedIds().includes(sheet.id)}
-                      onChange={(event) => {
-                        const ids = scopedIds();
-                        setCombinedIds(
-                          event.currentTarget.checked
-                            ? [...ids, sheet.id]
-                            : ids.filter((id) => id !== sheet.id),
-                        );
-                      }}
-                    />
-                    {sheet.name}
-                  </label>
-                )}
-              </For>
-            </div>
-          </details>
+            </Show>
+          </Show>
+          <Show when={props.levels?.length}>
+            <label>
+              Level{' '}
+              <select
+                value={levelId()}
+                onChange={(event) => setLevelId(event.currentTarget.value)}
+              >
+                <option value="">All levels</option>
+                <For each={props.levels}>
+                  {(level) => <option value={level.id}>{level.name}</option>}
+                </For>
+              </select>
+            </label>
+          </Show>
           <label>
-            Alignment{' '}
+            Material{' '}
             <select
-              value={alignment()}
-              onChange={(event) =>
-                setAlignment(event.currentTarget.value as 'saved' | 'none')
-              }
+              value={material()}
+              onChange={(event) => setMaterial(event.currentTarget.value)}
             >
-              <option value="saved">Saved alignment</option>
-              <option value="none">Construction placement</option>
+              <option value="">All materials</option>
+              <For each={materials()}>
+                {(item) => <option value={item}>{item}</option>}
+              </For>
             </select>
+          </label>
+          <label>
+            Role{' '}
+            <select
+              value={role()}
+              onChange={(event) => setRole(event.currentTarget.value)}
+            >
+              <option value="">All roles</option>
+              <For each={roles()}>
+                {(item) => <option value={item}>{item}</option>}
+              </For>
+            </select>
+          </label>
+          <label class="construction-check">
+            <input
+              type="checkbox"
+              checked={props.showPlan}
+              onChange={(event) => {
+                props.onShowPlanChange(event.currentTarget.checked);
+              }}
+            />
+            Show plan
+          </label>
+          <label class="construction-check">
+            <input
+              type="checkbox"
+              checked={selectedOnly()}
+              onChange={(event) => setSelectedOnly(event.currentTarget.checked)}
+            />
+            Only selected plan items
           </label>
           <button
             type="button"
-            disabled={
-              !props.alignmentController ||
-              props.alignmentDisabled ||
-              sheets().length < 2 ||
-              aligning()
-            }
-            onClick={() => {
-              alignmentBeforeEdit = alignment();
-              setAligning(true);
-              props.onDraftChange?.(true);
-            }}
+            data-dismiss
+            onClick={focusSelection}
+            disabled={!selected() && !displayIds().length}
           >
-            Align pages
+            Fit selection
           </button>
-        </Show>
-        <label>
-          View{' '}
-          <select
-            value={preset()}
-            onChange={(event) => {
-              applyPreset(event.currentTarget.value as ViewPreset);
-            }}
-          >
-            <option value="" disabled>
-              Custom angle
-            </option>
-            <For each={viewOptions}>
-              {(view) => <option value={view.value}>{view.label}</option>}
-            </For>
-          </select>
-        </label>
-        <label>
-          Display{' '}
-          <select
-            value={displayMode()}
-            onChange={(event) =>
-              setDisplayMode(event.currentTarget.value as DisplayMode)
-            }
-          >
-            <option value="solid">Solid</option>
-            <option value="framing">Framing only</option>
-            <option value="xray">X-ray</option>
-          </select>
-        </label>
-        <Show when={props.levels?.length}>
-          <label>
-            Level{' '}
-            <select
-              value={levelId()}
-              onChange={(event) => setLevelId(event.currentTarget.value)}
-            >
-              <option value="">All levels</option>
-              <For each={props.levels}>
-                {(level) => <option value={level.id}>{level.name}</option>}
-              </For>
-            </select>
-          </label>
-        </Show>
-        <label>
-          Material{' '}
-          <select
-            value={material()}
-            onChange={(event) => setMaterial(event.currentTarget.value)}
-          >
-            <option value="">All materials</option>
-            <For each={materials()}>
-              {(item) => <option value={item}>{item}</option>}
-            </For>
-          </select>
-        </label>
-        <label>
-          Role{' '}
-          <select
-            value={role()}
-            onChange={(event) => setRole(event.currentTarget.value)}
-          >
-            <option value="">All roles</option>
-            <For each={roles()}>
-              {(item) => <option value={item}>{item}</option>}
-            </For>
-          </select>
-        </label>
-        <label class="construction-check">
-          <input
-            type="checkbox"
-            checked={props.showPlan}
-            onChange={(event) => {
-              props.onShowPlanChange(event.currentTarget.checked);
-            }}
-          />
-          Show plan
-        </label>
-        <label class="construction-check">
-          <input
-            type="checkbox"
-            checked={selectedOnly()}
-            onChange={(event) => setSelectedOnly(event.currentTarget.checked)}
-          />
-          Only selected plan items
-        </label>
+          <button type="button" data-dismiss>
+            Done
+          </button>
+        </ActionMenu>
         <button
           type="button"
-          onClick={focusSelection}
-          disabled={!selected() && !displayIds().length}
+          title="Reset / fit"
+          aria-label="Reset / fit"
+          onClick={reset}
         >
-          Fit selection
-        </button>
-        <button type="button" onClick={reset}>
-          Reset / fit
+          <Icon name="fit" />
         </button>
       </div>
       <div
@@ -877,7 +927,11 @@ export default function ConstructionView(props: ConstructionViewProps) {
           }}
           tabindex="0"
           role="img"
-          aria-label="Construction model. Left-drag to orbit; middle-drag or Shift-drag to pan; right-drag or scroll to zoom. Arrow keys orbit, plus and minus zoom, Home resets. Click a member to select its source."
+          aria-label={
+            props.reviewing
+              ? 'Construction model. Drag to orbit. Pinch to zoom or use two fingers to pan. Tap to inspect.'
+              : 'Construction model. Left-drag to orbit; middle-drag or Shift-drag to pan; right-drag or scroll to zoom. Arrow keys orbit, plus and minus zoom, Home resets. Click a member to select its source.'
+          }
           onKeyDown={keydown}
         />
         <Show when={activeMarks()}>
@@ -898,30 +952,38 @@ export default function ConstructionView(props: ConstructionViewProps) {
         </Show>
       </div>
       <div class="construction-status" aria-live="polite">
+        <span>{visibleCount().toLocaleString()} objects shown</span>
+        <Show
+          when={props.controller.quantities()?.context?.kind === 'change-order'}
+        >
+          <strong>Deductions hatched</strong>
+        </Show>
         <Show when={props.showPlan && props.sheet && !props.sheet.calibration}>
           <span>
             Scale not set. Set scale on the current sheet to show its plan in
             3D.
           </span>
         </Show>
-        <span>
-          {displayMode() === 'xray'
-            ? 'X-ray: finish outlines remain visible through framing.'
-            : displayMode() === 'framing'
-              ? 'Framing only; finishes hidden.'
-              : 'Solid view; materials hide objects behind them.'}{' '}
-          Members show calculated section envelopes.
-        </span>
+        <details>
+          <summary>View notes</summary>
+          <div>
+            {displayMode() === 'xray'
+              ? 'X-ray: finish outlines remain visible through framing.'
+              : displayMode() === 'framing'
+                ? 'Framing only; finishes hidden.'
+                : 'Solid view; materials hide objects behind them.'}{' '}
+            Members show calculated section envelopes.{' '}
+            {props.reviewing
+              ? 'Drag to orbit. Pinch to zoom or use two fingers to pan. Tap a member to inspect it.'
+              : 'Left-drag to orbit · Middle-drag to pan · Right-drag or scroll to zoom'}
+          </div>
+        </details>
         <Show when={props.estimateOutputs}>
           <span>
             {props.estimateOutputs} estimated material outputs have no 3D
             placement.
           </span>
         </Show>
-        <span>
-          {visibleCount().toLocaleString()} objects shown. Left-drag to orbit ·
-          Middle-drag to pan · Right-drag or scroll to zoom
-        </span>
         <Show when={scene().omitted}>
           <strong>
             {scene().omitted.toLocaleString()} objects omitted by the rendering
@@ -941,8 +1003,16 @@ export default function ConstructionView(props: ConstructionViewProps) {
             class="construction-detail"
             aria-label="Selected construction item"
           >
-            <strong>
-              {item().materialId}
+            <button
+              type="button"
+              class="dismiss-detail"
+              aria-label="Close item details"
+              onClick={() => setSelectedId(null)}
+            >
+              <Icon name="close" />
+            </button>
+            <strong title={item().materialId}>
+              {starterMaterialName(item().materialId) ?? item().materialId}
               {(() => {
                 const selectedItem = item();
                 if ('cutLength' in selectedItem)
@@ -977,22 +1047,34 @@ export default function ConstructionView(props: ConstructionViewProps) {
                   : `${value.face === 'ceiling' ? 'Installed ceiling area' : 'Installed finish area'}: ${value.area.toFixed(1)} ft² · ${String(value.layers)} ${value.layers === 1 ? 'layer' : 'layers'}${value.thickness === undefined ? '' : ` · Total thickness ${formatLength(value.thickness)}`}`;
               })()}
             </span>
-            <Show when={selectedSource()?.geometry}>
-              {(geometry) => (
+            <div class="member-actions">
+              <Show when={props.reviewing}>
                 <button
                   type="button"
-                  disabled={props.interactionDisabled}
-                  onClick={() => {
-                    props.onShowOnPlan(
-                      [geometry().id],
-                      selectedSource()?.groupId,
-                    );
-                  }}
+                  class="ask-view"
+                  onClick={() => props.onAsk?.()}
                 >
-                  Show on plan
+                  <Icon name="wingman" />
+                  Ask Wingman
                 </button>
-              )}
-            </Show>
+              </Show>
+              <Show when={selectedSource()?.geometry}>
+                {(geometry) => (
+                  <button
+                    type="button"
+                    disabled={props.interactionDisabled}
+                    onClick={() => {
+                      props.onShowOnPlan(
+                        [geometry().id],
+                        selectedSource()?.groupId,
+                      );
+                    }}
+                  >
+                    Show on plan
+                  </button>
+                )}
+              </Show>
+            </div>
           </aside>
         )}
       </Show>

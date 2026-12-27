@@ -216,15 +216,20 @@ export class ConstructionRenderer {
         this.options = { ...this.options, camera };
         callbacks.onCameraChange(camera);
       });
-      let pressed: { x: number; y: number } | undefined;
+      let pressed: { x: number; y: number; id: number } | undefined;
       const down = (event: PointerEvent) => {
         if (!this.enabled || event.button !== 0) return;
-        canvas.focus();
-        pressed = { x: event.clientX, y: event.clientY };
+        // A pinch often ends with one stationary finger. Never pick through it.
+        if (event.pointerType === 'touch' && !event.isPrimary) {
+          pressed = undefined;
+          return;
+        }
+        canvas.focus({ preventScroll: true });
+        pressed = { x: event.clientX, y: event.clientY, id: event.pointerId };
       };
       const up = (event: PointerEvent) => {
         if (
-          pressed &&
+          pressed?.id === event.pointerId &&
           this.enabled &&
           Math.hypot(event.clientX - pressed.x, event.clientY - pressed.y) < 4
         ) {

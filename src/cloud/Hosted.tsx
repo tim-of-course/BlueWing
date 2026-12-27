@@ -8,6 +8,7 @@ import {
 } from 'solid-js';
 import { Portal, render } from '@solidjs/web';
 import App from '../App';
+import { reviewScreen } from '../app/panel-layout';
 import { Application } from '../app/application';
 import type { WorkspaceController } from '../app/contracts';
 import ModalForm from '../components/ModalForm';
@@ -312,13 +313,25 @@ function CloudMenu(props: {
         ref={button}
         type="button"
         class="cloud-action"
+        aria-label={status() === 'Live' ? 'Cloud · Live' : status()}
         title="Cloud projects, agent connections and team access"
         onClick={() => {
           open('projects');
         }}
       >
         <span class={['cloud-state', status() === 'Live' ? 'is-live' : '']} />
-        {status() === 'Live' ? 'Cloud · Live' : status()}
+        <svg
+          aria-hidden="true"
+          viewBox="0 0 24 24"
+          width="19"
+          height="19"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.7"
+        >
+          <path d="M7 18a5 5 0 1 1 0-10 6.5 6.5 0 0 1 12 2.5A4 4 0 0 1 18 18Z" />
+        </svg>
+        <span>{status() === 'Live' ? 'Cloud · Live' : status()}</span>
       </button>
       <Show when={section()}>
         <Portal>
@@ -403,117 +416,6 @@ function CloudMenu(props: {
             </Show>
             <div class="cloud-content">
               <Show when={section() === 'projects'}>
-                <div class="cloud-row cloud-copy-actions">
-                  <input
-                    type="file"
-                    hidden
-                    ref={filePicker}
-                    accept=".bluewing"
-                    aria-label="Desktop project file"
-                    onChange={(e) => {
-                      const file = e.currentTarget.files?.[0];
-                      e.currentTarget.value = '';
-                      if (file)
-                        run(async () => {
-                          setNote(await transfer({ file }, setNote));
-                          await refresh();
-                        });
-                    }}
-                  />
-                  <button
-                    type="button"
-                    disabled={user().role === 'viewer' || busy()}
-                    onClick={() => {
-                      filePicker?.click();
-                    }}
-                  >
-                    Import .bluewing
-                  </button>
-                  <button
-                    type="button"
-                    disabled={!projectId() || busy() || props.controller.busy()}
-                    onClick={() => {
-                      const id = projectId();
-                      if (id)
-                        run(async () => {
-                          setNote(await transfer({ id }, setNote));
-                        });
-                    }}
-                  >
-                    Download open project
-                  </button>
-                  <Show when={user().role !== 'viewer'}>
-                    <button
-                      type="button"
-                      disabled={
-                        !projectId() || busy() || props.controller.busy()
-                      }
-                      onClick={() => {
-                        duplicate();
-                      }}
-                    >
-                      Make a copy
-                    </button>
-                  </Show>
-                </div>
-                <small>
-                  Cloud copies share the original PDFs and have independent
-                  edits. Downloads include the PDFs. Drafts, chat and history
-                  stay with the original.
-                </small>
-                <Show when={user().role === 'owner' && active()}>
-                  {(project) => (
-                    <details>
-                      <summary>Recover an earlier revision</summary>
-                      <small>
-                        Download a saved version of {project().name} or open it
-                        as a separate project. The current estimate stays
-                        unchanged.
-                      </small>
-                      <form
-                        class="cloud-row cloud-copy-actions"
-                        onSubmit={(e) => {
-                          e.preventDefault();
-                          const revision = Number(
-                            new FormData(e.currentTarget).get('revision'),
-                          );
-                          if (
-                            e.submitter instanceof HTMLButtonElement &&
-                            e.submitter.value === 'copy'
-                          ) {
-                            duplicate(revision);
-                            return;
-                          }
-                          const id = project().id;
-                          run(async () => {
-                            setNote(await transfer({ id, revision }, setNote));
-                          });
-                        }}
-                      >
-                        <label for="recover-version">Revision</label>
-                        <input
-                          id="recover-version"
-                          name="revision"
-                          type="number"
-                          min="0"
-                          max={project().revision}
-                          required
-                          value={Math.max(0, project().revision - 1)}
-                        />
-                        <button type="submit" disabled={busy()}>
-                          Download revision
-                        </button>
-                        <button
-                          type="submit"
-                          value="copy"
-                          disabled={busy() || props.controller.busy()}
-                        >
-                          Open as copy
-                        </button>
-                      </form>
-                    </details>
-                  )}
-                </Show>
                 <div class="cloud-row">
                   <input
                     placeholder="Find a project"
@@ -531,6 +433,127 @@ function CloudMenu(props: {
                     Refresh
                   </button>
                 </div>
+                <details
+                  class="cloud-project-files"
+                  open={!window.matchMedia(reviewScreen).matches}
+                >
+                  <summary>Project files and history</summary>
+                  <div class="cloud-row cloud-copy-actions">
+                    <input
+                      type="file"
+                      hidden
+                      ref={filePicker}
+                      accept=".bluewing"
+                      aria-label="Desktop project file"
+                      onChange={(e) => {
+                        const file = e.currentTarget.files?.[0];
+                        e.currentTarget.value = '';
+                        if (file)
+                          run(async () => {
+                            setNote(await transfer({ file }, setNote));
+                            await refresh();
+                          });
+                      }}
+                    />
+                    <button
+                      type="button"
+                      disabled={user().role === 'viewer' || busy()}
+                      onClick={() => {
+                        filePicker?.click();
+                      }}
+                    >
+                      Import .bluewing
+                    </button>
+                    <button
+                      type="button"
+                      disabled={
+                        !projectId() || busy() || props.controller.busy()
+                      }
+                      onClick={() => {
+                        const id = projectId();
+                        if (id)
+                          run(async () => {
+                            setNote(await transfer({ id }, setNote));
+                          });
+                      }}
+                    >
+                      Download open project
+                    </button>
+                    <Show when={user().role !== 'viewer'}>
+                      <button
+                        type="button"
+                        disabled={
+                          !projectId() || busy() || props.controller.busy()
+                        }
+                        onClick={() => {
+                          duplicate();
+                        }}
+                      >
+                        Make a copy
+                      </button>
+                    </Show>
+                  </div>
+                  <small>
+                    Cloud copies share the original PDFs and have independent
+                    edits. Downloads include the PDFs. Drafts, chat and history
+                    stay with the original.
+                  </small>
+                  <Show when={user().role === 'owner' && active()}>
+                    {(project) => (
+                      <details>
+                        <summary>Recover an earlier revision</summary>
+                        <small>
+                          Download a saved version of {project().name} or open
+                          it as a separate project. The current estimate stays
+                          unchanged.
+                        </small>
+                        <form
+                          class="cloud-row cloud-copy-actions"
+                          onSubmit={(e) => {
+                            e.preventDefault();
+                            const revision = Number(
+                              new FormData(e.currentTarget).get('revision'),
+                            );
+                            if (
+                              e.submitter instanceof HTMLButtonElement &&
+                              e.submitter.value === 'copy'
+                            ) {
+                              duplicate(revision);
+                              return;
+                            }
+                            const id = project().id;
+                            run(async () => {
+                              setNote(
+                                await transfer({ id, revision }, setNote),
+                              );
+                            });
+                          }}
+                        >
+                          <label for="recover-version">Revision</label>
+                          <input
+                            id="recover-version"
+                            name="revision"
+                            type="number"
+                            min="0"
+                            max={project().revision}
+                            required
+                            value={Math.max(0, project().revision - 1)}
+                          />
+                          <button type="submit" disabled={busy()}>
+                            Download revision
+                          </button>
+                          <button
+                            type="submit"
+                            value="copy"
+                            disabled={busy() || props.controller.busy()}
+                          >
+                            Open as copy
+                          </button>
+                        </form>
+                      </details>
+                    )}
+                  </Show>
+                </details>
                 <div class="cloud-list">
                   <For
                     each={account().projects.filter((p) =>
@@ -542,7 +565,7 @@ function CloudMenu(props: {
                       <p>
                         {busy()
                           ? 'Loading…'
-                          : 'No matching projects. Use New to start a project.'}
+                          : 'No matching projects. Use Create project on the start screen to start one.'}
                       </p>
                     }
                   >

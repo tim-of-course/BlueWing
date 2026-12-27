@@ -1,3 +1,4 @@
+import { projectMenu } from './workspace-actions';
 import { expect, test, type Locator, type Page } from '@playwright/test';
 import type * as ApplicationModule from '../../src/app/application';
 import { startProject } from './takeoff';
@@ -75,27 +76,33 @@ test('project dialogs contain focus and restore it after Escape or saving', asyn
   await expect(createDialog).toBeHidden();
   await expect(create).toBeFocused();
 
-  await page.getByRole('button', { name: 'New', exact: true }).click();
+  await page
+    .getByRole('button', { name: 'Create project', exact: true })
+    .click();
   await projectName.fill('Modal project');
   await save.click();
   await expect(createDialog).toBeHidden();
 
   const rename = page.getByTitle('Rename project');
   const renameDialog = page.getByRole('dialog', { name: 'Rename project' });
+  await projectMenu(page).click();
   await rename.click();
   await expectTabCycle(page, [projectName, save, cancel]);
   await page.keyboard.press('Escape');
   await expect(renameDialog).toBeHidden();
-  await expect(rename).toBeFocused();
+  await expect(projectMenu(page)).toBeFocused();
 
+  await projectMenu(page).click();
   await rename.click();
   await projectName.fill('Renamed modal project');
   await holdCommand(page, 'project.rename');
   await save.click();
   await expectPendingDialog(page, renameDialog, cancel);
   await expect(renameDialog).toBeHidden();
-  await expect(rename).toHaveText('Renamed modal project');
-  await expect(rename).toBeFocused();
+  await expect(page.locator('.project-title')).toHaveText(
+    'Renamed modal project',
+  );
+  await expect(projectMenu(page)).toBeFocused();
 });
 
 test('Updates contains focus and ignores Escape during an update', async ({
@@ -103,6 +110,7 @@ test('Updates contains focus and ignores Escape during an update', async ({
 }) => {
   await page.goto('/');
   const updates = page.getByRole('button', { name: 'Updates', exact: true });
+  await projectMenu(page).click();
   await updates.click();
   const dialog = page.getByRole('dialog', { name: 'Web application updates' });
   const url = dialog.getByRole('textbox', { name: 'Manifest URL' });
@@ -120,7 +128,7 @@ test('Updates contains focus and ignores Escape during an update', async ({
   );
   await page.keyboard.press('Escape');
   await expect(dialog).toBeHidden();
-  await expect(updates).toBeFocused();
+  await expect(projectMenu(page)).toBeFocused();
 });
 
 test('Sheet details contains focus and restores it to the sheet row', async ({

@@ -1,3 +1,8 @@
+import {
+  closeProject,
+  workspaceTab,
+  showModelFilters,
+} from './workspace-actions';
 import { test, expect } from '@playwright/test';
 import { detailedWorkflow } from './detailed';
 import { captureErrors } from './wingman';
@@ -8,7 +13,7 @@ test('built page filtering and numeric alignment persist without a CLI test brid
 }) => {
   const errors = await captureErrors(page);
   await detailedWorkflow(page);
-  await page.getByRole('button', { name: 'Drawing', exact: true }).click();
+  await workspaceTab(page, 'plan').click();
   await openPanel(page, 'Sheets');
   const first = page.locator('.sheet-branch').first();
   const firstId = await first.getAttribute('data-sheet-id');
@@ -21,18 +26,21 @@ test('built page filtering and numeric alignment persist without a CLI test brid
   await page
     .locator(`.sheet-branch[data-sheet-id="${firstId}"] .sheet-row`)
     .click();
-  await page.getByLabel('Workspace view', { exact: true }).selectOption('3d');
+  await workspaceTab(page, '3d').click();
   const viewer = page.getByRole('region', { name: '3D construction viewer' });
   const scope = viewer.getByRole('combobox', {
     name: '3D page scope',
     exact: true,
   });
+  await showModelFilters(page);
   await expect(scope).toHaveValue('current');
+  await showModelFilters(page);
   await viewer
     .getByRole('combobox', { name: 'Role', exact: true })
     .selectOption('stud');
   await expect(viewer).toContainText('19 objects shown');
   await scope.selectOption('combined');
+  await showModelFilters(page);
   await viewer
     .getByRole('button', { name: 'Align pages', exact: true })
     .click();
@@ -49,12 +57,14 @@ test('built page filtering and numeric alignment persist without a CLI test brid
     .getByRole('button', { name: 'Apply alignment', exact: true })
     .click();
   await expect(editor).toBeHidden();
-  await page.getByRole('button', { name: 'Close', exact: true }).click();
+  await closeProject(page);
   await page.reload();
   await page.getByRole('button', { name: 'Open project', exact: true }).click();
-  await page.getByLabel('Workspace view', { exact: true }).selectOption('3d');
+  await workspaceTab(page, '3d').click();
+  await showModelFilters(page);
   await expect(scope).toHaveValue('current');
   await scope.selectOption('combined');
+  await showModelFilters(page);
   await viewer
     .getByRole('button', { name: 'Align pages', exact: true })
     .click();
@@ -74,6 +84,7 @@ test('built page filtering and numeric alignment persist without a CLI test brid
     .getByRole('button', { name: 'Apply alignment', exact: true })
     .click();
   await expect(editor).toBeHidden();
+  await showModelFilters(page);
   await viewer
     .getByRole('button', { name: 'Align pages', exact: true })
     .click();

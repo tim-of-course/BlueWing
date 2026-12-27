@@ -126,8 +126,13 @@ test('Quantities and CLI share purchased footage and count rows; source/review n
       const downloaded = await cliDownload;
       const path = await downloaded.path();
       if (!path) throw new Error('Missing CLI download');
+      // WebKit substitutes underscores for spaces in the suggested download name.
+      const exportName = `${project.name}-main.estimaker.json`;
+      expect([exportName, exportName.replaceAll(' ', '_')]).toContain(
+        downloaded.suggestedFilename(),
+      );
       expect(reply.response.data).toEqual({
-        path: downloaded.suggestedFilename(),
+        path: exportName,
         rowCount: 4,
         missingQuantityRowCount: 1,
       });

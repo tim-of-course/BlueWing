@@ -16,7 +16,13 @@ import {
 } from './core/annotations';
 import type { DrawingTool, WorkspaceController } from './app/contracts';
 import type { JSX } from '@solidjs/web';
-import TakeoffControls from './components/TakeoffControls';
+import WorkspaceHeader, {
+  RecentProjects,
+  ViewSwitch,
+  type Destination,
+} from './components/WorkspaceHeader';
+import Icon from './components/WorkspaceIcon';
+import SheetPicker from './components/SheetPicker';
 import DrawingCanvas from './components/canvas/DrawingCanvas';
 import GroupInspector from './components/GroupInspector';
 import SelectionInspector from './components/SelectionInspector';
@@ -28,7 +34,11 @@ import ToolIcon from './components/ToolIcon';
 import WorkspacePanel, {
   createPanelPreferences,
 } from './components/WorkspacePanel';
-import { fitWorkspacePanels, type PanelName } from './app/panel-layout';
+import {
+  fitWorkspacePanels,
+  reviewScreen,
+  type PanelName,
+} from './app/panel-layout';
 import SheetNavigator from './components/SheetNavigator';
 import { PdfDropTarget } from './components/PdfDropTarget';
 import SheetScaleDialog from './components/SheetScaleDialog';
@@ -46,7 +56,7 @@ import { prepareHandoff, type HandoffDocument } from './app/handoff';
 import { formatScale } from './core/scale';
 import { resolveConstruction } from './core/applied-assemblies';
 import { constructionKind } from './app/wingman-activity';
-import Wingman from './components/Wingman';
+import Wingman, { type WingmanHandle } from './components/Wingman';
 import type {
   ModelView,
   PlanView,
@@ -87,12 +97,20 @@ export default function App(props: {
   application?: Application;
   cloudMenu?: (controller: WorkspaceController) => JSX.Element;
 }) {
-  const controller = createWorkspace(untrack(() => props.application));
+  const phone = window.matchMedia(reviewScreen);
+  const [compact, setCompact] = createSignal(phone.matches);
+  const [editor, setEditor] = createSignal(false);
+  const reviewMode = () => compact() && !editor();
+  const controller = createWorkspace(
+    untrack(() => props.application),
+    reviewMode,
+  );
   const panels = {
     sheets: createPanelPreferences('sheets'),
     inspector: createPanelPreferences('inspector'),
     wingman: createPanelPreferences('wingman'),
   };
+  let workspace!: HTMLDivElement;
   let workspaceBody!: HTMLDivElement;
   const [workspaceWidth, setWorkspaceWidth] = createSignal(window.innerWidth);
   const [panelOrder, setPanelOrder] = createSignal<PanelName[]>([
@@ -113,6 +131,14 @@ export default function App(props: {
         })),
     ),
   );
+  // Keep unrelated panes out of a resize or pin update.
+  const collapsed = (name: PanelName) =>
+    createMemo(() => panels[name].pinned() && !displayed().has(name), {
+      name: 'workspace.' + name + 'Collapsed',
+    });
+  const sheetsCollapsed = collapsed('sheets');
+  const inspectorCollapsed = collapsed('inspector');
+  const wingmanCollapsed = collapsed('wingman');
   function prioritize(name: PanelName) {
     setPanelOrder((previous) =>
       previous.at(-1) === name
@@ -138,6 +164,7 @@ export default function App(props: {
       observer.disconnect();
     };
   });
+  const [sheetPicker, setSheetPicker] = createSignal<HTMLElement | null>(null);
   const [sheetDraft, setSheetDraft] = createSignal(false);
   const [alignmentDraft, setAlignmentDraft] = createSignal(false);
   const [scaleDialog, setScaleDialog] = createSignal<{
@@ -159,6 +186,93 @@ export default function App(props: {
   const [quantities, setQuantities] = createSignal(false);
   const [view, setView] = createSignal<'plan' | '3d' | 'split'>('plan');
   const [showPlan, setShowPlan] = createSignal(true);
+  const [chat, setChat] = createSignal(false);
+  const [wingman, setWingman] = createSignal<WingmanHandle>();
+  const reviewing = () => reviewMode() && projectOpen();
+  const chatOpen = () => reviewing() && chat();
+  // Some phone keyboards resize only the visual viewport. Keep the composer
+  // and sheet search in that space without changing desktop or browser zoom.
+  createEffect(
+    reviewing,
+    (active) => {
+      const viewport = window.visualViewport;
+      if (!active || !viewport) return;
+      function resetBounds() {
+        workspace.style.removeProperty('--review-height');
+        workspace.style.removeProperty('--review-top');
+        workspace.removeAttribute('data-short');
+      }
+      function measure() {
+        if (!viewport || Math.abs(viewport.scale - 1) > 0.01) return;
+        workspace.style.setProperty(
+          '--review-height',
+          String(viewport.height) + 'px',
+        );
+        workspace.style.setProperty(
+          '--review-top',
+          String(viewport.offsetTop) + 'px',
+        );
+        workspace.toggleAttribute('data-short', viewport.height < 350);
+      }
+      measure();
+      viewport.addEventListener('resize', measure);
+      viewport.addEventListener('scroll', measure);
+      return () => {
+        viewport.removeEventListener('resize', measure);
+        viewport.removeEventListener('scroll', measure);
+        resetBounds();
+      };
+    },
+    { name: 'workspace.reviewViewport' },
+  );
+  const activeView = (): Destination =>
+    chatOpen() ? 'wingman' : quantities() ? 'quantities' : view();
+  let lastModel:
+    { projectId: string; takeoffId: string; view: ModelView } | undefined;
+  function rememberModel() {
+    const project = controller.project();
+    if (!reviewing() || view() !== '3d' || quantities() || !project) return;
+    const model = modelViewport?.read();
+    if (model)
+      lastModel = {
+        projectId: project.id,
+        takeoffId: project.takeoffId ?? 'main',
+        view: model,
+      };
+  }
+  function openModel(port: ViewportPort<ModelView> | undefined) {
+    modelViewport = port;
+    if (!port) return;
+    const project = controller.project();
+    const saved = lastModel;
+    if (
+      !reviewing() ||
+      followingAgent() ||
+      !project ||
+      !saved ||
+      saved.projectId !== project.id ||
+      saved.takeoffId !== project.takeoffId ||
+      saved.view.activeSheetId !== controller.activeSheetId()
+    )
+      return;
+    const selection = controller.selection();
+    const sameSelection =
+      saved.view.selectedGeometryIds?.length === selection.length &&
+      saved.view.selectedGeometryIds.every((id, i) => id === selection[i]);
+    port.apply({
+      ...saved.view,
+      selectedPieceId: sameSelection
+        ? (saved.view.selectedPieceId ?? null)
+        : null,
+    });
+  }
+  const changeView = (mode: Destination) => {
+    setChat(mode === 'wingman');
+    if (mode === 'wingman') return;
+    if (mode !== '3d') rememberModel();
+    setQuantities(mode === 'quantities');
+    if (mode !== 'quantities') setView(mode);
+  };
   const [openedMessageView, setMessageView] =
     createSignal<WingmanVisual | null>(null);
   const messageView = createMemo(() => {
@@ -285,6 +399,45 @@ export default function App(props: {
   );
   const activeSheet = () =>
     controller.project()?.sheets[controller.activeSheetId() ?? ''];
+  function enterReview(resetView = false) {
+    setChat(false);
+    setEditor(false);
+    setAnnotationMenu(false);
+    setTool('select');
+    setView((mode) => (resetView || mode === 'split' ? 'plan' : mode));
+    setQuantities(false);
+  }
+  onSettled(() => {
+    // A tighter window must never hide an editor with a pending change.
+    function resize() {
+      setCompact(phone.matches);
+      if (!phone.matches) {
+        setEditor(false);
+        setChat(false);
+      } else if (
+        hasDraft() ||
+        recipeOpen() ||
+        constructionOpen() ||
+        reviewOpen()
+      ) {
+        setEditor(true);
+      } else enterReview();
+    }
+    phone.addEventListener('change', resize);
+    return () => {
+      phone.removeEventListener('change', resize);
+    };
+  });
+  createEffect(
+    projectSession,
+    () => {
+      lastModel = undefined;
+      setSheetPicker(null);
+      setChat(false);
+      if (phone.matches) enterReview(true);
+    },
+    { name: 'workspace.reviewSession' },
+  );
   function openScale(sheet: Sheet) {
     setScaleDialog({ sheet, expected: controller.observe() });
     setTool('select');
@@ -292,8 +445,10 @@ export default function App(props: {
     setAnnotationMenu(false);
   }
   function showOnPlan(ids: string[], groupId?: string) {
+    rememberModel();
     const result = controller.showGeometries(ids, groupId);
     if (!result) return;
+    setChat(false);
     if (quantities() || view() === '3d') setView('plan');
     setQuantities(false);
     setTool('select');
@@ -376,13 +531,14 @@ export default function App(props: {
       controller.selectTakeoff(next.takeoffId);
       flush();
     }
+    setChat(false);
     setMessageView('view' in next && next.annotations ? next : null);
     if ('context' in next) {
       controller.restoreContext(next.context);
-      setView(next.mode);
+      setView(reviewing() && next.mode === 'split' ? 'plan' : next.mode);
       setQuantities(next.quantities);
       setShowPlan(next.showPlan);
-      setTool(next.tool);
+      setTool(reviewing() ? 'select' : next.tool);
       setFollowingAgent(false);
     } else {
       const context = controller.captureContext();
@@ -432,6 +588,14 @@ export default function App(props: {
     }
     const project = controller.project();
     if (!project) return;
+    setChat(false);
+    if (
+      reviewing() &&
+      (target.kind === 'assembly' ||
+        target.kind === 'snippet' ||
+        constructionKind(target.kind))
+    )
+      setEditor(true);
     setActivityTarget(target);
     if (target.kind === 'assembly') {
       setRecipeOpen(true);
@@ -473,7 +637,7 @@ export default function App(props: {
     }
     if (target.kind === 'geometry' || target.kind === 'group') {
       setNotesView(false);
-      requestInspector();
+      if (!reviewing()) requestInspector();
     }
   }
   const nextGroupColor = () => {
@@ -488,7 +652,15 @@ export default function App(props: {
   };
   onSettled(() => {
     const keydown = (event: KeyboardEvent) => {
-      if (event.defaultPrevented) return;
+      if (
+        event.defaultPrevented ||
+        reviewing() ||
+        sheetPicker() ||
+        document.querySelector(
+          'dialog[open],.action-trigger[aria-expanded="true"]',
+        )
+      )
+        return;
       if (
         event.target instanceof Element &&
         event.target.closest(
@@ -513,6 +685,23 @@ export default function App(props: {
       )
         return;
       const key = event.key.toLowerCase();
+      if (
+        (event.metaKey || event.ctrlKey) &&
+        key === 'k' &&
+        !event.shiftKey &&
+        !event.altKey &&
+        projectOpen() &&
+        !hasDraft() &&
+        !controller.busy()
+      ) {
+        event.preventDefault();
+        setSheetPicker(
+          document.activeElement instanceof HTMLElement
+            ? document.activeElement
+            : workspaceBody,
+        );
+        return;
+      }
       if (
         event.altKey &&
         !event.ctrlKey &&
@@ -582,10 +771,21 @@ export default function App(props: {
     };
   });
   return (
-    <div class="workspace">
+    <div
+      ref={workspace}
+      class="workspace"
+      data-review={reviewing() || undefined}
+      data-empty={!projectOpen() || undefined}
+      data-chat={chatOpen() || undefined}
+    >
       <PdfDropTarget
         native={controller.native}
-        enabled={!!controller.project() && !controller.busy() && !hasDraft()}
+        enabled={
+          !reviewing() &&
+          !!controller.project() &&
+          !controller.busy() &&
+          !hasDraft()
+        }
         unavailableMessage={
           controller.project()
             ? 'Finish your current action before importing PDFs.'
@@ -596,183 +796,77 @@ export default function App(props: {
           run(() => controller.importPdfFiles(files));
         }}
       />
-      <header
-        class="workspace-header"
-        inert={recipeOpen() || constructionOpen() || reviewOpen()}
+      <WorkspaceHeader
+        controller={controller}
+        cloudMenu={props.cloudMenu}
+        blocked={recipeOpen() || constructionOpen() || reviewOpen()}
+        hasDraft={hasDraft()}
+        drawing={draft()}
+        historyDisabled={
+          notesDraft() ||
+          controller.busy() ||
+          selectionDraft() ||
+          inspectorDraft()
+        }
+        viewDisabled={draft() || selectionDraft()}
+        currentView={view()}
+        active={activeView()}
+        onSelect={changeView}
+        compact={compact()}
+        reviewing={reviewing()}
+        onToggleEditor={() => {
+          if (reviewing()) {
+            setChat(false);
+            setEditor(true);
+          } else enterReview();
+        }}
+        run={run}
+        onRename={(opener) => {
+          projectOpener = opener;
+          setProjectName(controller.project()?.name ?? '');
+          setProjectAction('rename');
+        }}
+        onUpdate={(opener) => {
+          updateOpener = opener;
+          setUpdateOpen(true);
+        }}
+        handoffLoading={handoffLoading()}
+        onHandoff={() => {
+          setHandoffLoading(true);
+          run(async () => {
+            try {
+              const file = await chooseHandoff(controller.native);
+              if (file) setHandoff(prepareHandoff(file.name, file.html));
+            } finally {
+              setHandoffLoading(false);
+            }
+          });
+        }}
+        onRecipes={() => setRecipeOpen(true)}
+        onConstruction={() => setConstructionOpen(true)}
+        onReview={() => setReviewOpen(true)}
       >
-        <strong class="brand">
-          <img src="/brand/bluewing.svg" width="28" height="28" alt="" />
-          Bluewing
-        </strong>
-        <button
-          type="button"
-          disabled={controller.busy() || hasDraft() || !!controller.project()}
-          title={
-            controller.project()
-              ? 'Close the current project to start a new one'
-              : undefined
-          }
-          onClick={(event) => {
-            projectOpener = event.currentTarget;
-            setProjectName('Untitled project');
-            setProjectAction('create');
-          }}
-        >
-          New
-        </button>
-        <button
-          type="button"
-          disabled={controller.busy() || hasDraft()}
-          onClick={() => {
-            run(() => controller.openProject());
-          }}
-        >
-          Open
-        </button>
-        <button
-          type="button"
-          disabled={handoffLoading()}
-          aria-label={props.cloudMenu ? 'Open handoff document' : undefined}
-          title="View a read-only takeoff report someone sent you"
-          onClick={() => {
-            setHandoffLoading(true);
-            run(async () => {
-              try {
-                const file = await chooseHandoff(controller.native);
-                if (file) setHandoff(prepareHandoff(file.name, file.html));
-              } finally {
-                setHandoffLoading(false);
-              }
-            });
-          }}
-        >
-          {handoffLoading()
-            ? 'Opening handoff document…'
-            : props.cloudMenu
-              ? 'Handoff'
-              : 'Open handoff document'}
-        </button>
-        <Show when={controller.recentProjects().length > 0}>
-          <select
-            class="recent-projects"
-            aria-label="Recent projects"
-            value=""
+        <Show when={reviewing()}>
+          <button
+            class="review-current"
+            type="button"
+            aria-label="Choose sheet and takeoff"
             disabled={controller.busy() || hasDraft()}
-            onChange={(event) => {
-              const path = event.currentTarget.value;
-              event.currentTarget.value = '';
-              if (path) run(() => controller.openRecentProject(path));
-            }}
+            onClick={(event) => setSheetPicker(event.currentTarget)}
           >
-            <option value="">Recent projects</option>
-            <For each={controller.recentProjects()}>
-              {(item) => (
-                <option value={item.path}>
-                  {controller.native
-                    ? `${item.name} (${item.path})`
-                    : item.name}
-                </option>
-              )}
-            </For>
-          </select>
+            <span>
+              <strong>{activeSheet()?.name ?? 'Choose a sheet'}</strong>
+              <small>
+                {controller.project()?.takeoffs[
+                  controller.project()?.takeoffId ?? 'main'
+                ]?.name ?? 'Main'}{' '}
+                · {controller.project()?.name}
+              </small>
+            </span>
+            <Icon name="down" />
+          </button>
         </Show>
-        <button
-          type="button"
-          title="Previous viewed sheet (Alt+Left)"
-          aria-label="Previous viewed sheet"
-          disabled={controller.busy() || hasDraft() || !controller.canGoBack()}
-          onClick={() => {
-            controller.goSheetHistory(-1);
-          }}
-        >
-          ←
-        </button>
-        <button
-          type="button"
-          title="Next viewed sheet (Alt+Right)"
-          aria-label="Next viewed sheet"
-          disabled={
-            controller.busy() || hasDraft() || !controller.canGoForward()
-          }
-          onClick={() => {
-            controller.goSheetHistory(1);
-          }}
-        >
-          →
-        </button>
-        <Show when={controller.project()}>
-          {(project) => (
-            <>
-              <TakeoffControls
-                controller={controller}
-                disabled={controller.busy() || hasDraft()}
-              />
-              <button
-                class="project-title"
-                type="button"
-                title="Rename project"
-                onClick={(event) => {
-                  projectOpener = event.currentTarget;
-                  setProjectName(project().name);
-                  setProjectAction('rename');
-                }}
-              >
-                {project().name}
-              </button>
-              <button
-                type="button"
-                disabled={controller.busy() || hasDraft()}
-                onClick={() => {
-                  run(() => controller.closeProject());
-                }}
-              >
-                Close
-              </button>
-            </>
-          )}
-        </Show>
-        <span class="spacer" />
-        <button
-          type="button"
-          class={!quantities() ? 'active' : ''}
-          disabled={draft() || selectionDraft()}
-          onClick={() => setQuantities(false)}
-        >
-          Drawing
-        </button>
-        <button
-          type="button"
-          class={quantities() ? 'active' : ''}
-          disabled={draft() || selectionDraft()}
-          onClick={() => setQuantities(true)}
-        >
-          Quantities
-        </button>
-        <button
-          type="button"
-          disabled={!controller.project()}
-          onClick={() => setRecipeOpen(true)}
-        >
-          Assemblies
-        </button>
-        <Show
-          when={props.cloudMenu}
-          fallback={
-            <button
-              type="button"
-              title="Install a Bluewing web release from a manifest URL"
-              onClick={(event) => {
-                updateOpener = event.currentTarget;
-                setUpdateOpen(true);
-              }}
-            >
-              Updates
-            </button>
-          }
-        >
-          {(menu) => menu()(controller)}
-        </Show>
-      </header>
+      </WorkspaceHeader>
       <Show when={error() || controller.error()}>
         <div class="error-banner" role="alert">
           <span>{error() || controller.error()}</span>
@@ -793,9 +887,7 @@ export default function App(props: {
           label="Sheets"
           side="left"
           preferences={panels.sheets}
-          temporarilyCollapsed={
-            panels.sheets.pinned() && !displayed().has('sheets')
-          }
+          temporarilyCollapsed={sheetsCollapsed()}
           onPinnedChange={(value) => {
             pinPanel('sheets', value);
           }}
@@ -825,7 +917,7 @@ export default function App(props: {
             }}
           />
         </WorkspacePanel>
-        <main class="main-workspace">
+        <main class="main-workspace" inert={chatOpen()}>
           <Show
             when={controller.project()}
             fallback={
@@ -845,6 +937,7 @@ export default function App(props: {
                     type="button"
                     onClick={(event) => {
                       projectOpener = event.currentTarget;
+                      setProjectName('Untitled project');
                       setProjectAction('create');
                     }}
                   >
@@ -859,125 +952,18 @@ export default function App(props: {
                     Open project
                   </button>
                 </div>
+                <RecentProjects
+                  controller={controller}
+                  disabled={controller.busy() || hasDraft()}
+                  run={run}
+                  landing
+                />
               </div>
             }
           >
-            <div
-              class="workspace-toolbar"
-              style={{
-                'padding-left': panels.sheets.pinned() ? undefined : '42px',
-                'padding-right': panels.inspector.pinned() ? undefined : '42px',
-              }}
-            >
-              <button
-                type="button"
-                disabled={
-                  !controller.canUndo() ||
-                  notesDraft() ||
-                  controller.busy() ||
-                  selectionDraft() ||
-                  inspectorDraft()
-                }
-                onClick={() => {
-                  run(() => controller.undo());
-                }}
-              >
-                Undo
-              </button>
-              <button
-                type="button"
-                disabled={
-                  !controller.canRedo() ||
-                  notesDraft() ||
-                  controller.busy() ||
-                  selectionDraft() ||
-                  inspectorDraft()
-                }
-                onClick={() => {
-                  run(() => controller.redo());
-                }}
-              >
-                Redo
-              </button>
-              <button
-                type="button"
-                disabled={
-                  !controller.selection().length ||
-                  controller.busy() ||
-                  selectionDraft() ||
-                  inspectorDraft()
-                }
-                onClick={() => {
-                  run(() => controller.copySelection());
-                }}
-              >
-                Duplicate
-              </button>
-              <button
-                type="button"
-                disabled={
-                  !controller.selection().length ||
-                  controller.busy() ||
-                  selectionDraft() ||
-                  inspectorDraft()
-                }
-                onClick={() => {
-                  run(() => controller.deleteSelection());
-                }}
-              >
-                Delete
-              </button>
-              <span class="spacer" />
-              <button
-                type="button"
-                disabled={hasDraft() || controller.busy()}
-                onClick={() => setConstructionOpen(true)}
-              >
-                Construction
-              </button>
-              <button
-                type="button"
-                disabled={hasDraft() || controller.busy()}
-                onClick={() => setReviewOpen(true)}
-              >
-                Review
-              </button>
-              <label class="view-select">
-                <input
-                  type="checkbox"
-                  aria-label="Show annotations"
-                  checked={controller.annotationsVisible()}
-                  disabled={draft()}
-                  onChange={(e) => {
-                    controller.setAnnotationsVisible(e.currentTarget.checked);
-                  }}
-                />
-                Show annotations
-              </label>
-              <label class="view-select">
-                View
-                <select
-                  aria-label="Workspace view"
-                  value={view()}
-                  disabled={hasDraft()}
-                  onChange={(event) => {
-                    setView(
-                      event.currentTarget.value as 'plan' | '3d' | 'split',
-                    );
-                    setQuantities(false);
-                  }}
-                >
-                  <option value="plan">Plan</option>
-                  <option value="3d">3D</option>
-                  <option value="split">Split</option>
-                </select>
-              </label>
-              <span class="muted">
-                {controller.selection().length} selected
-              </span>
-            </div>
             <Show when={quantities()}>
               <Quantities
+                reviewing={reviewing()}
                 controller={controller}
                 onError={setError}
                 onShowOnPlan={showOnPlan}
@@ -994,6 +980,8 @@ export default function App(props: {
             >
               <div class="plan-pane" hidden={view() === '3d'}>
                 <DrawingCanvas
+                  reviewing={reviewing()}
+                  onAsk={() => wingman()?.askAboutView('plan')}
                   active={!quantities() && view() !== '3d'}
                   onViewport={(port) => {
                     planViewport = port;
@@ -1031,7 +1019,9 @@ export default function App(props: {
                   return (
                     <ConstructionView
                       controller={controller}
-                      alignmentController={controller}
+                      reviewing={reviewing()}
+                      onAsk={() => wingman()?.askAboutView('3d')}
+                      alignmentController={reviewing() ? undefined : controller}
                       alignmentDisabled={hasDraft() || controller.busy()}
                       onDraftChange={setAlignmentDraft}
                       interactionDisabled={alignmentDraft()}
@@ -1049,9 +1039,7 @@ export default function App(props: {
                       showPlan={showPlan()}
                       onShowPlanChange={setShowPlan}
                       onShowOnPlan={showOnPlan}
-                      onViewport={(port) => {
-                        modelViewport = port;
-                      }}
+                      onViewport={openModel}
                       presentationActive={followingAgent()}
                       messageView={messageView()}
                       result={result()}
@@ -1123,9 +1111,7 @@ export default function App(props: {
           label="Inspector"
           side="right"
           preferences={panels.inspector}
-          temporarilyCollapsed={
-            panels.inspector.pinned() && !displayed().has('inspector')
-          }
+          temporarilyCollapsed={inspectorCollapsed()}
           onPinnedChange={(value) => {
             pinPanel('inspector', value);
           }}
@@ -1462,13 +1448,14 @@ export default function App(props: {
           </div>
         </Show>
         <Wingman
+          reviewOpen={reviewing() ? chatOpen() : undefined}
+          onReady={setWingman}
           cloud={props.application?.cloud}
           preferences={panels.wingman}
-          temporarilyCollapsed={
-            panels.wingman.pinned() && !displayed().has('wingman')
-          }
+          temporarilyCollapsed={wingmanCollapsed()}
           onPinnedChange={(value) => {
-            pinPanel('wingman', value);
+            if (reviewing()) setChat(value);
+            else pinPanel('wingman', value);
           }}
           onReveal={() => {
             prioritize('wingman');
@@ -1494,33 +1481,82 @@ export default function App(props: {
           }
         />
       </div>
+      <Show when={reviewing()}>
+        <ViewSwitch
+          review
+          active={activeView()}
+          disabled={hasDraft()}
+          onSelect={changeView}
+          unread={wingman()?.unread() ?? 0}
+        />
+      </Show>
       <footer>
-        <button
-          type="button"
-          title="Record a performance trace to share with support"
-          onClick={() => {
-            run(() =>
-              controller.performanceRecording()
-                ? controller.savePerformanceRecording()
-                : controller.startPerformanceRecording(),
-            );
-          }}
-        >
-          {controller.performanceRecording()
-            ? 'Save performance recording'
-            : 'Record performance'}
-        </button>
-        <span>
-          {controller.project()
-            ? controller.busy()
-              ? 'Saving…'
-              : hasDraft()
-                ? 'Unfinished edits'
-                : controller.saved()
-                  ? 'Saved'
-                  : 'Action failed'
-            : 'No project open'}
+        <span class="save-status">
+          <Show when={!controller.busy() && !hasDraft() && controller.saved()}>
+            <Icon name="check" size={14} />
+          </Show>
+          {controller.busy()
+            ? 'Saving…'
+            : hasDraft()
+              ? 'Unfinished edits'
+              : controller.saved()
+                ? 'Saved'
+                : 'Action failed'}
         </span>
+        <Show when={controller.performanceRecording()}>
+          <button
+            type="button"
+            onClick={() => {
+              run(() => controller.savePerformanceRecording());
+            }}
+          >
+            Save performance recording
+          </button>
+        </Show>
+        <div class="sheet-history">
+          <button
+            type="button"
+            title="Previous viewed sheet (Alt+Left)"
+            aria-label="Previous viewed sheet"
+            disabled={
+              controller.busy() || hasDraft() || !controller.canGoBack()
+            }
+            onClick={() => {
+              controller.goSheetHistory(-1);
+            }}
+          >
+            <Icon name="back" size={15} />
+          </button>
+          <button
+            type="button"
+            title="Next viewed sheet (Alt+Right)"
+            aria-label="Next viewed sheet"
+            disabled={
+              controller.busy() || hasDraft() || !controller.canGoForward()
+            }
+            onClick={() => {
+              controller.goSheetHistory(1);
+            }}
+          >
+            <Icon name="forward" size={15} />
+          </button>
+          <Show when={activeSheet()}>
+            {(sheet) => (
+              <button
+                type="button"
+                class="sheet-jump"
+                title={sheet().name + ' · Find a sheet (Ctrl/⌘ K)'}
+                aria-label="Find a sheet"
+                aria-keyshortcuts="Control+k Meta+k"
+                disabled={controller.busy() || hasDraft()}
+                onClick={(event) => setSheetPicker(event.currentTarget)}
+              >
+                <span>{sheet().name}</span>
+                <Icon name="search" size={14} />
+              </button>
+            )}
+          </Show>
+        </div>
         <Show when={controller.preparationStatus().total > 0}>
           <span class="page-preparation">
             <span>
@@ -1528,11 +1564,6 @@ export default function App(props: {
               {controller.preparationStatus().total} pages
               {controller.preparationStatus().failed > 0 &&
                 ` · ${String(controller.preparationStatus().failed)} failed`}
-              {controller.preparationStatus().paused
-                ? ' · Paused'
-                : controller.preparationStatus().running
-                  ? ' · Preparing'
-                  : ''}
             </span>
             <Show
               when={
@@ -1544,22 +1575,28 @@ export default function App(props: {
             >
               <button
                 type="button"
+                aria-label={
+                  controller.preparationStatus().paused
+                    ? 'Resume preparation'
+                    : 'Pause preparation'
+                }
                 onClick={() => {
                   controller.setPreparationPaused(
                     !controller.preparationStatus().paused,
                   );
                 }}
               >
-                {controller.preparationStatus().paused
-                  ? 'Resume preparation'
-                  : 'Pause preparation'}
+                {controller.preparationStatus().paused ? 'Resume' : 'Pause'}
               </button>
             </Show>
           </span>
         </Show>
-        <span>
+        <span class="drawing-hint">
           <span role="status">{planStatus().text}</span>
-          {planStatus().text === undefined && toolHint()}
+          {planStatus().text === undefined &&
+            !quantities() &&
+            view() !== '3d' &&
+            toolHint()}
         </span>
         <span>
           <Show when={activeSheet()} fallback="No sheet open">
@@ -1592,10 +1629,58 @@ export default function App(props: {
                 {(scale) => <>Scale: {scale()}</>}
               </Show>
             )}
-          </Show>{' '}
-          · {controller.selection().length} selected
+          </Show>
         </span>
+        <div class="selection-actions">
+          <span class="muted">{controller.selection().length} selected</span>
+          <Show when={controller.selection().length}>
+            <button
+              type="button"
+              title="Duplicate selection"
+              aria-label="Duplicate"
+              disabled={
+                controller.busy() || selectionDraft() || inspectorDraft()
+              }
+              onClick={() => {
+                run(() => controller.copySelection());
+              }}
+            >
+              <Icon name="duplicate" size={15} />
+              Duplicate
+            </button>
+            <button
+              type="button"
+              class="danger"
+              title="Delete selection"
+              aria-label="Delete"
+              disabled={
+                controller.busy() || selectionDraft() || inspectorDraft()
+              }
+              onClick={() => {
+                run(() => controller.deleteSelection());
+              }}
+            >
+              <Icon name="delete" size={15} />
+              Delete
+            </button>
+          </Show>
+        </div>
       </footer>
+      <Show when={sheetPicker()} keyed>
+        {(opener) => (
+          <SheetPicker
+            controller={controller}
+            disabled={controller.busy() || hasDraft()}
+            opener={opener}
+            reviewing={reviewing()}
+            onError={setError}
+            onClose={() => setSheetPicker(null)}
+            onSelect={() => {
+              changeView(view());
+            }}
+          />
+        )}
+      </Show>
       <Show when={scaleDialog()} keyed>
         {(target) => (
           <SheetScaleDialog

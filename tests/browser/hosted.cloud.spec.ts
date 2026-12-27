@@ -488,11 +488,9 @@ test('signed-in editor, browser device, MCP, live sync and reopen share the same
     ],
   });
   expect(result.changed).toBe(true);
-  await expect(
-    page.getByRole('button', { name: name + ' updated', exact: true }),
-  ).toBeVisible();
+  await expect(page.locator('.project-title')).toHaveText(name + ' updated');
   await page.getByRole('button', { name: 'Undo', exact: true }).click();
-  await expect(page.getByRole('button', { name, exact: true })).toBeVisible();
+  await expect(page.locator('.project-title')).toHaveText(name);
   await page.reload();
   await expect(canvas).toHaveAttribute('data-sheet-id', String(sheetId));
   await expect(canvas).toHaveAttribute('aria-busy', 'false');
@@ -722,9 +720,7 @@ test('a multi-part desktop file retains both sheets and every PDF byte', async (
   await modal.getByRole('button', { name: 'Make a copy' }).click();
   await expect(modal).toBeHidden();
   await expect(page).not.toHaveURL(previous);
-  await expect(
-    page.getByRole('button', { name: 'Copy of ' + name, exact: true }),
-  ).toBeVisible();
+  await expect(page.locator('.project-title')).toHaveText('Copy of ' + name);
   await expect(canvas).toHaveAttribute('data-sheet-id', 'z-first');
   await expect(canvas).toHaveAttribute('aria-busy', 'false');
   await page.getByRole('button', { name: 'Cloud · Live' }).click();

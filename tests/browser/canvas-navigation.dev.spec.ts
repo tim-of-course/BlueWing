@@ -1,3 +1,4 @@
+import { workspaceTab } from './workspace-actions';
 import { writeFile } from 'node:fs/promises';
 import { expect, test, type Locator } from '@playwright/test';
 import { expectNoDiagnostics, expectNoSilentHolds } from '@solidjs/diagnostics';
@@ -240,7 +241,7 @@ test('wheel and pinch anchor the cursor; pan and resize preserve the drawing vie
       await expect(canvas).toBeHidden();
       await page.keyboard.press('Escape');
       await expect(page.getByText('1 selected', { exact: true })).toBeVisible();
-      await page.getByRole('button', { name: 'Drawing', exact: true }).click();
+      await workspaceTab(page, 'plan').click();
       await expect(canvas).toBeVisible();
       await expect
         .poll(async () => (await view(canvas)).zoom)
@@ -400,7 +401,7 @@ test('drawing pointer bursts repaint once without resizing the PDF canvas', asyn
         .click();
       await expect(canvas).toBeHidden();
       expect(await pointerBurst()).toEqual({ paints: 0, resizes: 0 });
-      await page.getByRole('button', { name: 'Drawing', exact: true }).click();
+      await workspaceTab(page, 'plan').click();
       await expect(canvas).toBeVisible();
       await expect(
         page.getByLabel('Drawing canvas', { exact: true }),

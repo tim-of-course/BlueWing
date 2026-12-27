@@ -1,3 +1,4 @@
+import { workspaceTab } from './workspace-actions';
 import { expect, test } from '@playwright/test';
 import { drawWall, pagePoint, startProject } from './takeoff';
 
@@ -41,7 +42,6 @@ test('3D keyboard navigation preserves sheet history and plan-only tools reveal 
   page,
 }) => {
   await startProject(page);
-  const view = page.getByLabel('Workspace view', { exact: true });
   const canvas = page.getByLabel('Drawing canvas', { exact: true });
   const firstId = (await canvas.getAttribute('data-sheet-id')) ?? '';
   const choosing = page.waitForEvent('filechooser');
@@ -49,7 +49,7 @@ test('3D keyboard navigation preserves sheet history and plan-only tools reveal 
   await (await choosing).setFiles('tests/fixtures/assessment-plan.pdf');
   await expect(canvas).not.toHaveAttribute('data-sheet-id', firstId);
   const secondId = (await canvas.getAttribute('data-sheet-id')) ?? '';
-  await view.selectOption('3d');
+  await workspaceTab(page, '3d').click();
   const model = page.getByRole('img', { name: /^Construction model\./ });
   await model.press('Alt+ArrowLeft');
   await expect(canvas).toHaveAttribute('data-sheet-id', firstId);
@@ -59,22 +59,33 @@ test('3D keyboard navigation preserves sheet history and plan-only tools reveal 
   const choose = (name: string) =>
     page.getByRole('button', { name, exact: true }).click();
   await choose('Select (V)');
-  await expect(view).toHaveValue('3d');
+  await expect(workspaceTab(page, '3d')).toHaveAttribute(
+    'aria-pressed',
+    'true',
+  );
   for (const tool of ['Path (L)', 'Area (F)', 'Count (C)', 'Annotations (A)']) {
-    await view.selectOption('3d');
+    await workspaceTab(page, '3d').click();
     await choose(tool);
-    await expect(view).toHaveValue('plan');
+    await expect(workspaceTab(page, 'plan')).toHaveAttribute(
+      'aria-pressed',
+      'true',
+    );
     await expect(canvas).toBeVisible();
-    await view.selectOption('split');
+    await workspaceTab(page, 'split').click();
     await choose(tool);
-    await expect(view).toHaveValue('split');
+    await expect(workspaceTab(page, 'split')).toHaveAttribute(
+      'aria-pressed',
+      'true',
+    );
   }
-  for (const initial of ['split', '3d']) {
-    await view.selectOption(initial);
+  for (const initial of ['split', '3d'] as const) {
+    await workspaceTab(page, initial).click();
     await choose('Set scale (R)');
     await choose('Two points');
     await choose('Measure on plan');
-    await expect(view).toHaveValue(initial === '3d' ? 'plan' : 'split');
+    await expect(
+      workspaceTab(page, initial === '3d' ? 'plan' : 'split'),
+    ).toHaveAttribute('aria-pressed', 'true');
     await expect(canvas).toBeVisible();
   }
 });

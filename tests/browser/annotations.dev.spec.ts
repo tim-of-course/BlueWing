@@ -137,7 +137,7 @@ test('permanent annotations draw, edit, hide and render independently of takeoff
   await page.screenshot({ path: info.outputPath('annotation-selected.png') });
   await canvas.press('v');
   await pagePoint(page, 240, 144);
-  await expect(page.locator('.workspace-toolbar .muted')).toHaveText(
+  await expect(page.locator('.selection-actions .muted')).toHaveText(
     '1 selected',
   );
   await canvas.press('Escape');
@@ -205,20 +205,24 @@ test('permanent annotations draw, edit, hide and render independently of takeoff
     }, encoded);
   }
   expect(await cropHasAnnotation()).toBe(true);
+  await page.getByRole('button', { name: 'Tools', exact: true }).click();
   await page.getByLabel('Show annotations').uncheck();
+  await page.keyboard.press('Escape');
   expect(await cropHasAnnotation()).toBe(false);
   await expect.poll(raspberryPixels).toBe(0);
   await page.screenshot({ path: info.outputPath('annotations-hidden.png') });
   await canvas.press('a');
   await drag([300, 160], [330, 180]);
   expect(await records()).toHaveLength(7);
+  await page.getByRole('button', { name: 'Tools', exact: true }).click();
   await page.getByLabel('Show annotations').check();
+  await page.keyboard.press('Escape');
   // A resumes the last explicitly chosen shape, even after selecting a takeoff.
   await drag([300, 160], [330, 180]);
   await expect.poll(async () => (await records()).length).toBe(8);
   await canvas.press('Delete');
   await expect.poll(async () => (await records()).length).toBe(7);
-  await expect(page.locator('.workspace-toolbar .muted')).toHaveText(
+  await expect(page.locator('.selection-actions .muted')).toHaveText(
     '0 selected',
   );
   // The nearby arrow endpoint at (125,100) must not snap a count marker.

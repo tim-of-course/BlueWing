@@ -2,6 +2,10 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { Sheet } from '../../src/core/types';
 import {
+  displayDimension,
+  detailRequest,
+} from '../../src/pdf/image-resolution';
+import {
   PageImages,
   pageImageDimension,
   PAGE_PREVIEW_DIMENSION,
@@ -45,6 +49,73 @@ void test('sheet rasters follow paper dimensions at 200 DPI', () => {
   assert.equal(pageImageDimension({ width: 24 * 72, height: 36 * 72 }), 7200);
   assert.equal(pageImageDimension({ width: 48 * 72, height: 36 * 72 }), 9600);
   assert.equal(pageImageDimension({ width: 8.5 * 72, height: 11 * 72 }), 2200);
+});
+
+void test('review loads one bounded overview, then clips sharper detail to the visible paper', () => {
+  const page = { width: 48 * 72, height: 36 * 72 };
+  assert.equal(displayDimension(page, true), 2048);
+  assert.equal(displayDimension(page, false), 9600);
+  const size = { width: 390, height: 720, dpr: 3 };
+  const crop = (x: number, y: number, zoom: number) =>
+    detailRequest({ sheet: page, size, camera: { x, y, zoom } });
+  assert.equal(crop(10, 230, 0.1), undefined);
+  assert.equal(crop(390, 0, 1), undefined);
+  assert.equal(crop(-4000, 0, 1), undefined);
+  assert.deepEqual(crop(-700, -800, 2), {
+    bounds: { x: 350, y: 400, width: 195, height: 360 },
+    dimension: 2048,
+  });
+  assert.deepEqual(crop(90, 180, 2), {
+    bounds: { x: 0, y: 0, width: 150, height: 270 },
+    dimension: 1620,
+  });
+  assert.deepEqual(crop(-3300, -2500, 1), {
+    bounds: { x: 3300, y: 2500, width: 156, height: 92 },
+    dimension: 468,
+  });
+});
+
+void test('a review thumbnail never decodes an oversized prepared sheet', async () => {
+  let diskReads = 0;
+  const cache = new PageImages(
+    () => Promise.reject(new Error('Unexpected raster')),
+    {
+      read: () => {
+        diskReads++;
+        return Promise.resolve(null);
+      },
+      write: () => Promise.resolve(),
+      exists: () => Promise.resolve(false),
+    },
+  );
+  const page = { ...sheet('1'), width: 36 * 72, height: 24 * 72 };
+  const region = { x: 0, y: 0, width: 1440, height: 720 };
+  cache.setMemoryLimit(32 * 1024 * 1024);
+  assert.equal(await cache.renderCachedRegion(page, region, 480), null);
+  assert.equal(diskReads, 0);
+  cache.setMemoryLimit(Infinity);
+  assert.equal(await cache.renderCachedRegion(page, region, 480), null);
+  assert.equal(diskReads, 1);
+});
+
+void test('switching to review evicts retained masters but preserves an active viewer lease', async () => {
+  const source = bitmap(PAGE_IMAGE_DIMENSION);
+  const cache = new PageImages(() =>
+    Promise.resolve({
+      bitmap: source.source,
+      encoded: Promise.resolve({ bytes: new Uint8Array([1]) }),
+    }),
+  );
+  const active = await cache.acquire(sheet('0'));
+  const peek = cache.peek(sheet('0'), PAGE_IMAGE_DIMENSION);
+  assert.ok(peek);
+  peek.release();
+  cache.setMemoryLimit(1024);
+  assert.equal(cache.peek(sheet('0'), PAGE_IMAGE_DIMENSION), null);
+  assert.equal(source.closes(), 0);
+  active.release();
+  assert.equal(source.closes(), 1);
+  cache.clear();
 });
 
 void test('display leases survive eviction and cache clear, with one final pixel release', async () => {

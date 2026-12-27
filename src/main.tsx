@@ -1,6 +1,8 @@
 import { render } from '@solidjs/web';
 import App from './App';
 import './styles.css';
+import './components/workspace-header.css';
+import './components/phone-review.css';
 
 const root = document.getElementById('root');
 if (!root) throw new Error('Bluewing mount element is missing.');

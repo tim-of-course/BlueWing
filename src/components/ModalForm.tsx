@@ -9,11 +9,13 @@ export default function ModalForm(props: {
   opener: HTMLElement | undefined;
   busy: boolean;
   onClose: () => void;
+  onShow?: () => void;
 }) {
   let dialog: HTMLDialogElement | undefined;
   onSettled(() => {
     const opener = props.opener;
     dialog?.showModal();
+    props.onShow?.();
     return () => {
       dialog?.close();
       opener?.focus({ preventScroll: true });
@@ -33,12 +35,15 @@ export default function ModalForm(props: {
       onKeyDown={(event) => {
         if (event.key !== 'Tab') return;
         const controls = event.currentTarget.querySelectorAll<HTMLElement>(
-          'input:not(:disabled), button:not(:disabled)',
+          'input:not(:disabled), button:not(:disabled), select:not(:disabled), textarea:not(:disabled), summary, a[href]',
         );
-        const first = controls[0];
-        const last = controls[controls.length - 1];
+        const visible = Array.from(controls).filter(
+          (el) => el.getClientRects().length,
+        );
+        const first = visible[0];
+        const last = visible.at(-1);
         const edge = event.shiftKey ? first : last;
-        if (!controls.length || document.activeElement === edge) {
+        if (!visible.length || document.activeElement === edge) {
           event.preventDefault();
           (event.shiftKey ? last : first)?.focus();
         }

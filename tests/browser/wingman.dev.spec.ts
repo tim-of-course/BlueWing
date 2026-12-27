@@ -1,3 +1,4 @@
+import { closeProject, openTool, workspaceTab } from './workspace-actions';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { expect, test, type Locator } from '@playwright/test';
 import { expectNoDiagnostics, expectNoSilentHolds } from '@solidjs/diagnostics';
@@ -194,11 +195,9 @@ test('plan and 3D views travel inside Wingman messages', async ({
   await button('Attach view').click();
   await button('Cancel').click();
   await expect(button('Send')).toBeDisabled();
-  await page
-    .getByLabel('Workspace view', { exact: true })
-    .selectOption('split');
+  await workspaceTab(page, 'split').click();
   await button('Attach view').click();
-  await button('3D').click();
+  await button('Attach 3D view').click();
   const dialog = page.getByRole('dialog', { name: 'Mark up view' });
   await expect(dialog.getByRole('button', { name: 'Done' })).toBeEnabled();
   await dialog.getByLabel('View markup tool').selectOption('freehand');
@@ -412,7 +411,7 @@ test('turn log, editor continuity and visible saved views', async ({
     ['Review', 'Takeoff review'],
   ] as const) {
     expect(errors).toEqual([]);
-    await button(command).click();
+    await openTool(page, command);
     const editor = page.getByRole('dialog', { name: dialog });
     const bounds = await editor.boundingBox();
     expect(bounds).toBeTruthy();
@@ -427,14 +426,14 @@ test('turn log, editor continuity and visible saved views', async ({
     await editor.getByRole('button', { name: 'Close', exact: true }).click();
     await expect(editor).toBeHidden();
   }
-  await button('Quantities').click();
+  await workspaceTab(page, 'quantities').click();
   await expect(page.locator('.quantities')).toBeVisible();
   await expect(log).toContainText('I traced the east partition');
   await log.evaluate((el) => {
     el.scrollTop = 0;
   });
   await screenshot('quantities');
-  await button('Drawing').click();
+  await workspaceTab(page, 'plan').click();
   await composer.getByRole('button', { name: 'Collapse Wingman' }).click();
   await page.mouse.move(0, 0);
   await cli(page, 'messages.send', { text: 'The field dimension is in.' });
@@ -446,7 +445,7 @@ test('turn log, editor continuity and visible saved views', async ({
   await button('Pin Wingman (1 unread)').click();
   await expect(log).toContainText('The field dimension is in.');
   await page.getByLabel('Message', { exact: true }).fill('');
-  await button('Close').click();
+  await closeProject(page);
   await button('Open project').click();
   await expect(rollup).toBeVisible();
   await expect(rollup).toHaveAttribute('aria-expanded', 'false');
