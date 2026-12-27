@@ -2,7 +2,7 @@ import type { Geometry } from '../../core/types';
 import { offsetStroke, stripeScale } from '../../core/category-strokes';
 
 export interface PaintTakeoffOptions {
-  selectedIds?: string[];
+  selectedIds?: string[] | ReadonlySet<string>;
   /** Geometry ID to CSS color. */
   colors?: Record<string, string>;
   /** Apply dashes without replacing the geometry's category/group color. */
@@ -20,7 +20,9 @@ export function paintTakeoff(
   options: PaintTakeoffOptions = {},
 ): void {
   const pixel = options.unitsPerPixel ?? 1;
-  const selected = new Set(options.selectedIds ?? []);
+  const selected = Array.isArray(options.selectedIds)
+    ? new Set(options.selectedIds)
+    : (options.selectedIds ?? new Set<string>());
   const deductions = new Set(options.deductionIds ?? []);
   context.save();
   context.lineCap = 'round';

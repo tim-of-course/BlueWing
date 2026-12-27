@@ -109,14 +109,25 @@ export default function SelectionInspector(props: Props) {
     { name: 'selectionInspector.diagnostics' },
   );
   const unscaled = () => diagnostics().includes('Sheet is not calibrated');
-  const groups = createMemo(() =>
-    Object.values(props.controller.project()?.groups ?? {}).map((group) => ({
-      ...group,
-      selectedMembers: selected().filter((object) =>
-        group.geometryIds.includes(object.id),
-      ).length,
-    })),
-  );
+  const groups = createMemo(() => {
+    const object = single();
+    // Count repeated selections, but each ID belongs to a group only once.
+    const counts = new Map<string, number>();
+    for (const { id } of selected()) counts.set(id, (counts.get(id) ?? 0) + 1);
+    return Object.values(props.controller.project()?.groups ?? {}).map(
+      (group) => {
+        if (object)
+          return {
+            ...group,
+            selectedMembers: group.geometryIds.includes(object.id) ? 1 : 0,
+          };
+        let selectedMembers = 0;
+        for (const id of new Set(group.geometryIds))
+          selectedMembers += counts.get(id) ?? 0;
+        return { ...group, selectedMembers };
+      },
+    );
+  });
   const [draft, setDraft] = createSignal<NameDraft | null>(null, {
     name: 'selectionInspector.nameDraft',
   });
