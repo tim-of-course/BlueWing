@@ -23,6 +23,66 @@ function journal(session: ProjectSession): RevisionChange {
   return serialized(change);
 }
 
+void test('hosted edits and one-revision sync reuse only untouched immutable geometry', async () => {
+  const initial = fixture();
+  const head = new ProjectSession(initial);
+  const replica = new Replica(initial);
+  const oldView = head.workspaceView();
+  const oldReplica = replica.workspaceView();
+  const send = (commands: object[]) =>
+    head.dispatchWithoutProject({
+      ...head.observation,
+      name: 'batch',
+      takeoffId: 'main',
+      payload: { commands },
+    });
+  const add = {
+    name: 'geometry.put',
+    payload: { ...initial.geometries.g, id: 'new' },
+  };
+  const join = {
+    name: 'group.updateMembers',
+    payload: { id: 'group', add: ['new'] },
+  };
+  await send([add, join]);
+  const added = head.workspaceView();
+  assert.equal(oldView.geometries.g, added.geometries.g);
+  assert.deepEqual(oldView.groups.group?.geometryIds, ['g']);
+  assert.deepEqual(added.groups.group?.geometryIds, ['g', 'new']);
+  const first = journal(head);
+  replica.receive([first]);
+  assert.deepEqual(replica.project, head.project);
+  assert.equal(replica.workspaceView().geometries.g, oldReplica.geometries.g);
+  assert.ok(Object.isFrozen(replica.workspaceView().geometries.new?.points));
+
+  const move = {
+    name: 'geometry.move',
+    payload: { ids: ['new', 'new'], dx: 1, dy: 2 },
+  };
+  await assert.rejects(
+    send([move, { name: 'geometry.move', payload: { ids: 42 } }]),
+    { index: 1 },
+  );
+  assert.deepEqual(head.project, replica.project);
+  await send([move, move]);
+  assert.equal(head.workspaceView().geometries.g, oldView.geometries.g);
+  assert.deepEqual(added.geometries.new?.points, [{ x: 0, y: 0 }]);
+  assert.deepEqual(head.project.geometries.new?.points, [{ x: 2, y: 4 }]);
+  const second = journal(head);
+  const last = replica.workspaceView();
+  assert.throws(() => {
+    replica.receive([second, { ...second, revision: 4 }]);
+  }, /Missing/);
+  assert.equal(replica.workspaceView().geometries, last.geometries);
+  replica.receive([first, second]);
+  assert.deepEqual(replica.project, head.project);
+  assert.equal(replica.workspaceView().geometries.g, oldReplica.geometries.g);
+  assert.deepEqual(last.geometries.new?.points, [{ x: 0, y: 0 }]);
+  const copy = replica.project;
+  copy.geometries.g?.points.pop();
+  assert.deepEqual(replica.project, head.project);
+});
+
 void test('20 pinned heads can merge independently after other edits with small journal entries', async () => {
   const base = fixture();
   const ledger = new ProjectSession(base);

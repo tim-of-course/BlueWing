@@ -375,8 +375,11 @@ export function inspectReview(project: Project) {
   };
 }
 
-export function validateReview(project: Project, review: ReviewData): void {
-  const construction = resolveConstruction(project);
+export function validateReview(
+  project: Project,
+  review: ReviewData,
+  construction = resolveConstruction(project, 'read'),
+): void {
   for (const [id, snippet] of Object.entries(review.snippets)) {
     if (id !== snippet.id || !snippet.name.trim())
       throw new Error('Snippet needs an id and name');

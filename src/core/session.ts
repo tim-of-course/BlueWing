@@ -389,30 +389,40 @@ function applyNested(
     }
   }
 }
-// The UI wraps a new ungrouped path in a one-command batch.
-function isGeometryEdit(request: CommandCall): boolean {
-  if (request.name === 'geometry.move') return true;
-  let call = request;
-  if (request.name === 'batch') {
-    const { commands } = request.payload as { commands: CommandCall[] };
-    if (commands.length !== 1 || !commands[0]) return false;
-    call = commands[0];
+// MCP always sends a batch, including for a single move. These commands
+// replace or remove geometry records. Keep child validation in execution
+// order so invalid input still reports the right index.
+function geometryDraft(
+  project: Project,
+  request: CommandCall,
+): Project | undefined {
+  const calls =
+    request.name === 'batch'
+      ? (request.payload as { commands: CommandCall[] }).commands
+      : [request];
+  let memberships = false;
+  for (const call of calls) {
+    switch (call.name) {
+      case 'geometry.put':
+      case 'geometry.move':
+        break;
+      case 'geometry.delete':
+      case 'geometry.copy':
+      case 'group.put':
+      case 'group.members':
+      case 'group.updateMembers':
+        memberships = true;
+        break;
+      default:
+        return undefined;
+    }
   }
-  return (
-    call.name === 'geometry.put' &&
-    (call.payload as { kind?: string } | undefined)?.kind === 'path'
-  );
-}
-
-// put replaces its record. move edits points in place. mergeTakeoff also
-// replaces the Main ownership lists, even for edits to existing paths.
-function geometryDraft(project: Project, call: CommandCall): Project {
-  const move = call.name === 'geometry.move';
   const geometries = { ...project.geometries };
-  if (move)
-    for (const id of new Set((call.payload as { ids: string[] }).ids))
-      if (Object.hasOwn(geometries, id))
-        geometries[id] = structuredClone(required(geometries[id]));
+  // Membership changes can prune openings, review evidence and per-object
+  // overrides. Give those operations all other records as private data.
+  if (memberships)
+    return { ...structuredClone({ ...project, geometries: {} }), geometries };
+  // mergeTakeoff can remove legacy Main ownership lists.
   const takeoffs = { ...project.takeoffs };
   const main = required(takeoffs[mainId(project)]);
   takeoffs[main.id] = { ...main, owned: { ...main.owned } };
@@ -870,19 +880,31 @@ export class ProjectSession {
 
   /** Apply authoritative commits in order. An older tab can catch up with a snapshot. */
   protected synchronize(update: Project | JournalChange[]): void {
-    const next = Array.isArray(update) ? this.project : structuredClone(update);
-    if (next.id !== this.#project.id) throw new Error('Wrong project');
+    let next = this.#project;
     if (Array.isArray(update)) {
-      for (const record of update) {
+      for (const [index, record] of update.entries()) {
         if (record.revision <= next.revision) continue;
         if (record.revision !== next.revision + 1)
           throw new Error('Missing project revision');
         const change = unpackRevision(record, next.groups);
-        applyChanges(next, change.changes, change.direction);
+        // Share untouched records on a single commit. For longer catch-ups,
+        // make one private copy rather than copying each map for every step.
+        if (next === this.#project)
+          next = restore(
+            next,
+            change.changes,
+            change.direction,
+            index === update.length - 1,
+          );
+        else applyChanges(next, change.changes, change.direction);
         next.revision = change.revision;
       }
+    } else {
+      if (update.id !== this.#project.id) throw new Error('Wrong project');
+      if (update.revision <= next.revision) return;
+      next = structuredClone(update);
     }
-    if (next.revision <= this.#project.revision) return;
+    if (next === this.#project) return;
     // Hosted commits bypass #save. Keep their accepted UI views immutable too.
     freeze(next);
     this.#project = next;
@@ -1220,11 +1242,8 @@ export class ProjectSession {
         view ?? takeoffProject(next, request.takeoffId),
       ));
     const singleMain =
-      !base &&
-      !scoped &&
-      this.#persistence !== memory &&
-      Object.keys(next.takeoffs).length === 1;
-    const sharedGeometry = singleMain && isGeometryEdit(request);
+      !base && !scoped && Object.keys(next.takeoffs).length === 1;
+    const draft = singleMain ? geometryDraft(next, request) : undefined;
     const execute = (
       call: CommandCall,
       validateResult: boolean,
@@ -1242,7 +1261,7 @@ export class ProjectSession {
           ].includes(call.name)
         )
           flush();
-        else view ??= takeoffProject(next, call.takeoffId, sharedGeometry);
+        else view ??= takeoffProject(next, call.takeoffId, true);
       }
       const defer =
         deferDelete || (view && mutates && canDeferMerge(next, view, call));
@@ -1262,7 +1281,7 @@ export class ProjectSession {
         {
           origin: request.origin ?? 'ui',
           ...(deferDelete && { deletedGeometryIds: deleted }),
-          shareMainMaps: sharedGeometry,
+          shareMainMaps: true,
         },
       );
       if (result.changed && view) {
@@ -1273,7 +1292,7 @@ export class ProjectSession {
     };
     const run = (): { changed: boolean; data: unknown } => {
       // Rename writes only the root. Other commands need a private draft.
-      if (sharedGeometry) next = geometryDraft(next, request);
+      if (draft) next = draft;
       else if (request.name === 'project.rename') next = { ...next };
       else if (definition.mutates || preview) next = structuredClone(next);
       if (request.name === 'batch' || preview) {
@@ -1397,7 +1416,7 @@ export class ProjectSession {
     }
 
     // Merging a path refreshes ownership even when no membership changed.
-    if (sharedGeometry && sameValue(next.takeoffs, this.#project.takeoffs))
+    if (draft && sameValue(next.takeoffs, this.#project.takeoffs))
       next.takeoffs = this.#project.takeoffs;
     const entry =
       this.#historyLimit > 0
@@ -1458,8 +1477,7 @@ export class ProjectSession {
       this.#project,
       entry,
       undo ? 'before' : 'after',
-      this.#persistence !== memory &&
-        Object.keys(this.#project.takeoffs).length === 1,
+      Object.keys(this.#project.takeoffs).length === 1,
     );
     validateProject(next);
     await this.#save(next, entry, entry.calculationChanged);

@@ -1706,13 +1706,16 @@ export function executeCommandOnDraft(
       ) as unknown as Geometry;
       break;
     case 'geometry.move':
-      for (const member of new Set(payload.ids as string[]))
-        requireEntity(next.geometries, member, 'Geometry').points.forEach(
-          (p) => {
-            p.x += payload.dx as number;
-            p.y += payload.dy as number;
-          },
-        );
+      for (const member of new Set(payload.ids as string[])) {
+        const previous = requireEntity(next.geometries, member, 'Geometry');
+        next.geometries[member] = {
+          ...previous,
+          points: previous.points.map((p) => ({
+            x: p.x + (payload.dx as number),
+            y: p.y + (payload.dy as number),
+          })),
+        };
+      }
       break;
     case 'geometry.copy': {
       const source = structuredClone(

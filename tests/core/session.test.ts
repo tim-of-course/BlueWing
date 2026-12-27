@@ -665,12 +665,12 @@ void test('branch edits omit persistence and result clones while retaining histo
   assert.equal(session.project.name, 'Original');
   assert.equal(
     await countProjectClones(() => branch({ name: 'history.undo' })),
-    1,
+    0,
   );
   assert.equal(head.project.name, 'Original');
   assert.equal(
     await countProjectClones(() => branch({ name: 'history.redo' })),
-    1,
+    0,
   );
   assert.equal(head.project.name, 'Branch edit');
   await branch({
@@ -779,8 +779,8 @@ void test('rename history skips unchanged records and extension snapshots', asyn
   }
   assert.equal(comparisons, 0);
   assert.equal(reviewCopies, 0);
-  // Full validation resolves construction once, then again to validate review.
-  assert.equal(constructionCopies, 2);
+  // Construction and review validation share the same resolved applications.
+  assert.equal(constructionCopies, 1);
   await session.dispatch(request(session, { name: 'history.undo' }));
   assert.deepEqual(session.project.construction, initial.construction);
   assert.deepEqual(session.project.review, initial.review);

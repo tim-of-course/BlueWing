@@ -5,6 +5,7 @@ import { ProjectSession } from '../../src/core/session';
 import { executeCommand } from '../../src/core/commands';
 import { generateConstruction } from '../../src/core/construction';
 import { resolveConstruction } from '../../src/core/applied-assemblies';
+import { createLibrary } from '../../src/core/assemblies';
 import { inspectReview, reviewFingerprint } from '../../src/core/review';
 import { exportConstruction } from '../../src/core/detailed-commands';
 import type { CommandCall } from '../../src/core/types';
@@ -55,6 +56,49 @@ function fixture() {
   };
   return { session, call, wall, saves };
 }
+
+void test('read-only wall validation reuses defaults but editing isolates every application', () => {
+  const project = fixture().session.project;
+  const steel = createLibrary().assemblies['steel-wall'];
+  const line = project.geometries.g;
+  assert.ok(steel?.wallTemplate && line);
+  project.recipes[steel.id] = steel;
+  project.geometries.b = { ...structuredClone(line), id: 'b' };
+  project.geometries.c = { ...structuredClone(line), id: 'c' };
+  project.groups.walls = {
+    id: 'walls',
+    name: 'Partitions',
+    geometryIds: ['g', 'b', 'c'],
+  };
+  project.assignments.a = {
+    id: 'a',
+    groupId: 'walls',
+    recipeId: steel.id,
+    inputs: {},
+    allowances: {},
+    wallOverrides: { height: 9 },
+    geometryDetails: {
+      c: { wall: { height: 10, stud: { materialId: 'alternate' } } },
+    },
+  };
+  const read = resolveConstruction(project, 'read').walls;
+  const edit = resolveConstruction(project).walls;
+  assert.deepEqual(read, edit);
+  const first = edit['a/g'];
+  assert.ok(first);
+  assert.equal(first.height, 9);
+  const custom = read['a/c'];
+  assert.ok(custom);
+  assert.equal(custom.height, 10);
+  assert.equal(custom.stud.materialId, 'alternate');
+  assert.equal(read['a/g']?.stud, read['a/b']?.stud);
+  first.stud.materialId = 'changed';
+  assert.equal(
+    edit['a/b']?.stud.materialId,
+    steel.wallTemplate.stud.materialId,
+  );
+  assert.deepEqual(resolveConstruction(project).walls, read);
+});
 
 void test('construction commands save, preview, undo and redo without changing authored plan coordinates', async () => {
   const { session, call, wall, saves } = fixture();
