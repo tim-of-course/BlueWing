@@ -517,6 +517,60 @@ void test('copy/delete, failed saves, batch preview and undo/redo stay atomic in
   );
 });
 
+void test('sheet deletion preserves survivor order in overlapping groups and keeps empty groups', async () => {
+  const f = fixture();
+  const { sheets, geometries } = f.session.project;
+  await f.call({
+    name: 'sheet.put',
+    payload: { ...required(sheets.s), id: 'detail', pageIndex: 1 },
+  });
+  for (const id of ['a', 'b', 'c'])
+    await f.call({
+      name: 'geometry.put',
+      payload: {
+        ...required(geometries.g),
+        id,
+        sheetId: id === 'c' ? 's' : 'detail',
+      },
+    });
+  for (const [id, geometryIds] of Object.entries({
+    group: ['a', 'g', 'b', 'c'],
+    reverse: ['c', 'b', 'g', 'a'],
+    detail: ['b', 'a'],
+    empty: [],
+  }))
+    await f.call({ name: 'group.put', payload: { id, name: id, geometryIds } });
+
+  const before = f.session.project;
+  await f.call({ name: 'sheet.delete', payload: { id: 'detail' } });
+  const after = f.session.project;
+  assert.deepEqual(Object.keys(after.geometries), ['g', 'c']);
+  assert.deepEqual(after.groups.group?.geometryIds, ['g', 'c']);
+  assert.deepEqual(after.groups.reverse?.geometryIds, ['c', 'g']);
+  assert.deepEqual(after.groups.detail?.geometryIds, []);
+  assert.deepEqual(after.groups.empty?.geometryIds, []);
+  await f.call({ name: 'history.undo' });
+  assert.deepEqual(f.session.project.groups, before.groups);
+  assert.deepEqual(f.session.project.geometries, before.geometries);
+  await f.call({ name: 'history.redo' });
+  assert.deepEqual(f.session.project.groups, after.groups);
+  assert.deepEqual(f.session.project.geometries, after.geometries);
+});
+
+void test('shared sheet deletion leaves all work intact when a change order owns a trace', async () => {
+  const f = fixture();
+  await f.create();
+  await f.copy();
+  const before = f.session.project;
+  const history = f.session.history;
+  await assert.rejects(
+    f.call({ name: 'sheet.delete', payload: { id: 's' } }),
+    /Remove takeoff work before deleting a shared sheet/,
+  );
+  assert.deepEqual(f.session.project, before);
+  assert.deepEqual(f.session.history, history);
+});
+
 void test('deleting a shared sheet prunes phase and change order references and undo restores them', async () => {
   const f = fixture();
   const sheet = {
