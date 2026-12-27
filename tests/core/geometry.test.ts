@@ -161,3 +161,29 @@ void test('projects own fresh starter recipe copies and stable UUID identity', (
   assert.equal(a.formatVersion, 10);
   assert.equal(a.revision, 0);
 });
+
+void test('dense outlines reject crossings and touching vertices in original error order', () => {
+  const { area } = fixture();
+  const check =
+    (...vertices: [number, number][]) =>
+    () => {
+      area.points = [
+        ...vertices.map(([x, y]) => ({ x, y })),
+        { x: 64, y: 4 },
+        ...Array.from({ length: 65 }, (_, i) => ({ x: 64 - i, y: 0 })),
+      ];
+      validateGeometry(area);
+    };
+  const crossing = { message: 'Area polygon must not intersect itself' };
+  assert.doesNotThrow(check([0, 4], [4, 8]));
+  assert.throws(check([0, 4], [4, 8], [0, 8], [4, 4]), crossing);
+  assert.throws(
+    check([0, 4], [2, 6], [1, 8], [3, 8], [2, 6], [6, 5]),
+    crossing,
+  );
+  // Backtracking at the first vertex takes precedence over a later crossing.
+  assert.throws(check([0, 4], [0, 2], [4, 8], [0, 8], [4, 4]), {
+    message: 'Area edges overlap',
+  });
+  assert.throws(check([0, 4], [4, 8], [0, 8], [4, 4], [2, 6]), crossing);
+});
