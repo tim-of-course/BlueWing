@@ -5,6 +5,7 @@ import {
 import type { CommandCall, Project, Takeoff } from './types';
 import type { CommandDefinition } from './commands';
 import { newId } from './geometry';
+import { sameValue } from './merge';
 import type { WallCondition } from './construction-types';
 
 export const ownedCollections = [
@@ -82,11 +83,25 @@ export function takeoffProject(
   }
   return view;
 }
-export function mergeTakeoff(
-  project: Project,
-  view: Project,
-  before: Project,
-): void {
+const mergedFields = new Set<string>([
+  ...ownedCollections,
+  'takeoffId',
+  'construction',
+  'review',
+  'sheets',
+]);
+
+export function mergeTakeoff(project: Project, view: Project): void {
+  // Shared fields must still match the root. Never silently discard a
+  // new field or a replacement that this merge doesn't know how to apply.
+  for (const key of new Set([...Object.keys(project), ...Object.keys(view)])) {
+    if (
+      !mergedFields.has(key) &&
+      (Object.hasOwn(project, key) !== Object.hasOwn(view, key) ||
+        !sameValue(Reflect.get(project, key), Reflect.get(view, key)))
+    )
+      throw new Error(`Unsupported takeoff field change: ${key}`);
+  }
   const id = required(view.takeoffId);
   const takeoff = requireTakeoff(project, id);
   const fallbackOwner = mainId(project);
@@ -99,21 +114,26 @@ export function mergeTakeoff(
       continue;
     }
     const owners = collectionOwners(project, collection);
-    for (const key of Object.keys(before[collection]))
-      if (!view[collection][key])
+    for (const key of Object.keys(project[collection]))
+      if ((owners.get(key) ?? fallbackOwner) === id && !view[collection][key])
         Reflect.deleteProperty(project[collection], key);
     for (const [key, value] of Object.entries(
       view[collection] as Record<string, object>,
     )) {
       if (project[collection][key] && (owners.get(key) ?? fallbackOwner) !== id)
         throw new Error('Entity belongs to another takeoff');
-      Object.assign(project[collection], { [key]: value });
+      if (project[collection][key] !== value)
+        Object.assign(project[collection], { [key]: value });
     }
     // The absence of an owner already means Main. Listing every Main ID here
     // would turn one trace into a project-sized edit in history and on the wire.
     if (id === fallbackOwner) Reflect.deleteProperty(takeoff.owned, collection);
     else takeoff.owned[collection] = Object.keys(view[collection]);
   }
+  mergeExtensions(project, view, takeoff);
+}
+
+function mergeExtensions(project: Project, view: Project, takeoff: Takeoff) {
   project.sheets = view.sheets;
   if (takeoff.kind === 'main') {
     if (view.construction) project.construction = view.construction;
@@ -127,6 +147,43 @@ export function mergeTakeoff(
     else delete takeoff.review;
   }
 }
+
+/** Only defer a merge when the command cannot delete records or introduce
+ * an unchecked ID. Other commands merge at their own child index, preserving
+ * collision errors and insertion order across deletes and recreations. */
+export function canDeferMerge(
+  project: Project,
+  view: Project,
+  call: CommandCall,
+) {
+  const put = (collection: (typeof ownedCollections)[number]) => {
+    const { id } = call.payload as { id: string };
+    return !project[collection][id] || Object.hasOwn(view[collection], id);
+  };
+  switch (call.name) {
+    case 'geometry.put':
+      return put('geometries');
+    case 'group.put':
+      return put('groups');
+    case 'recipe.put':
+    case 'assembly.put':
+      return put('recipes');
+    case 'assignment.put':
+      return put('assignments');
+    case 'geometry.move':
+    case 'group.members':
+    case 'group.updateMembers':
+    case 'sheet.calibrate':
+    case 'sheet.scale':
+    case 'construction.alignment.put':
+    case 'construction.alignment.match':
+    case 'construction.alignment.delete':
+      return true;
+    default:
+      return false;
+  }
+}
+
 const str = { type: 'string' as const };
 type TakeoffExample = [
   name: string,
@@ -277,7 +334,7 @@ export function manageTakeoff(project: Project, call: CommandCall): unknown {
   if (source.takeoffId === destination.id)
     throw new Error('Copy requires a different destination takeoff');
   const target = takeoffProject(project, destination.id);
-  const before = structuredClone(target);
+  const existingLevels = Object.values(target.construction?.levels ?? {});
   const direction = (p.direction ?? 'add') as 'add' | 'deduct';
   if (direction === 'deduct' && destination.kind !== 'change-order')
     throw new Error('Only change orders can deduct');
@@ -321,7 +378,7 @@ export function manageTakeoff(project: Project, call: CommandCall): unknown {
     if (settings?.levelId) {
       const level = required(source.construction?.levels[settings.levelId]);
       const levels = context().levels;
-      const existing = Object.values(before.construction?.levels ?? {}).find(
+      const existing = existingLevels.find(
         (item) =>
           item.name === level.name && item.elevation === level.elevation,
       );
@@ -393,7 +450,7 @@ export function manageTakeoff(project: Project, call: CommandCall): unknown {
     } else records[remap(placement.id)] = copyRecord(placement);
   }
   Object.assign(ids, reusedContextIds);
-  mergeTakeoff(project, target, before);
+  mergeTakeoff(project, target);
   (destination.copies ??= []).push({
     sourceTakeoffId: required(source.takeoffId),
     sourceRevision: project.revision,

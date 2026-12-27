@@ -1,6 +1,7 @@
 import {
   commandRegistry,
   executeCommandOnDraft,
+  usesTakeoffView,
   validateCommand,
   validatePayload,
   validateProject,
@@ -22,7 +23,12 @@ import {
 } from './merge';
 import { quantityChanges } from './quantity-changes';
 import { unpackRevision, type JournalChange } from './membership-delta';
-import { mainId, takeoffProject } from './takeoffs';
+import {
+  canDeferMerge,
+  mainId,
+  mergeTakeoff,
+  takeoffProject,
+} from './takeoffs';
 import type {
   BranchInfo,
   BranchWrite,
@@ -1118,26 +1124,53 @@ export class ProjectSession {
         ? this.#takeoffCalculations.get(request.takeoffId ?? '')
         : this.#calculation;
     let calculationChanged = false;
+    let view: Project | undefined;
+    let dirty = false;
+    const flush = () => {
+      if (dirty && view) mergeTakeoff(next, view);
+      dirty = false;
+      view = undefined;
+    };
     const readCalculation = () =>
       (calculation ??= calculateSnapshot(
-        takeoffProject(next, request.takeoffId),
+        view ?? takeoffProject(next, request.takeoffId),
       ));
     const execute = (call: CommandCall, validateResult: boolean) => {
+      const { mutates } = validateCommand(call);
+      if (!validateResult) {
+        // These reports include ownership lists from the merged project.
+        if (
+          !usesTakeoffView(call) ||
+          [
+            'takeoff.inspect',
+            'construction.inspect',
+            'construction.export',
+          ].includes(call.name)
+        )
+          flush();
+        else view ??= takeoffProject(next, call.takeoffId);
+      }
+      const defer = view && mutates && canDeferMerge(next, view, call);
       if (
         (!calculationChanged || calculation) &&
-        validateCommand(call).mutates &&
-        changesCalculation(next, call, calculationChanged)
+        mutates &&
+        changesCalculation(view ?? next, call, calculationChanged)
       ) {
         calculationChanged = true;
         calculation = undefined;
       }
-      return executeCommandOnDraft(
-        next,
+      const result = executeCommandOnDraft(
+        view ?? next,
         call,
         validateResult,
         readCalculation,
         request.origin,
       );
+      if (result.changed && view) {
+        dirty = true;
+        if (!defer) flush();
+      }
+      return result;
     };
     const run = (): { changed: boolean; data: unknown } => {
       if (request.name === 'batch' || preview) {
@@ -1177,6 +1210,7 @@ export class ProjectSession {
             );
           }
         }
+        flush();
         validateProject(next);
         return { changed, data: results };
       }
