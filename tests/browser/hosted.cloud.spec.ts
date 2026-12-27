@@ -79,9 +79,10 @@ test('signed-in editor, browser device, MCP, live sync and reopen share the same
     .getByRole('button', { name: 'AI Page Naming', exact: true })
     .click();
   const naming = page.getByRole('dialog', { name: 'AI Page Naming' });
-  await expect(naming.getByLabel('AI page naming task')).toHaveValue(
-    /sheet_titles/,
-  );
+  const task = naming.getByLabel('AI page naming task');
+  await expect(task).toHaveValue(/project_list.*sheet_titles/s);
+  await expect(task).toHaveValue(/read-only.*canEdit.*project_edit/s);
+  await expect(task).toHaveValue(/canPropose.*work_start.*work_edit.*workId/s);
   await naming.getByRole('button', { name: 'Close', exact: true }).click();
   await page.getByRole('button', { name: 'Cloud · Live' }).click();
   const modal = page.getByRole('dialog', { name: 'Cloud workspace' });
