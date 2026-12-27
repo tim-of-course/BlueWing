@@ -19,6 +19,7 @@ import {
   type SheetAnnotation,
 } from './annotations';
 import { searchNotes } from './notes';
+import { isAcceptedGeometry } from './accepted-geometry';
 import type {
   Assignment,
   CommandCall,
@@ -955,6 +956,8 @@ export function validatePayload(
       if (!Object.hasOwn(item, key))
         throw new Error(`${path}.${key} is required`);
     for (const [key, entry] of Object.entries(item)) {
+      if (schema.additionalProperties === geometry && isAcceptedGeometry(entry))
+        continue;
       const child = schema.properties?.[key];
       if (child) validatePayload(child, entry, `${path}.${key}`);
       else if (schema.additionalProperties === false)
@@ -1199,7 +1202,8 @@ export function validateProject(
   )
     throw new Error('Exactly one Main takeoff is required');
   if (project.takeoffId === undefined) {
-    for (const [id, takeoff] of Object.entries(project.takeoffs)) {
+    const takeoffs = Object.entries(project.takeoffs);
+    for (const [id, takeoff] of takeoffs) {
       if (
         takeoff.id !== id ||
         !id ||
@@ -1212,7 +1216,11 @@ export function validateProject(
         takeoff.mainTakeoffId !== mainId(project)
       )
         throw new Error('Change order must reference Main');
-      validateTakeoffView(takeoffProject(project, id));
+      validateTakeoffView(
+        takeoffs.length === 1
+          ? { ...project, takeoffId: id }
+          : takeoffProject(project, id),
+      );
     }
     for (const collection of ownedCollections) {
       const ids = Object.values(project.takeoffs).flatMap(
@@ -1266,7 +1274,7 @@ function validateTakeoffView(project: Project): void {
   }
   for (const entry of Object.values(project.geometries)) {
     requireEntity(project.sheets, entry.sheetId, 'Sheet');
-    validateGeometry(entry);
+    if (!isAcceptedGeometry(entry)) validateGeometry(entry);
   }
   for (const entry of Object.values(project.groups)) {
     checkAnnotationColor(entry.color);
@@ -1408,8 +1416,15 @@ export function executeCommandOnDraft(
   validateResult = true,
   calculation: () => CalculationSnapshot = () =>
     calculateProject(takeoffProject(next, call.takeoffId)),
-  origin = 'ui',
-  deletedGeometryIds?: Set<string>,
+  {
+    origin = 'ui',
+    deletedGeometryIds,
+    shareMainMaps = false,
+  }: {
+    origin?: string;
+    deletedGeometryIds?: Set<string>;
+    shareMainMaps?: boolean;
+  } = {},
 ): { project: Project; data: unknown; changed: boolean } {
   const definition = validateCommand(call);
   if (!next.takeoffId) {
@@ -1423,7 +1438,11 @@ export function executeCommandOnDraft(
       };
     }
     if (usesTakeoffView(call)) {
-      const view = takeoffProject(next, call.takeoffId ?? mainId(next));
+      const view = takeoffProject(
+        next,
+        call.takeoffId ?? mainId(next),
+        shareMainMaps,
+      );
       if (!definition.mutates) {
         const result = executeCommandOnDraft(
           view,
@@ -1824,7 +1843,11 @@ export function executeCommandOnDraft(
     )
       pruneObjectInputs(next);
   }
-  if (definition.mutates && !next.takeoffId)
+  if (
+    definition.mutates &&
+    !next.takeoffId &&
+    !(call.name === 'project.rename' && Object.isFrozen(next.takeoffs))
+  )
     for (const takeoff of Object.values(next.takeoffs))
       for (const collection of ownedCollections)
         if (takeoff.owned[collection])

@@ -8,10 +8,12 @@ import {
   validateProject,
 } from './commands';
 import { emptyConstructionContext } from './applied-assemblies';
+import { rememberGeometry } from './accepted-geometry';
 import { constructionSchema, reviewSchema } from './detailed-commands';
 import { emptyReview } from './review';
 import {
   calculateSnapshot,
+  freeze,
   changesCalculation,
   type CalculationSnapshot,
 } from './calculation-state';
@@ -28,6 +30,7 @@ import {
   canDeferMerge,
   mainId,
   mergeTakeoff,
+  required,
   takeoffProject,
 } from './takeoffs';
 import type {
@@ -386,12 +389,56 @@ function applyNested(
     }
   }
 }
+// The UI wraps a new ungrouped path in a one-command batch.
+function isGeometryEdit(request: CommandCall): boolean {
+  if (request.name === 'geometry.move') return true;
+  let call = request;
+  if (request.name === 'batch') {
+    const { commands } = request.payload as { commands: CommandCall[] };
+    if (commands.length !== 1 || !commands[0]) return false;
+    call = commands[0];
+  }
+  return (
+    call.name === 'geometry.put' &&
+    (call.payload as { kind?: string } | undefined)?.kind === 'path'
+  );
+}
+
+// put replaces its record. move edits points in place. mergeTakeoff also
+// replaces the Main ownership lists, even for edits to existing paths.
+function geometryDraft(project: Project, call: CommandCall): Project {
+  const move = call.name === 'geometry.move';
+  const geometries = { ...project.geometries };
+  if (move)
+    for (const id of new Set((call.payload as { ids: string[] }).ids))
+      if (Object.hasOwn(geometries, id))
+        geometries[id] = structuredClone(required(geometries[id]));
+  const takeoffs = { ...project.takeoffs };
+  const main = required(takeoffs[mainId(project)]);
+  takeoffs[main.id] = { ...main, owned: { ...main.owned } };
+  return { ...project, geometries, takeoffs };
+}
+
 function restore(
   project: Project,
   changes: Changes,
   direction: 'before' | 'after',
+  share = false,
 ): Project {
-  const next = structuredClone(project);
+  // Nested restoration writes through the extension maps.
+  const simple =
+    share &&
+    !changes.construction &&
+    !changes.review &&
+    changes.records.every(
+      (row) =>
+        !row.nested &&
+        (row.collection !== 'takeoffs' || (row.before && row.after)),
+    );
+  const next = simple ? { ...project } : structuredClone(project);
+  if (simple)
+    for (const key of new Set(changes.records.map((row) => row.collection)))
+      Object.assign(next, { [key]: { ...project[key] } });
   applyChanges(next, changes, direction);
   return next;
 }
@@ -737,12 +784,29 @@ export class ProjectSession {
     historyLimit = 50,
     validate = true,
   ) {
-    if (validate) validateProject(project);
+    try {
+      this.#project = structuredClone(project);
+      freeze(this.#project);
+    } catch (error) {
+      // Preserve schema errors for malformed inputs we cannot clone or freeze.
+      if (validate) validateProject(project);
+      throw error;
+    }
+    if (validate) validateProject(this.#project);
     if (!Number.isInteger(historyLimit) || historyLimit < 0)
       throw new Error('History limit must be a nonnegative integer');
-    this.#project = structuredClone(project);
+    if (validate) rememberGeometry(this.#project);
     this.#persistence = persistence;
     this.#historyLimit = historyLimit;
+  }
+
+  /** Internal UI snapshot. Public readers receive detached projects. */
+  workspaceView(id = this.mainTakeoffId): Readonly<Project> {
+    const project = this.#project;
+    if (!this.hasTakeoff(id)) id = this.mainTakeoffId;
+    const view = takeoffProject(project, id, true);
+    freeze(view);
+    return view;
   }
 
   get project(): Project {
@@ -817,6 +881,8 @@ export class ProjectSession {
       }
     }
     if (next.revision <= this.#project.revision) return;
+    // Hosted commits bypass #save. Keep their accepted UI views immutable too.
+    freeze(next);
     this.#project = next;
     this.#calculation = undefined;
     this.#takeoffCalculations.clear();
@@ -1141,6 +1207,12 @@ export class ProjectSession {
       (calculation ??= calculateSnapshot(
         view ?? takeoffProject(next, request.takeoffId),
       ));
+    const singleMain =
+      !base &&
+      !scoped &&
+      this.#persistence !== memory &&
+      Object.keys(next.takeoffs).length === 1;
+    const sharedGeometry = singleMain && isGeometryEdit(request);
     const execute = (
       call: CommandCall,
       validateResult: boolean,
@@ -1158,7 +1230,7 @@ export class ProjectSession {
           ].includes(call.name)
         )
           flush();
-        else view ??= takeoffProject(next, call.takeoffId);
+        else view ??= takeoffProject(next, call.takeoffId, sharedGeometry);
       }
       const defer =
         deferDelete || (view && mutates && canDeferMerge(next, view, call));
@@ -1175,8 +1247,11 @@ export class ProjectSession {
         call,
         validateResult,
         readCalculation,
-        request.origin,
-        deferDelete ? deleted : undefined,
+        {
+          origin: request.origin ?? 'ui',
+          ...(deferDelete && { deletedGeometryIds: deleted }),
+          shareMainMaps: sharedGeometry,
+        },
       );
       if (result.changed && view) {
         dirty = true;
@@ -1185,10 +1260,13 @@ export class ProjectSession {
       return result;
     };
     const run = (): { changed: boolean; data: unknown } => {
+      // Rename writes only the root. Other commands need a private draft.
+      if (sharedGeometry) next = geometryDraft(next, request);
+      else if (request.name === 'project.rename') next = { ...next };
+      else if (definition.mutates || preview) next = structuredClone(next);
       if (request.name === 'batch' || preview) {
-        next = structuredClone(next);
-        let changed = false;
         const payload = request.payload as { commands: CommandCall[] };
+        let changed = false;
         const results: unknown[] = [];
         for (const [index, call] of payload.commands.entries()) {
           try {
@@ -1238,13 +1316,6 @@ export class ProjectSession {
         flush();
         validateProject(next);
         return { changed, data: results };
-      }
-      if (definition.mutates) {
-        // Rename changes only top-level metadata; the other records stay private.
-        next =
-          request.name === 'project.rename'
-            ? { ...next }
-            : structuredClone(next);
       }
       const result = execute(request, true);
       return { changed: result.changed, data: result.data };
@@ -1313,6 +1384,9 @@ export class ProjectSession {
       return [next, { data, changed, preview: false }];
     }
 
+    // Merging a path refreshes ownership even when no membership changed.
+    if (sharedGeometry && sameValue(next.takeoffs, this.#project.takeoffs))
+      next.takeoffs = this.#project.takeoffs;
     const entry =
       this.#historyLimit > 0
         ? difference(
@@ -1368,7 +1442,13 @@ export class ProjectSession {
     const destination = undo ? this.#redo : this.#undo;
     const entry = source.at(-1);
     if (!entry) throw new Error(undo ? 'Nothing to undo' : 'Nothing to redo');
-    const next = restore(this.#project, entry, undo ? 'before' : 'after');
+    const next = restore(
+      this.#project,
+      entry,
+      undo ? 'before' : 'after',
+      this.#persistence !== memory &&
+        Object.keys(this.#project.takeoffs).length === 1,
+    );
     validateProject(next);
     await this.#save(next, entry, entry.calculationChanged);
     source.pop();
@@ -1393,10 +1473,12 @@ export class ProjectSession {
     branches?: BranchWrite[],
   ): Promise<void> {
     next.revision = this.#project.revision + 1;
+    freeze(next);
     if (this.#persistence !== memory) {
       // Keep accepted state and history isolated from the adapter.
-      const previous = this.project;
-      const copy = structuredClone(next);
+      const shared = this.#persistence.acceptsFrozenProjects;
+      const previous = shared ? this.#project : this.project;
+      const copy = shared ? next : structuredClone(next);
       if (next.takeoffId === undefined)
         validatedSaves.set(copy, this.#persistence);
       storageSaves.set(copy, {
@@ -1416,6 +1498,7 @@ export class ProjectSession {
         storageSaves.delete(copy);
       }
     }
+    if (next.geometries !== this.#project.geometries) rememberGeometry(next);
     this.#project = next;
     // A reader may have warmed the accepted cache while persistence was pending.
     if (calculationChanged) this.#takeoffCalculations.clear();

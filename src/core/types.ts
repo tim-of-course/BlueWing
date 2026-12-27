@@ -336,6 +336,8 @@ export interface BranchWrite {
   checkpoint: object | null;
 }
 export interface PersistencePort {
+  /** Opt in only for save implementations that read immutable session records. */
+  readonly acceptsFrozenProjects?: boolean;
   /** Branch writes, when present, commit in the same transaction. */
   save(
     previousProject: Project,

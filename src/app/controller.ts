@@ -30,6 +30,7 @@ import { geometryMatchesCategories } from '../core/categories';
 import type { CategoryFilter } from '../core/categories';
 import {
   readVisibility,
+  sameVisibilityInputs,
   visibleCategoryTags,
   visibleDrawingIds,
   type DrawingVisibility,
@@ -235,13 +236,18 @@ export function createWorkspace(
     )
       setCategoryFilter(undefined);
   }
+  const visibilityProject = createMemo(() => project(), {
+    name: 'workspace.visibilityProject',
+    equals: sameVisibilityInputs,
+  });
   const visibleGeometryIds = createMemo(
-    () => visibleDrawingIds(project(), visibility(), categoryFilter()),
+    () =>
+      visibleDrawingIds(visibilityProject(), visibility(), categoryFilter()),
     { name: 'workspace.visibleDrawing' },
   );
   const visibleTags = createMemo(
     () => {
-      const current = project();
+      const current = visibilityProject();
       return current ? visibleCategoryTags(current, visibility()) : {};
     },
     {
@@ -387,7 +393,8 @@ export function createWorkspace(
         (session ? app.activeTakeoffId : undefined) === publishedTakeoffId
       )
         return;
-      const current = app.project;
+      const current =
+        session?.workspaceView(app.activeTakeoffId ?? undefined) ?? null;
       publishedSession = session;
       publishedRevision = revision;
       const switchedTakeoff = publishedTakeoffId !== current?.takeoffId;

@@ -9,7 +9,7 @@ type Immutable<T> = T extends object
 export type CalculationSnapshot = Immutable<CalculationResult>;
 export type ConstructionSnapshot = CalculationSnapshot['model'];
 
-function freeze<T>(value: T): Immutable<T> {
+export function freeze<T>(value: T): Immutable<T> {
   if (value && typeof value === 'object' && !Object.isFrozen(value)) {
     Object.freeze(value);
     for (const child of Object.values(value)) freeze(child);

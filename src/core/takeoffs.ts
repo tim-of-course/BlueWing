@@ -56,6 +56,7 @@ function collectionOwners(
 export function takeoffProject(
   project: Project,
   id = project.takeoffId ?? mainId(project),
+  shareMainMaps = false,
 ): Project {
   const takeoff = requireTakeoff(project, id);
   if (project.takeoffId === id) return project;
@@ -63,6 +64,14 @@ export function takeoffProject(
     ...project,
     takeoffId: id,
   };
+  // A sole Main owns even unlisted records. Only read-only consumers and
+  // drafts that already own their write set may share the collection maps.
+  if (
+    shareMainMaps &&
+    takeoff.kind === 'main' &&
+    Object.keys(project.takeoffs).length === 1
+  )
+    return view;
   const fallbackOwner = mainId(project);
   for (const collection of ownedCollections) {
     const owners = collectionOwners(project, collection);
