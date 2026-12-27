@@ -239,6 +239,22 @@ A queue coordinates agents that your client starts. It does not start new models
 - **Recovery** keeps the live estimate in place. In **Projects**, the owner can choose **Recover an earlier revision**, enter the revision and select **Open as copy** or download it. Editors can copy the current saved revision. Each hosted copy gets an independent project ID and starts at revision 0. Its PDFs count once against the organization allowance even across multiple copies. A `.bluewing` download includes the PDF bytes, so save a separate backup outside the service. Chat, pending work, undo and connection keys stay behind. The organization library stays with the organization.
 - **Independent exports** let an owner [save every project and the shared library](../cloud/README.md#keep-an-independent-organization-copy) in one command. The files include the source PDFs. Verify them offline, restore an estimate through **Import .bluewing** and check the library revision before any organization-wide restore. An export captures one saved revision per project. Keep it in a private location outside the service.
 
+## Local performance after integrating the desktop changes
+
+Twelve agents edited independent drafts of the same 3,000-wall project. They each sent three batches of eight traces, then submitted their drafts together. The biggest saving came from sharing unchanged drawing records across edits and reads. Single-takeoff MCP batches can now use the same optimization as the editor. Membership edits still isolate related records, and validation shares identical assembly settings only while reading them.
+
+| Local Wrangler operation            |   Before | Integrated |
+| ----------------------------------- | -------: | ---------: |
+| Read all drafts and save 36 batches | 2,321 ms |   1,243 ms |
+| Median batch save                   |   522 ms |     229 ms |
+| 95th percentile batch save          |   547 ms |     254 ms |
+| Merge 12 proposals                  |   662 ms |     489 ms |
+| First estimate of 84,000 pieces     |   721 ms |     754 ms |
+
+Each column gives medians from eight runs of [the sustained MCP test](../cloud/tests/sustained.mjs), rounded to the nearest millisecond. Save times fall inside the read and save interval. All runs accepted all 12 proposals and added exactly 288 traces. Every estimate was complete. Estimate times varied with startup and machine load, with no consistent improvement. These local results do not predict Cloudflare billing or internet latency.
+
+To reproduce, use the [local pilot setup](../cloud/README.md#run-against-local-storage) and run `bun scripts/heavy.ts -- node cloud/tests/sustained.mjs` with `BLUEWING_AGENTS=12`, `BLUEWING_ROUNDS=3`, `BLUEWING_WALLS=3000` and `BLUEWING_LENGTH=484`. Compare the Worker and renderer at `b6a43f0` and `d2a3a0f`. Run each build twice per fresh start of both processes, with a new project each time. Alternate which build goes first for four pairs of starts.
+
 ## What we measured
 
 These are individual end-to-end runs from the development computer to the public Cloudflare deployment on December 26. They use synthetic projects in a separate verification organization. Timings include variable network, startup and queue delays. They are neither billing measurements nor service guarantees.
