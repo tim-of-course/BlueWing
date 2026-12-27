@@ -18,6 +18,20 @@ node cloud/scripts/build.mjs
 
 The script builds the renderer and invokes the [guarded browser build](../README.md#verify). The publishable directory is `cloud/build/site`. It contains the hosted UI, response headers and helper zip. Keep owner keys, D1 bootstrap SQL and local Wrangler state outside it. Build again after modifying client or engine code. A Worker-only change can use the existing site.
 
+## Connect T3 and other stdio clients
+
+The [stdio adapter](scripts/mcp-stdio.mjs) uses the same MCP SDK as the pilot. It forwards requests to Bluewing over HTTPS. It starts no listener, renderer or model. A running device helper for the same Bluewing member and project can still supply compute.
+
+1. Open a test project. Under **Cloud → Agents**, issue a **Propose changes** connection key scoped to that project. Keep the organization login key out of MCP.
+2. Store a JSON object with the fields `url` (the full HTTPS endpoint ending in `/mcp`) and `token` (the connection key without the Bearer prefix) in a private, user-only file outside the checkout. This file contains the raw key.
+3. From the repository root, run `bun build cloud/scripts/mcp-stdio.mjs --target=node --outfile=tmp/bluewing-t3-stdio.mjs`. Copy the bundle to a stable folder outside the worktree.
+4. In T3, add a command MCP server named `bluewing` for the intended project. Use the absolute path to Node as the command. Pass the absolute bundle and JSON paths as two arguments. Every new thread in that T3 project can use this grant.
+5. Open a new thread and ask it to call `project_list`, check its scope, and inspect a small plan region. Use **Cloud → Agents → Review agent drafts** to check an agent's proposal before applying it.
+
+Revoke the key in **Cloud → Agents** to stop access. Rotate it by replacing the private file and starting a fresh thread. Each adapter reads its configuration once at startup. For local development only, an HTTP loopback endpoint is also supported.
+
+Run `node cloud/tests/stdio.mjs` against a test deployment to verify tool discovery, a concurrent image and project request, proposal permissions and revocation. An optional argument selects a compiled bundle. This check creates a QA project.
+
 ## Run against local storage
 
 Start at the repo root. Initialize D1 once. Keep generated login files private. For local Wrangler, the directory and database name must match the ones used at provisioning.
