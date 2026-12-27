@@ -1,5 +1,9 @@
 import { defineConfig, devices } from '@playwright/test';
 
+// Playwright's failure context includes form values even for password inputs.
+// Keep organization keys out of the page snapshot as well as traces and PNGs.
+process.env.PLAYWRIGHT_NO_COPY_PROMPT = '1';
+
 const origin = new URL(process.env.BLUEWING_URL ?? 'http://127.0.0.1:8797');
 if (
   origin.hostname !== '127.0.0.1' &&
