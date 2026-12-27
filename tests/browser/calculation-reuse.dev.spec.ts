@@ -1,11 +1,12 @@
 import { writeFile } from 'node:fs/promises';
-import { expect, test } from '@playwright/test';
+import { expect, test, type Page } from '@playwright/test';
 import { captureBrowserArtifact } from '@solidjs/diagnostics/playwright';
 import { expectNoDiagnostics, expectNoSilentHolds } from '@solidjs/diagnostics';
 import type { CalculationSnapshot } from '../../src/core/calculation-state';
 import type { Project } from '../../src/core/types';
 import { captureErrors, cli, mutate, startWingmanProject } from './wingman';
-import { drawWall } from './takeoff';
+import { moveTo } from './selection';
+import { drawWall, pagePoint } from './takeoff';
 
 declare global {
   interface Window {
@@ -21,15 +22,13 @@ declare global {
   }
 }
 
-test('UI, CLI reports and camera renders share one calculation and metadata retains 3D models', async ({
-  page,
-}, info) => {
+async function setup(page: Page) {
   const errors = await captureErrors(page);
   // Inspect the navigator, drawing and live Wingman preview throughout the same calculation.
   await page.setViewportSize({ width: 1760, height: 720 });
   await startWingmanProject(page, true);
   await drawWall(page);
-  let project = (await cli<Project>(page, 'project.inspect')).response.data;
+  const project = (await cli<Project>(page, 'project.inspect')).response.data;
   const geometry = Object.values(project.geometries)[0];
   const sheet = Object.values(project.sheets)[0];
   if (!geometry || !sheet) throw new Error('Missing trace');
@@ -95,8 +94,11 @@ test('UI, CLI reports and camera renders share one calculation and metadata reta
   await expect(
     page.getByRole('complementary', { name: 'Wingman' }),
   ).toBeHidden();
-  const accepted = await page.evaluateHandle(() => window.wingmanCalculation());
-  const parsing = await page.evaluateHandle(() => {
+  return { errors, geometry, sheet };
+}
+
+function watchCalculations(page: Page) {
+  return page.evaluateHandle(() => {
     // eslint-disable-next-line @typescript-eslint/unbound-method
     const original = String.prototype.slice;
     let parses = 0;
@@ -111,6 +113,92 @@ test('UI, CLI reports and camera renders share one calculation and metadata reta
       },
     };
   });
+}
+
+test('idle plan edits wait for the first visible reader or export', async ({
+  page,
+}) => {
+  const { errors, geometry } = await setup(page);
+  const select = page.getByRole('button', { name: 'Select (V)', exact: true });
+  await select.click();
+  await pagePoint(page, 180, 210);
+  await expect(page.getByText('0 selected', { exact: true })).toBeVisible();
+  const parsing = await watchCalculations(page);
+  const resize = async (feet: number) => {
+    await mutate(page, 'geometry.put', {
+      ...geometry,
+      points: [
+        { x: 72, y: 144 },
+        { x: 72 + feet * 12, y: 144 },
+      ],
+    });
+  };
+  const coldEdits = async (feet: number, expected: number) => {
+    await resize(feet - 1);
+    await resize(feet);
+    expect(await parsing.evaluate((probe) => probe.count())).toBe(expected);
+  };
+  await coldEdits(18, 0);
+  await moveTo(page, 180, 144);
+  await expect(
+    page.locator('.hover-popover .object-material-row'),
+  ).toContainText(["36'"]);
+  await moveTo(page, 180, 210);
+  await expect(page.locator('.hover-popover')).toBeHidden();
+  await coldEdits(19, 1);
+  await pagePoint(page, 180, 144);
+  await moveTo(page, 180, 210);
+  await expect(page.locator('.object-material-row')).toContainText(["38'"]);
+  await pagePoint(page, 180, 210);
+  await coldEdits(20, 2);
+  await page.getByRole('button', { name: 'Quantities', exact: true }).click();
+  await expect(
+    page.getByRole('table', { name: 'Material totals' }),
+  ).toContainText("40'");
+  await page.getByRole('button', { name: 'Drawing', exact: true }).click();
+  await coldEdits(21, 3);
+  const report = await cli<string>(page, 'quantities.export', {
+    format: 'json',
+  });
+  expect(JSON.parse(report.response.data)).toMatchObject({
+    outputs: expect.arrayContaining([
+      expect.objectContaining({ materialId: 'run', baseAmount: 42 }),
+    ]),
+  });
+  await coldEdits(24, 4);
+  await page.getByLabel('Workspace view', { exact: true }).selectOption('3d');
+  await expect(
+    page.getByRole('region', { name: '3D construction viewer' }),
+  ).toBeVisible();
+  await expect.poll(() => parsing.evaluate((probe) => probe.count())).toBe(5);
+  const pieces = await page.evaluate(
+    () => window.wingmanCalculation().model.pieces.length,
+  );
+  expect(pieces).toBeGreaterThan(0);
+  await expect(page.locator('.construction-status')).toContainText(
+    `${String(pieces)} objects shown`,
+  );
+  await expect(page.getByLabel('Drawing canvas', { exact: true })).toBeHidden();
+  await resize(23);
+  expect(await parsing.evaluate((probe) => probe.count())).toBe(6);
+  await expect(page.locator('.construction-status')).not.toContainText(
+    `${String(pieces)} objects shown`,
+  );
+  await page.getByLabel('Workspace view', { exact: true }).selectOption('plan');
+  await coldEdits(18, 6);
+  await parsing.evaluate((probe) => {
+    probe.dispose();
+  });
+  expect(errors).toEqual([]);
+});
+
+test('UI, CLI reports and camera renders share one calculation and metadata retains 3D models', async ({
+  page,
+}, info) => {
+  const { errors, geometry, sheet } = await setup(page);
+
+  const accepted = await page.evaluateHandle(() => window.wingmanCalculation());
+  const parsing = await watchCalculations(page);
   const { artifact } = await captureBrowserArtifact(
     page,
     async () => {
@@ -171,7 +259,8 @@ test('UI, CLI reports and camera renders share one calculation and metadata reta
         .poll(() => rendering.evaluate((probe) => probe.builds().preview))
         .toBeGreaterThan(0);
       const modelBuilds = await rendering.evaluate((probe) => probe.builds());
-      project = (await cli<Project>(page, 'project.inspect')).response.data;
+      const project = (await cli<Project>(page, 'project.inspect')).response
+        .data;
       const group = Object.values(project.groups).find(
         (item) => item.id !== 'probe-group',
       );

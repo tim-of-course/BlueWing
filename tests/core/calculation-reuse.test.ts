@@ -1150,3 +1150,51 @@ void test('mixed batch undo/redo recalculates, failed history saves retain the c
   assert.equal(reopened.calculation, reopened.calculation);
   assert.deepEqual(reopened.calculation, redone);
 });
+
+void test('cold reads after edits use the requested project, takeoff and branch', async () => {
+  await countAreaParses(async (count) => {
+    const { session } = fixture(formulaProject());
+    const resize = (length: number) => ({
+      name: 'geometry.put',
+      payload: {
+        ...session.project.geometries.wall,
+        points: [
+          { x: 0, y: 0 },
+          { x: length, y: 0 },
+        ],
+      },
+    });
+    await dispatch(session, {
+      name: 'takeoff.create',
+      payload: { id: 'extra', name: 'Extra', kind: 'change-order' },
+    });
+    await dispatch(session, {
+      name: 'branch.start',
+      payload: { name: 'original' },
+    });
+    for (const length of [12, 18, 30]) await dispatch(session, resize(length));
+    assert.equal(count(), 0);
+    const exported = await dispatch(session, {
+      name: 'quantities.export',
+      payload: { format: 'json' },
+    });
+    assert.equal(count(), 1);
+    const current = session.calculationFor('main');
+    near(material(current, 'estimated-board').baseAmount, 480);
+    const report = JSON.parse(exported.data as string) as {
+      outputs: CalculationResult['outputs'];
+    };
+    assert.deepEqual(report.outputs, current.outputs);
+    assert.equal(count(), 1);
+    assert.equal(session.calculationFor('extra').outputs.length, 0);
+    const branch = await session.branchView('original');
+    near(
+      material(branch.session.calculationFor('main'), 'estimated-board')
+        .baseAmount,
+      384,
+    );
+    const other = fixture({ ...formulaProject(), id: 'other' }).session;
+    near(material(other.calculation, 'estimated-board').baseAmount, 384);
+    assert.equal(session.calculationFor('main'), current);
+  });
+});

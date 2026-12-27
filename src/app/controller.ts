@@ -320,9 +320,10 @@ export function createWorkspace(
       const current = project();
       return current ? app.calculate() : null;
     },
-    { name: 'workspace.quantities' },
+    { lazy: true, name: 'workspace.quantities' },
   );
   const construction = createMemo(() => quantities()?.model ?? null, {
+    lazy: true,
     name: 'workspace.construction',
   });
   const saved = createMemo(() => !busy() && !error(), {

@@ -259,7 +259,7 @@ export default function DrawingCanvas(props: {
       indexOutputsByGeometry(
         props.active === false ? null : props.controller.quantities(),
       ),
-    { name: 'canvas.objectIndex' },
+    { lazy: true, name: 'canvas.objectIndex' },
   );
   let reviewCache:
     | {
