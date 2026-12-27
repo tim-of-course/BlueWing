@@ -31,16 +31,15 @@ export default function AgentDrafts(props: {
   const [proposed, setProposed] = createSignal(true);
   const [impact, setImpact] = createSignal<string[]>([]);
   const path = 'projects/' + projectId + '/proposals';
-  let active = true,
-    currentUrl = '';
+  let currentUrl = '';
   const abort = new AbortController();
+  const active = () => !abort.signal.aborted;
   const clearImage = () => {
     if (currentUrl) URL.revokeObjectURL(currentUrl);
     currentUrl = '';
     setImage('');
   };
   onCleanup(() => {
-    active = false;
     abort.abort();
     if (currentUrl) URL.revokeObjectURL(currentUrl);
   });
@@ -62,14 +61,16 @@ export default function AgentDrafts(props: {
     setMessage('');
     void action()
       .catch((e: unknown) => {
-        if (active) setError(e instanceof Error ? e.message : 'Review failed');
+        if (active())
+          setError(e instanceof Error ? e.message : 'Review failed');
       })
       .finally(() => {
-        if (active) setBusy(false);
+        if (active()) setBusy(false);
       });
   };
   const list = async () => {
-    const drafts = await api<AgentDraft[]>(path);
+    const drafts = await retry(() => api<AgentDraft[]>(path));
+    if (!active()) return;
     setItems(drafts);
     reset(drafts[0]?.id ?? '');
   };
@@ -77,14 +78,15 @@ export default function AgentDrafts(props: {
     const id = choice();
     run(async () => {
       reset(id);
-      const data = await api<DraftReview>(path + '/' + id);
+      const data = await retry(() => api<DraftReview>(path + '/' + id));
+      if (!active()) return;
       // Keep a revision-bound discard available if the live project
       // advances while the browser prepares the comparison. Apply still
       // requires a current, successfully prepared preview.
       setLoaded({ data });
       if ('conflict' in data || !data.changed) return;
       const preview = await draftPreview(cloud, projectId, data);
-      if (active) setLoaded({ data, preview });
+      if (active()) setLoaded({ data, preview });
     });
   };
   const stale = (view: Loaded) =>
@@ -94,7 +96,7 @@ export default function AgentDrafts(props: {
     const index = sheet();
     run(async () => {
       const file = await view.preview?.image(index, next);
-      if (!file || !active) return;
+      if (!file || !active()) return;
       clearImage();
       currentUrl = URL.createObjectURL(file);
       setImage(currentUrl);

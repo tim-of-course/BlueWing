@@ -386,8 +386,21 @@ test('signed-in editor, browser device, MCP, live sync and reopen share the same
   await expect(
     modal.getByRole('button', { name: 'Confirm discard' }),
   ).toBeEnabled();
+  // A transient room failure on a cold draft must not require a second
+  // click. The subsequent comparison still comes from the real server.
+  let interrupted = false;
+  await page.route(
+    '**/api/projects/*/proposals/*',
+    async (route) => {
+      expect(route.request().method()).toBe('GET');
+      interrupted = true;
+      await route.fulfill({ status: 500, json: { error: 'Try again' } });
+    },
+    { times: 1 },
+  );
   await review.click();
   await expect(modal.getByLabel('Proposed changes')).toContainText('Partition');
+  expect(interrupted).toBe(true);
   const compute = modal.getByText('Project compute today', { exact: true });
   await compute.click();
   await expect(modal.getByText(/Free slots · 1 browser/)).toBeVisible();
