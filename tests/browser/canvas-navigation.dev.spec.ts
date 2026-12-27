@@ -66,8 +66,9 @@ test('wheel and pinch anchor the cursor; pan and resize preserve the drawing vie
   await page.setViewportSize({ width: 1760, height: 720 });
   await startProject(page);
   const canvas = page.getByLabel('Drawing canvas', { exact: true });
-  const drawing = await page.evaluateHandle(() => {
+  const drawing = await canvas.evaluateHandle((element) => {
     const sources = new Set<CanvasImageSource>();
+    const retained = new WeakSet<CanvasImageSource>();
     let count = 0;
     let smoothed = true;
     const original = Object.getOwnPropertyDescriptor(
@@ -76,8 +77,12 @@ test('wheel and pinch anchor the cursor; pan and resize preserve the drawing vie
     )?.value as CanvasRenderingContext2D['drawImage'];
     CanvasRenderingContext2D.prototype.drawImage = new Proxy(original, {
       apply(target, context: CanvasRenderingContext2D, args) {
-        if (context.canvas.getAttribute('aria-label') === 'Drawing canvas') {
-          sources.add(args[0] as CanvasImageSource);
+        const source = args[0] as CanvasImageSource;
+        // A pointer frame may restore a copy of the viewport. Only exclude
+        // canvases we actually saw take their pixels from this drawing.
+        if (source === element) retained.add(context.canvas);
+        if (context.canvas === element && !retained.has(source)) {
+          sources.add(source);
           count++;
           smoothed &&=
             context.imageSmoothingEnabled &&
