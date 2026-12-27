@@ -10,6 +10,8 @@ import { api, retry } from './api';
 interface Delivery {
   messages: Message[];
   paused: boolean;
+  listening: boolean;
+  chatOnly: boolean;
   last: number;
 }
 
@@ -19,8 +21,31 @@ export class Conversation implements MessagingStorage {
   bind(messaging: Messaging) {
     this.messaging = messaging;
   }
+  private expiry: ReturnType<typeof setTimeout> | undefined;
+  private channel(project: string, value: Delivery) {
+    clearTimeout(this.expiry);
+    this.messaging?.setChannel(project, value.chatOnly, value.listening);
+    // An interrupted socket cannot leave a stale green indicator.
+    if (value.listening)
+      this.expiry = setTimeout(() => {
+        if (this.messaging?.status().projectId === project) {
+          this.messaging.setChannel(project, value.chatOnly, false);
+          void this.refresh();
+        }
+      }, 30000);
+  }
+  async switchChat(chatOnly: boolean) {
+    const project = this.messaging?.status().projectId;
+    if (!project) throw new Error('Open a project first');
+    await api('projects/' + project + '/chat-mode', 'POST', { chatOnly });
+    if (this.messaging?.status().projectId === project) {
+      this.messaging.setChannel(project, chatOnly, false);
+      await this.refresh();
+    }
+  }
   async read(projectId: string) {
     const delivery = await api<Delivery>('projects/' + projectId + '/messages');
+    this.channel(projectId, delivery);
     this.messaging?.setPaused(delivery.paused);
     return delivery.messages;
   }
@@ -36,6 +61,8 @@ export class Conversation implements MessagingStorage {
             `projects/${project}/messages?after=${String(after)}`,
           );
           await messaging.receive(project, value.messages, value.paused);
+          if (messaging.status().projectId === project)
+            this.channel(project, value);
           if (
             messaging.lastMessageId <= after ||
             messaging.lastMessageId >= value.last

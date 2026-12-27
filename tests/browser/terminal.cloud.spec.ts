@@ -72,6 +72,16 @@ test('an estimator approves a separate terminal and receives a real test greetin
     const text = await dialog
       .getByLabel('prompt', { exact: true })
       .inputValue();
+    await dialog.getByRole('button', { name: 'My AI chat' }).click();
+    await expect(dialog.getByLabel('prompt', { exact: true })).toHaveValue(
+      /--wait --chat/,
+    );
+    await dialog
+      .getByRole('button', { name: 'In Wingman', exact: true })
+      .click();
+    await expect(dialog.getByLabel('prompt', { exact: true })).toHaveValue(
+      text,
+    );
     const link = /node \.\/bluewing-cloud\.mjs connect (\S+) --wait/.exec(
       text,
     )?.[1];
@@ -118,6 +128,16 @@ test('an estimator approves a separate terminal and receives a real test greetin
     await expect(page.getByRole('log')).toContainText(
       'Hello from your terminal AI',
     );
+    const waiting = run('listen', '--after', '1', '--seconds', '20');
+    const status = page.locator('.wingman-status');
+    await expect(status).toHaveText('Listening');
+    await button('My AI chat').click();
+    expect(await waiting).toMatchObject({ chatOnly: true });
+    await expect(status).toHaveText('AI chat');
+    await expect(page.getByLabel('Message', { exact: true })).toBeHidden();
+    await button('In Wingman').click();
+    await expect(status).toHaveText('Not listening');
+    await expect(button('Copy resume prompt')).toBeVisible();
   } finally {
     try {
       if (paired) await run('logout');

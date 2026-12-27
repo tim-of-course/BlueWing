@@ -451,3 +451,49 @@
   width: 100%;
   min-height: 120px;
 }
+
+.wingman-mode {
+  display: flex;
+  gap: 2px;
+  background: #101923;
+  border-radius: 8px;
+  padding: 3px;
+}
+.wingman .wingman-mode {
+  margin: 6px 8px 0;
+}
+.wingman-mode button {
+  flex: 1;
+  background: transparent;
+  border: 0;
+  border-radius: 6px;
+  color: #afc1d3;
+  padding: 6px;
+  font-size: 12px;
+}
+.wingman-mode button[aria-pressed='true'] {
+  background: #284462;
+  color: #ecf5ff;
+}
+.wingman-route {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: #b0c3d8;
+  font-size: 12px;
+  line-height: 1.4;
+  margin: 6px 10px 4px;
+  justify-content: space-between;
+}
+.wingman-route button {
+  background: none;
+  border: 0;
+  color: #9bcaff;
+  font-size: 12px;
+}
+.wingman-status[data-status='Listening']::before {
+  background: #69dcaf;
+}
+.wingman-chat form[hidden] {
+  display: none;
+}

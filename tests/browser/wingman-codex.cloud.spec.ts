@@ -25,9 +25,10 @@ test('a real Codex client answers a new Wingman question using only the copied p
     page.getByRole('button', { name, exact: true });
   let paired = false;
   let link = '';
+  const external = process.env.BLUEWING_TEST_CHAT === '1';
   const slow = process.env.BLUEWING_SLOW_APPROVAL === '1';
   const proof =
-    'output/wingman-' +
+    'output/conversation-' +
     (String(baseURL).startsWith('https:') ? 'pilot' : 'local') +
     (slow ? '-delayed' : '');
   let pending: Promise<number | null> | undefined;
@@ -49,6 +50,12 @@ test('a real Codex client answers a new Wingman question using only the copied p
     await dialog.getByLabel('New project name').fill(name);
     await button('Create and continue').click();
     await button('Terminal AI').click();
+    if (external) {
+      await dialog.getByRole('button', { name: 'My AI chat' }).click();
+      await expect(dialog.getByLabel('prompt', { exact: true })).toHaveValue(
+        /--wait --chat/,
+      );
+    }
     await page
       .context()
       .grantPermissions(['clipboard-read', 'clipboard-write']);
@@ -85,7 +92,10 @@ test('a real Codex client answers a new Wingman question using only the copied p
         timeout: 240000,
       },
     );
-    child.stdout.resume();
+    let response = '';
+    child.stdout.on('data', (chunk: Buffer) => {
+      response += chunk.toString();
+    });
     child.stderr.resume();
     child.stdin.end(text);
     pending = new Promise((resolve, reject) => {
@@ -113,6 +123,17 @@ test('a real Codex client answers a new Wingman question using only the copied p
     await button('Allow terminal').click();
     paired = true;
     report('Clicked Allow terminal');
+    if (external) {
+      await expect(dialog.getByText('Terminal connected')).toBeVisible();
+      expect(await pending).toBe(0);
+      if (!response.includes(name))
+        throw new Error('No project confirmation in the regular chat');
+      await button('Open Wingman').click();
+      await expect(page.locator('.wingman-status')).toHaveText('AI chat');
+      await expect(page.locator('.wingman-message-agent')).toHaveCount(0);
+      report('Confirmed project name in the AI chat with no Wingman greeting');
+      return;
+    }
     await Promise.race([
       dialog.getByText('New reply in Wingman').waitFor({ timeout: 60000 }),
       ended,
@@ -133,6 +154,31 @@ test('a real Codex client answers a new Wingman question using only the copied p
     await expect(answer).toContainText(name, { timeout: 120000 });
     await expect(answer).toContainText(nonce);
     report('Confirmed project name and new code in Wingman response');
+    const listening = page.locator('.wingman-status');
+    await expect(listening).toHaveText('Listening', { timeout: 45000 });
+    report('Listening again after first reply');
+    // Wait through one server renewal to distinguish a durable conversation from a single read.
+    await page.waitForTimeout(31000);
+    await expect(listening).toHaveText('Listening');
+    const followup = randomUUID().slice(0, 6);
+    await page
+      .getByLabel('Message', { exact: true })
+      .fill(
+        'Reply in Wingman with the original code and this second code ' +
+          followup +
+          '.',
+      );
+    await button('Send').click();
+    await expect(answer).toContainText(followup, { timeout: 75000 });
+    await expect(answer).toContainText(nonce);
+    await expect(listening).toHaveText('Listening', { timeout: 30000 });
+    report(
+      'Received second answer with both codes and verified listening continued',
+    );
+    await page.screenshot({ path: proof + '-followup.png' });
+    await button('My AI chat').click();
+    await expect(listening).toHaveText('AI chat');
+    await expect(page.getByLabel('Message', { exact: true })).toBeHidden();
     await log.screenshot({ path: proof + '.png' });
     await writeFile(proof + '.txt', await log.innerText());
     expect(await pending).toBe(0);

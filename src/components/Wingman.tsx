@@ -1,3 +1,4 @@
+import ChatMode from './ChatMode';
 import WingmanMenu from './WingmanMenu';
 import Icon from './WorkspaceIcon';
 import {
@@ -239,7 +240,10 @@ export default function Wingman(props: Props) {
   const activity = createMemo(
     () => {
       if (conversation().paused) return 'Paused';
-      if (conversation().waiting) return 'Waiting for you';
+      if (props.cloud && conversation().chatOnly) return 'AI chat';
+      if (conversation().waiting)
+        return props.cloud ? 'Listening' : 'Waiting for you';
+      if (props.cloud && !controller.cliExecuting()) return 'Not listening';
       if (controller.cliExecuting() || turns().has(0)) return 'Working';
       const last = contact();
       if (last == null) return 'Not connected';
@@ -254,6 +258,12 @@ export default function Wingman(props: Props) {
   );
   function activityTitle() {
     switch (activity()) {
+      case 'Listening':
+        return 'Your AI is waiting for a Wingman message';
+      case 'Not listening':
+        return 'There is no active wait. Your AI may be working or offline.';
+      case 'AI chat':
+        return 'Continue in your regular AI chat';
       case 'Not connected':
         return 'No AI has connected to this project yet';
       case 'Working':
@@ -430,10 +440,20 @@ export default function Wingman(props: Props) {
     clearTimeout(copyTimer);
   });
   async function copyPrompt(mode: 'wingman' | 'chat') {
-    const connection = props.controller.cliConnection();
     const project = props.controller.project();
-    if (!connection || !project) return;
-    const prompt = connectionPrompt(connection, project, mode);
+    if (!project) return;
+    const connection = props.controller.cliConnection();
+    const after = replyIds().at(-1) ?? 0;
+    let prompt = '';
+    if (props.cloud) {
+      const intro = `Use your existing Bluewing connection for projectId ${project.id}. `;
+      prompt =
+        intro +
+        (mode === 'chat'
+          ? 'Keep working in this AI chat. Stop waiting for Wingman messages.'
+          : `Resume Wingman after message ${String(after)}. With the terminal CLI use listen --after ${String(after)} and reply --after <next> --stdin with JSON {"text":"..."} to keep listening after every answer. If the CLI lacks listen, download ${location.origin}/bluewing-cloud.mjs and run it with Node.js 22+. With MCP use wingman_read with waitSeconds 25 and wingman_send. Advance after to the highest processed message ID. Continue until I switch chats, pause or leave for five minutes. If you cannot wait, tell me here.`);
+    } else if (connection) prompt = connectionPrompt(connection, project, mode);
+    if (!prompt) return;
     setFallbackPrompt('');
     try {
       await navigator.clipboard.writeText(prompt);
@@ -451,6 +471,7 @@ export default function Wingman(props: Props) {
   }
   async function send() {
     if (
+      conversation().chatOnly ||
       sending() ||
       (!text().trim() && !attachments().length && !draftViews().length)
     )
@@ -567,10 +588,65 @@ export default function Wingman(props: Props) {
                   else setPromptOpen((v) => !v);
                 }}
                 onEnd={() => {
-                  messaging.stopWaiting();
+                  const cloud = props.cloud;
+                  if (cloud) action(() => cloud.chat.switchChat(true));
+                  else messaging.stopWaiting();
                 }}
               />
             </div>
+            <Show
+              when={
+                props.cloud?.directory.user.role !== 'viewer' && props.cloud
+              }
+            >
+              {(cloud) => (
+                <>
+                  <ChatMode
+                    cloud={cloud()}
+                    external={conversation().chatOnly}
+                  />
+                  <Show
+                    when={
+                      !conversation().waiting &&
+                      !conversation().paused &&
+                      (conversation().chatOnly || replyIds().length > 0)
+                    }
+                  >
+                    <div class="wingman-route">
+                      <span>
+                        {conversation().chatOnly
+                          ? 'Continue in your AI app.'
+                          : messages().at(-1)?.sender === 'user'
+                            ? 'Message saved. Your AI may be working.'
+                            : 'If your AI stopped, paste this in its chat.'}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          void copyPrompt(
+                            conversation().chatOnly ? 'chat' : 'wingman',
+                          );
+                        }}
+                      >
+                        {conversation().chatOnly
+                          ? 'Copy project prompt'
+                          : 'Copy resume prompt'}
+                      </button>
+                    </div>
+                  </Show>
+                  <Show when={fallbackPrompt()}>
+                    <textarea
+                      aria-label="AI conversation prompt"
+                      readonly
+                      value={fallbackPrompt()}
+                      onFocus={(e) => {
+                        e.currentTarget.select();
+                      }}
+                    />
+                  </Show>
+                </>
+              )}
+            </Show>
             <Show when={conversation().paused}>
               <p class="wingman-pause-note">
                 AI commands are paused. Any running edit may finish; you can
@@ -676,20 +752,38 @@ export default function Wingman(props: Props) {
                 <Show
                   when={
                     props.cloud
-                      ? !replyIds().length
+                      ? !replyIds().length && !conversation().waiting
                       : !messages().length && !entries().length
                   }
                 >
                   <div class="wingman-empty">
                     <p>
                       {props.cloud
-                        ? messages().length
-                          ? 'Your message is saved. Ask your AI to check Wingman, or connect an app below.'
-                          : 'Use your own AI to review plans and ask questions here. Already connected? Ask your AI to check Wingman.'
+                        ? conversation().chatOnly
+                          ? 'Already connected? Your project tools still work in your AI app.'
+                          : messages().length
+                            ? 'Your message is saved. Paste the resume prompt in your AI chat to pick it up.'
+                            : 'Use your own AI to review plans and ask questions here.'
                         : firstConnection()
                           ? 'Wingman connects to an AI agent you run on this computer. Copy a prompt below and paste it into your AI to get started.'
                           : 'Messages are saved here. Your AI sees them on its next Bluewing command.'}
                     </p>
+                    <Show
+                      when={
+                        props.cloud &&
+                        !conversation().chatOnly &&
+                        props.cloud.directory.user.role !== 'viewer'
+                      }
+                    >
+                      <button
+                        type="button"
+                        onClick={() => {
+                          void copyPrompt('wingman');
+                        }}
+                      >
+                        Copy resume prompt
+                      </button>
+                    </Show>
                     <Show when={props.cloud || firstConnection()}>
                       <button
                         type="button"
@@ -761,6 +855,7 @@ export default function Wingman(props: Props) {
                 <Show when={turns().get(0)}>{(items) => turn(items)}</Show>
               </div>
               <form
+                hidden={conversation().chatOnly}
                 onSubmit={(event) => {
                   event.preventDefault();
                   action(send);
@@ -770,7 +865,11 @@ export default function Wingman(props: Props) {
                   aria-label="Message"
                   value={text()}
                   readonly={sending()}
-                  placeholder="Ask a question or give a correction…"
+                  placeholder={
+                    props.cloud && !conversation().waiting
+                      ? 'Leave a message for your AI…'
+                      : 'Ask a question or give a correction…'
+                  }
                   onInput={(event) => setText(event.currentTarget.value)}
                   onCompositionStart={() => {
                     composing = true;

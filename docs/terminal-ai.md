@@ -5,9 +5,15 @@ Use an AI you already run on a computer with terminal access. That computer need
 ## Connect once per project
 
 1. After signing in to the web app, choose **Start with Wingman** and select or create a project. In an open project choose **Connect AI app**. Choose **Terminal AI**.
-2. Choose **Copy prompt** and paste it into the AI chat. The AI downloads the dependency-free CLI from your Bluewing site and runs it with Node.js 22+. No registry package is required. You can leave setup or reload. Reopen **Terminal AI** on the same project to resume the request for up to one hour.
+2. Select **In Wingman** (default) or **My AI chat**. Choose **Copy prompt** and paste it into the AI chat. The AI downloads the dependency-free CLI from your Bluewing site and runs it with Node.js 22+. No registry package is required. You can leave setup or reload. Reopen **Terminal AI** on the same project to resume the request for up to one hour.
 3. Approve your computer in Bluewing. Check the device and, if shown by your AI, its code. Deny unexpected requests. For editors, **Allow live edits to this project** is checked by default. Clear it to require review before applying changes. **Connection options** includes a switch to restrict rendering and calculations to devices and cached results.
-4. The command waits for approval, confirms access and sends one greeting. Send your question in Wingman. A viewer can confirm read access in the AI chat only.
+4. The command waits for approval and confirms access. In **My AI chat**, your AI confirms the project name and continues in its regular chat. In **In Wingman**, the CLI posts one greeting and your AI starts listening. Viewers use their AI chat.
+
+## Where to talk
+
+Use **My AI chat** for long tasks and ongoing work in your usual thread. Project tools and editing permissions stay available. Switching to this mode ends pending Wingman waits for this project and stops new in-app messages. It does not cancel edits or move the transcript.
+
+Choose **In Wingman** for a conversation alongside plans or 3D views. **Listening** means a message wait is open. Between waits, your AI may be working, or its host may have ended the turn. After five idle minutes the terminal wait ends. If needed, use **Copy resume prompt** in the project and paste it into the original AI thread. There is no need to pair again. The choice is saved per member and project across devices.
 
 The prompt identifies a pending request. It does not grant access. If your AI host stops the command or five minutes pass before approval, it can repeat the same command from the same account. A retry reuses the connection and greeting. Another machine requires its own prompt. A terminal with a standalone build can run `bluewing-cloud connect <setup URL> --wait`. Without `--wait`, `connect` only registers the request and returns the matching code. Use `status` and `hello` after approval in that case.
 
@@ -32,6 +38,8 @@ bluewing-cloud wait --after 0 --seconds 60
 bluewing-cloud call wingman_send --file reply.json
 bluewing-cloud logout
 ```
+
+For ongoing conversation the lead runs `listen --after ID` after the greeting and `reply --after ID --stdin` with a JSON text object after each user question. Use the returned `next` for the next call. Reply sends once per cursor and waits again. A question arriving during an answer stays in the queue. To send a final answer without waiting, use `call wingman_send`. The `--chat` option on connect skips the greeting and wait guidance.
 
 With multiple saved connections, pass `--connection ID` on every command or set `BLUEWING_CONNECTION` for that process. The ID is the identifier returned by `connect` or `worker`. Use `status` to confirm the organization, project and access level. A pending connection cannot run tools. To clear an expired or denied request, run `logout` for that ID. If the server cannot be reached, revoke in the web app and retry logout once online.
 
@@ -70,4 +78,4 @@ bun run test:cloud terminal.cloud
 
 The last three commands need the local QA Worker, renderer, database and owner account from the runbook. They create synthetic projects and revoke temporary credentials. Use only a separate QA workspace.
 
-For an end-to-end check with a signed-in Codex installation, set `BLUEWING_TEST_CODEX=1` and run `bun run test:cloud wingman-codex.cloud --project=chromium` in a separate QA workspace. This optional test uses model quota, the clipboard and Codex automatic command review. It sends only the copied setup prompt to Codex. The test closes setup, reopens it, approves the terminal and asks a fresh question through Wingman. It verifies the AI’s reply contains the project name and a random code before revoking access. Set `BLUEWING_SLOW_APPROVAL=1` to delay approval by 75 seconds. The QA chat capture is saved under `output/`.
+For an end-to-end check with a signed-in Codex installation, set `BLUEWING_TEST_CODEX=1` and run `bun run test:cloud wingman-codex.cloud --project=chromium` in a separate QA workspace. This optional test uses model quota, the clipboard and Codex automatic command review. It sends only the copied setup prompt to Codex. The test closes setup, reopens it, approves the terminal and asks a fresh question through Wingman. It verifies two replies separated by a wait renewal, then switches chats to release the listener. Set `BLUEWING_TEST_CHAT=1` to test a regular chat connection instead. Both tests revoke access. Set `BLUEWING_SLOW_APPROVAL=1` to delay approval by 75 seconds. The QA chat capture is saved under `output/`.

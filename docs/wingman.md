@@ -2,7 +2,11 @@
 
 Wingman gives a user and an external CLI participant a shared visual and a small project conversation. Bluewing does not run a model or an agent.
 
-## Use
+## Hosted conversation
+
+Choose **In Wingman** to talk next to your plans, or **My AI chat** to continue in your usual AI thread with the same project tools. **Listening** means a wait is open. An idle AI host cannot be woken by Bluewing. Use **Copy resume prompt** to restart listening in your original thread. See [terminal setup and conversation controls](terminal-ai.md#where-to-talk).
+
+## Desktop use
 
 CLI 3D previews retain the render's explicit `sheetIds`, alignment mode, camera, and filters when swapped into the main viewer. They show construction without the active sheet's PDF background. Omitted render scope resolves to all project sheets; an empty scope stays empty. Saved combined 3D transforms apply to scopes of at least two sheets, and previews read the latest accepted transforms from the project. Single-page previews keep original placement. `alignment: "none"` ignores saved transforms. These presentation settings leave quantities unchanged; the saved return view keeps the user's page mode and scope. See [alignment and rendering examples](cli.md) for numeric transforms and paired page-point matching.
 
