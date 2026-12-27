@@ -15,3 +15,10 @@ output/
 tests/platform/.compiled/
 __pycache__/
 .banana-split/
+.wrangler/
+.dev.vars*
+.env
+.env.*
+cloud/build/
+cloud/renderer/build/
+.bun-cache/

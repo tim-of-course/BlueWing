@@ -1,0 +1,90 @@
+{
+  "$schema": "./node_modules/wrangler/config-schema.json",
+  "name": "bluewing-pilot",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-20",
+  "compatibility_flags": ["nodejs_compat", "global_fetch_strictly_public"],
+  "workers_dev": true,
+  "vars": {
+    "MEMBERSHIP_JOURNAL": "compact",
+    "SOURCE_REUSE": "verified",
+    "WORKSPACE_STORAGE": "pinned",
+  },
+  "preview_urls": false,
+  "assets": {
+    "directory": "./build/site",
+    "binding": "ASSETS",
+    "run_worker_first": [
+      "/api/*",
+      "/mcp",
+      "/mcp/*",
+      "/.well-known/*",
+      "/authorize",
+      "/oauth/*",
+    ],
+  },
+  "d1_databases": [
+    {
+      "binding": "DIRECTORY",
+      "database_name": "bluewing-pilot-directory",
+      "database_id": "6cf95c55-67af-42a2-8e4e-45e0c61315ff",
+    },
+  ],
+  "r2_buckets": [
+    { "binding": "FILES", "bucket_name": "bluewing-pilot-private" },
+  ],
+  "kv_namespaces": [
+    { "binding": "OAUTH_KV", "id": "acb4e3ff797d41bcbf655c539803c341" },
+  ],
+  "durable_objects": {
+    "bindings": [
+      { "name": "PROJECTS", "class_name": "ProjectRoom" },
+      { "name": "WORK", "class_name": "WorkRoom" },
+      { "name": "RENDER", "class_name": "RenderHost" },
+    ],
+  },
+  "containers": [
+    {
+      "class_name": "RenderHost",
+      "scheduling_policy": "durable_object",
+      "images": {
+        "renderer": {
+          "dockerfile": "./renderer/Dockerfile",
+          "build_context": "./renderer",
+        },
+      },
+    },
+  ],
+  "migrations": [
+    {
+      "tag": "v1",
+      "new_sqlite_classes": ["ProjectRoom", "WorkRoom", "RenderHost"],
+    },
+  ],
+  "ratelimits": [
+    {
+      "name": "LOGIN_LIMIT",
+      "namespace_id": "51974",
+      "simple": { "limit": 30, "period": 60 },
+    },
+    {
+      "name": "API_LIMIT",
+      "namespace_id": "51975",
+      "simple": { "limit": 1200, "period": 60 },
+    },
+    {
+      "name": "CLOUD_LIMIT",
+      "namespace_id": "51976",
+      "simple": { "limit": 600, "period": 60 },
+    },
+  ],
+  "dev": { "enable_containers": false },
+  "observability": {
+    "enabled": true,
+    "logs": {
+      "enabled": true,
+      "head_sampling_rate": 1,
+      "invocation_logs": false,
+    },
+  },
+}

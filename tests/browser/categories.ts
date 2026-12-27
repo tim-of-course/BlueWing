@@ -1,3 +1,4 @@
+import { openTool } from './workspace-actions';
 import { expect, type Page } from '@playwright/test';
 import { drawWall, startProject } from './takeoff';
 import { captureErrors, cli, startWingmanProject } from './wingman';
@@ -43,7 +44,7 @@ export async function categoryVisibilityWorkflow(page: Page): Promise<void> {
 export async function categoryEditorWorkflow(page: Page): Promise<void> {
   const errors = await captureErrors(page);
   await startProject(page);
-  await page.getByRole('button', { name: 'Assemblies', exact: true }).click();
+  await openTool(page, 'Assemblies');
   const editor = page.getByRole('dialog', {
     name: 'Assembly editor',
     exact: true,

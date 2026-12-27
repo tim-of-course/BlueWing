@@ -176,8 +176,13 @@ export async function namedTakeoffs(page: Page) {
   const file = await quantityDownload;
   const exportPath = await file.path();
   if (!exportPath) throw new Error('Missing EstiMaker download');
+  // WebKit substitutes underscores for spaces in the suggested download name.
+  const exportName = `${project.name}-${co}.estimaker.json`;
+  expect([exportName, exportName.replaceAll(' ', '_')]).toContain(
+    file.suggestedFilename(),
+  );
   expect(purchased.response.data).toEqual({
-    path: file.suggestedFilename(),
+    path: exportName,
     rowCount: 2,
     missingQuantityRowCount: 0,
   });
@@ -257,7 +262,7 @@ export async function namedTakeoffs(page: Page) {
   await expect(page.getByLabel('Active takeoff')).toBeEnabled();
   await page.getByLabel('Active takeoff').selectOption(co);
   await page.reload();
-  await page.getByRole('button', { name: 'Open', exact: true }).click();
+  await page.getByRole('button', { name: 'Open project', exact: true }).click();
   await expect(page.getByLabel('Active takeoff')).toHaveValue('main');
   await page.getByLabel('Active takeoff').selectOption(co);
   expect(

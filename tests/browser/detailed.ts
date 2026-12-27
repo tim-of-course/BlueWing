@@ -1,3 +1,9 @@
+import {
+  closeProject,
+  openTool,
+  workspaceTab,
+  showModelFilters,
+} from './workspace-actions';
 import { expect, type Page } from '@playwright/test';
 import { startProject, drawWall } from './takeoff';
 import { openPanel } from './panels';
@@ -5,7 +11,7 @@ import { openPanel } from './panels';
 export async function systemWorkflow(page: Page): Promise<void> {
   await startProject(page);
   await drawWall(page);
-  await page.getByRole('button', { name: 'Assemblies', exact: true }).click();
+  await openTool(page, 'Assemblies');
   const editor = page.getByRole('dialog', { name: 'Assembly editor' });
   await editor.getByRole('button', { name: 'New system', exact: true }).click();
   await editor
@@ -77,7 +83,7 @@ export async function systemWorkflow(page: Page): Promise<void> {
   await expect(
     page.getByRole('table', { name: 'Piece schedule' }),
   ).toContainText("12'");
-  await page.getByRole('button', { name: 'Close', exact: true }).click();
+  await closeProject(page);
   await page.reload();
   await page.getByRole('button', { name: 'Open project', exact: true }).click();
   await page.getByRole('button', { name: 'Quantities', exact: true }).click();
@@ -98,7 +104,7 @@ export async function systemWorkflow(page: Page): Promise<void> {
 export async function detailedWorkflow(page: Page): Promise<void> {
   await startProject(page);
   await drawWall(page);
-  await page.getByRole('button', { name: 'Construction', exact: true }).click();
+  await openTool(page, 'Construction');
   const editor = page.getByRole('dialog', {
     name: 'Construction editor',
     exact: true,
@@ -203,14 +209,14 @@ export async function detailedWorkflow(page: Page): Promise<void> {
       .getByRole('row')
       .filter({ hasText: '362S162-33' }),
   ).toContainText('19 sticks');
-  await page
-    .getByLabel('Workspace view', { exact: true })
-    .selectOption('split');
+  await workspaceTab(page, 'split').click();
   const viewer = page.getByRole('region', { name: '3D construction viewer' });
   await expect(viewer).toBeVisible();
+  await showModelFilters(page);
   await viewer
     .getByRole('combobox', { name: 'Role', exact: true })
     .selectOption('stud');
+  await page.keyboard.press('Escape');
   await expect(viewer).toContainText('19 objects shown');
   await expect(viewer.getByRole('status')).toBeHidden();
   const view = viewer.getByRole('combobox', { name: 'View', exact: true });
@@ -247,6 +253,7 @@ export async function detailedWorkflow(page: Page): Promise<void> {
   await expect(
     detail.getByRole('button', { name: 'Show on plan', exact: true }),
   ).toBeEnabled();
+  await showModelFilters(page);
   await viewer
     .getByRole('button', { name: 'Fit selection', exact: true })
     .click();
@@ -263,7 +270,7 @@ export async function detailedWorkflow(page: Page): Promise<void> {
   await expect(viewer).toContainText(
     'Solid view; materials hide objects behind them.',
   );
-  await page.getByRole('button', { name: 'Assemblies', exact: true }).click();
+  await openTool(page, 'Assemblies');
   const assemblies = page.getByRole('dialog', { name: 'Assembly editor' });
   await assemblies
     .getByLabel('Choose assembly', { exact: true })
@@ -285,7 +292,7 @@ export async function detailedWorkflow(page: Page): Promise<void> {
   await viewer.getByRole('img').press('+');
   await viewer.getByRole('img').press('Home');
   await expect(view).toHaveValue('isometric');
-  await page.getByRole('button', { name: 'Review', exact: true }).click();
+  await openTool(page, 'Review');
   const review = page.getByRole('dialog', { name: 'Takeoff review' });
   await review
     .getByRole('button', { name: /^Wall ·/ })
@@ -329,14 +336,14 @@ export async function detailedWorkflow(page: Page): Promise<void> {
     /^Wall[ _]W1[ _]plan-main\.png$/,
   );
   await review.getByRole('button', { name: 'Close', exact: true }).click();
-  await page.getByRole('button', { name: 'Close', exact: true }).click();
+  await closeProject(page);
   await page.reload();
   await page.getByRole('button', { name: 'Open project', exact: true }).click();
   await page.getByRole('button', { name: 'Quantities', exact: true }).click();
   await expect(
     page.getByRole('table', { name: 'Material totals' }),
   ).toContainText('240 ft²');
-  await page.getByRole('button', { name: 'Review', exact: true }).click();
+  await openTool(page, 'Review');
   await expect(review.locator('.review-row').first()).toContainText(
     'Changed since reviewed',
   );

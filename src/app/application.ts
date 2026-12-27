@@ -26,7 +26,8 @@ import type {
 } from '../core/types';
 import { createStorage } from '../platform/storage';
 import { NativeStorage } from '../platform/storage';
-import type { AssetRange } from '../platform/storage-model';
+import type { AssetRange, ProjectStorage } from '../platform/storage-model';
+import type { CloudStorage } from '../cloud/storage';
 import { resolveConstruction } from '../core/applied-assemblies';
 import type { CategoryFilter } from '../core/categories';
 import {
@@ -141,7 +142,7 @@ export class Application {
     return this.runningCliCommands > 0;
   }
   presentation?: WingmanPresentation | undefined;
-  readonly storage;
+  readonly storage: ProjectStorage;
   readonly pdf;
   readonly textPrefetch;
   readonly pageImages;
@@ -180,15 +181,53 @@ export class Application {
   private projectPath: string | null = null;
   private recentBrowserPath: string | null = null;
 
-  constructor(readonly native: boolean) {
-    this.messaging = new Messaging(messagingStorage(native));
-    this.storage = createStorage(native);
-    this.libraryStore = new AssemblyLibraryStore(libraryStorage(native));
+  constructor(
+    readonly native: boolean,
+    readonly cloud?: CloudStorage,
+  ) {
+    if (cloud) cloud.drafting = () => this.draftPending;
+    this.messaging = new Messaging(cloud?.chat ?? messagingStorage(native));
+    if (cloud) {
+      cloud.chat.bind(this.messaging);
+      cloud.subscribe((event) => {
+        if (event.type !== 'notice' || event.notice.kind !== 'agent') return;
+        this.recordCliContact();
+        const { visual } = event.notice;
+        if (
+          !visual ||
+          !this.session ||
+          visual.projectId !== this.session.observation.projectId ||
+          visual.revision !== this.session.observation.expectedRevision
+        )
+          return;
+        const takeoffName = this.session.takeoffName(visual.takeoffId);
+        if (!takeoffName) return;
+        this.presentation?.publish(visual);
+        this.messaging.startActivity({
+          id: crypto.randomUUID(),
+          startedAt: Date.now(),
+          afterMessageId: this.messaging.lastMessageId,
+          command: event.notice.command,
+          category: 'Rendered',
+          outcome: 'succeeded',
+          description: visual.caption ?? 'Shared a plan view',
+          takeoffId: visual.takeoffId,
+          takeoffName,
+          visual,
+        });
+      });
+    }
+    this.storage = cloud ?? createStorage(native);
+    this.libraryStore = new AssemblyLibraryStore(
+      cloud?.library ?? libraryStorage(native),
+    );
     this.pdf = new PdfDocuments(
       (id) =>
-        this.storage instanceof NativeStorage
-          ? this.storage.openAsset(id)
-          : this.storage.readAsset(id),
+        cloud
+          ? cloud.openAsset(id)
+          : this.storage instanceof NativeStorage
+            ? this.storage.openAsset(id)
+            : this.storage.readAsset(id),
       this.performance,
     );
     this.textPrefetch = new TextPrefetch((sheet, signal) =>
@@ -197,7 +236,7 @@ export class Application {
     this.pageImages = new PageImages(
       (sheet, dimension, signal, paused, priority) =>
         this.pdf.raster(sheet, dimension, signal, paused, priority),
-      pageImageStore(native),
+      pageImageStore(native, cloud?.namespace),
       undefined,
       undefined,
       this.performance,
@@ -303,10 +342,13 @@ export class Application {
     this.annotationsVisible = true;
     this.activeTakeoffId = mainId(project);
     this.cliTakeoffId = mainId(project);
-    const session = new ProjectSession(project, this.storage);
+    const session =
+      this.cloud?.attach(project, this.pdf) ??
+      new ProjectSession(project, this.storage);
     this.session = session;
     session.restoreBranches(branches);
     session.onChange(() => {
+      if (this.session !== session) return;
       if (!this.activeTakeoffId || !session.hasTakeoff(this.activeTakeoffId)) {
         this.activeTakeoffId = session.mainTakeoffId;
         this.disposeConstructionRenderer();
@@ -502,6 +544,14 @@ export class Application {
           : undefined;
       let branchTakeoffId = view?.takeoffId;
       const projectFor = (id?: string) => this.projectFor(id, view);
+      const sharedSession = () => {
+        const session = view?.session ?? this.session;
+        const id = view
+          ? (request.takeoffId ?? view.takeoffId)
+          : request.takeoffId || undefined;
+        if (session && id !== undefined) requireTakeoffIn(session, id);
+        return session;
+      };
       const calculationFor = (id: string) =>
         (view?.session ?? this.session)?.calculationFor(id);
       // Opening or creating a project chooses the project, so a guard left
@@ -611,19 +661,19 @@ export class Application {
           case 'sheet.naming.start':
           case 'sheet.naming.read':
           case 'sheet.naming.cancel': {
-            const project = projectFor(request.takeoffId);
-            if (!project) throw new Error('Open or create a project first');
+            const shared = sharedSession()?.sheets;
+            if (!shared) throw new Error('Open or create a project first');
             const ids = payload.sheetIds as string[] | undefined;
             if (ids && new Set(ids).size !== ids.length)
               throw new Error('Duplicate sheet IDs');
             const sheets = ids
               ? ids.map((id) => {
-                  const sheet = project.sheets[id];
-                  if (!sheet || !Object.hasOwn(project.sheets, id))
+                  const sheet = shared[id];
+                  if (!sheet || !Object.hasOwn(shared, id))
                     throw new Error(`Unknown sheet ${id}`);
                   return sheet;
                 })
-              : Object.values(project.sheets).sort(
+              : Object.values(shared).sort(
                   (a, b) => (a.order ?? a.pageIndex) - (b.order ?? b.pageIndex),
                 );
             if (request.name === 'sheet.naming.cancel') {
@@ -673,12 +723,12 @@ export class Application {
                   `Unknown command ${command}. Use bluewing help.`,
                 );
               data = found;
-            } else data = cliIntroduction(projectFor(request.takeoffId));
+            } else data = cliIntroduction(sharedSession()?.projectInfo ?? null);
             break;
           }
           case 'connect':
             data = cliIntroduction(
-              projectFor(request.takeoffId),
+              sharedSession()?.projectInfo ?? null,
               (payload.mode as ConversationMode | undefined) ?? 'chat',
             );
             break;
@@ -1087,7 +1137,7 @@ export class Application {
                 request.name === 'project.create'
                   ? createProject(
                       payload.name as string,
-                      undefined,
+                      this.cloud ? path : undefined,
                       (await this.libraryStore.read()).standardSizes,
                     )
                   : await this.storage.load();
@@ -1106,7 +1156,7 @@ export class Application {
               await this.messaging.bind(project.id);
               this.attach(project, branches);
               this.projectPath = path;
-              if (!this.native) {
+              if (!this.native && !this.cloud) {
                 this.recentBrowserPath = path;
                 try {
                   localStorage.setItem('bluewing.lastProject', path);
@@ -1344,7 +1394,7 @@ export class Application {
           native: this.native,
           development: import.meta.env.DEV,
           hardwareConcurrency: navigator.hardwareConcurrency,
-          sheetCount: Object.keys(this.project?.sheets ?? {}).length,
+          sheetCount: this.session?.sheetCount ?? 0,
           rendererVersion: PAGE_RENDERER_VERSION,
         });
         break;
@@ -1465,7 +1515,9 @@ export class Application {
           },
         };
       }
-      const sheets = await this.pdf.import(id, file.name, source);
+      const sheets = await this.pdf.import(id, file.name, source, (blocks) =>
+        this.cloud?.indexAsset(id, blocks),
+      );
       const firstOrder =
         Math.max(
           -1,

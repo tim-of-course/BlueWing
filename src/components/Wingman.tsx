@@ -1,4 +1,5 @@
 import WingmanMenu from './WingmanMenu';
+import Icon from './WorkspaceIcon';
 import {
   createEffect,
   createMemo,
@@ -13,7 +14,7 @@ import type { WorkspaceController } from '../app/contracts';
 import { connectionPrompt } from '../app/cli-guide';
 import ViewAnnotationEditor from './ViewAnnotationEditor';
 import WingmanMessageView from './WingmanMessageView';
-import type { Attachment, MessageView } from '../app/messaging';
+import type { Attachment, MessageView, Messaging } from '../app/messaging';
 import { groupActivity } from '../app/wingman-activity';
 import WorkspacePanel, { type PanelPreferences } from './WorkspacePanel';
 import WingmanTurn from './WingmanTurn';
@@ -27,8 +28,19 @@ import type {
 import ScreenshotCapture from './ScreenshotCapture';
 import { RegionImages } from '../pdf/region-images';
 import './wingman.css';
+import type { CloudStorage } from '../cloud/storage';
+
+export interface WingmanHandle {
+  askAboutView(kind: 'plan' | '3d'): void;
+  unread(): number;
+  lastReply(): number | undefined;
+}
 
 interface Props {
+  cloud?: CloudStorage | undefined;
+  reviewOpen?: boolean | undefined;
+  onSetup(): void;
+  onReady?(handle: WingmanHandle): void;
   preferences: PanelPreferences;
   temporarilyCollapsed: boolean;
   onPinnedChange(value: boolean): void;
@@ -61,7 +73,8 @@ export default function Wingman(props: Props) {
   const [entries, setEntries] = createSignal(messaging.activity);
   const [peeking, setPeeking] = createSignal(false);
   const visible = () =>
-    (props.preferences.pinned() && !props.temporarilyCollapsed) || peeking();
+    props.reviewOpen ??
+    ((props.preferences.pinned() && !props.temporarilyCollapsed) || peeking());
   const [peek, setPeek] = createSignal(0);
   const replyIds = createMemo(
     () =>
@@ -311,8 +324,17 @@ export default function Wingman(props: Props) {
       glowTimer = setTimeout(() => setGlowing(false), 1800);
     },
   };
+  function askAboutView(kind: '3d' | 'plan') {
+    if (!props.canAttachView || sending()) return;
+    attachView(kind);
+  }
   onSettled(() => {
     props.controller.setPresentation(presentation);
+    props.onReady?.({
+      askAboutView,
+      unread,
+      lastReply: () => replyIds().at(-1),
+    });
     const keydown = (event: KeyboardEvent) => {
       if (
         (event.metaKey || event.ctrlKey) &&
@@ -450,8 +472,24 @@ export default function Wingman(props: Props) {
   return (
     <>
       <Show when={props.controller.project()}>
+        <Show when={props.reviewOpen === false && swapped()}>
+          <button
+            type="button"
+            class={['review-return', props.viewMode === '3d' && 'over-model']}
+            disabled={props.navigationDisabled || changingView()}
+            title="Return to your view"
+            aria-label="Return to your view"
+            onClick={() => {
+              action(restore);
+            }}
+          >
+            <Icon name="back" />
+            My view
+          </button>
+        </Show>
         <WorkspacePanel
           name="wingman"
+          reviewOpen={props.reviewOpen}
           label="Wingman"
           side="right"
           preferences={props.preferences}
@@ -492,7 +530,17 @@ export default function Wingman(props: Props) {
                     : 'Pause AI — blocks new AI commands; chat still works'
                 }
                 onClick={() => {
-                  messaging.setPaused(!conversation().paused);
+                  if (props.cloud) {
+                    void props.cloud.chat
+                      .pause(!conversation().paused)
+                      .catch((error: unknown) =>
+                        setError(
+                          error instanceof Error
+                            ? error.message
+                            : String(error),
+                        ),
+                      );
+                  } else messaging.setPaused(!conversation().paused);
                 }}
               >
                 <svg
@@ -512,8 +560,12 @@ export default function Wingman(props: Props) {
                 </svg>
               </button>
               <WingmanMenu
+                hosted={!!props.cloud}
                 waiting={conversation().waiting}
-                onCopyPrompt={() => setPromptOpen((v) => !v)}
+                onCopyPrompt={() => {
+                  if (props.cloud) props.onSetup();
+                  else setPromptOpen((v) => !v);
+                }}
                 onEnd={() => {
                   messaging.stopWaiting();
                 }}
@@ -621,21 +673,40 @@ export default function Wingman(props: Props) {
                 aria-label="Messages"
                 aria-live="polite"
               >
-                <Show when={!messages().length && !entries().length}>
+                <Show
+                  when={
+                    props.cloud
+                      ? !replyIds().length
+                      : !messages().length && !entries().length
+                  }
+                >
                   <div class="wingman-empty">
                     <p>
-                      {firstConnection()
-                        ? 'Wingman connects to an AI agent you run on this computer. Copy a prompt below and paste it into your AI to get started.'
-                        : 'Messages are saved here. Your AI sees them on its next Bluewing command.'}
+                      {props.cloud
+                        ? messages().length
+                          ? 'Your message is saved. Ask your AI to check Wingman, or connect an app below.'
+                          : 'Use your own AI to review plans and ask questions here. Already connected? Ask your AI to check Wingman.'
+                        : firstConnection()
+                          ? 'Wingman connects to an AI agent you run on this computer. Copy a prompt below and paste it into your AI to get started.'
+                          : 'Messages are saved here. Your AI sees them on its next Bluewing command.'}
                     </p>
-                    <Show when={firstConnection()}>
+                    <Show when={props.cloud || firstConnection()}>
                       <button
                         type="button"
                         class="primary"
-                        aria-expanded={promptOpen() ? 'true' : 'false'}
-                        onClick={() => setPromptOpen((open) => !open)}
+                        aria-expanded={
+                          props.cloud
+                            ? undefined
+                            : promptOpen()
+                              ? 'true'
+                              : 'false'
+                        }
+                        onClick={() => {
+                          if (props.cloud) props.onSetup();
+                          else setPromptOpen((open) => !open);
+                        }}
                       >
-                        Copy AI prompt
+                        {props.cloud ? 'Connect AI app' : 'Copy AI prompt'}
                       </button>
                     </Show>
                   </div>
@@ -675,26 +746,11 @@ export default function Wingman(props: Props) {
                         <div class="wingman-message-images">
                           <For each={message.attachments}>
                             {(attachment) => (
-                              <Show
-                                when={!attachment.unavailable}
-                                fallback={
-                                  <span class="wingman-empty">
-                                    {attachment.name} (image unavailable)
-                                  </span>
-                                }
-                              >
-                                <a
-                                  href={attachment.dataUrl}
-                                  target="_blank"
-                                  rel="noreferrer"
-                                  title="Open screenshot"
-                                >
-                                  <img
-                                    src={attachment.dataUrl}
-                                    alt={attachment.name}
-                                  />
-                                </a>
-                              </Show>
+                              <Screenshot
+                                attachment={attachment}
+                                visible={visible()}
+                                messaging={messaging}
+                              />
                             )}
                           </For>
                         </div>
@@ -833,6 +889,7 @@ export default function Wingman(props: Props) {
                       <div class="wingman-view-choice">
                         <button
                           type="button"
+                          aria-label="Attach plan view"
                           onClick={() => {
                             attachView('plan');
                           }}
@@ -841,6 +898,7 @@ export default function Wingman(props: Props) {
                         </button>
                         <button
                           type="button"
+                          aria-label="Attach 3D view"
                           onClick={() => {
                             attachView('3d');
                           }}
@@ -906,7 +964,7 @@ export default function Wingman(props: Props) {
               setDraftViews((items) => [...items, saved]);
               setEditingView(null);
               props.onPinnedChange(true);
-              setPeek((value) => value + 1);
+              if (props.reviewOpen === undefined) setPeek((value) => value + 1);
             }}
           />
         )}
@@ -936,5 +994,82 @@ export default function Wingman(props: Props) {
         />
       </Show>
     </>
+  );
+}
+
+function Screenshot(props: {
+  attachment: Attachment;
+  visible: boolean;
+  messaging: Messaging;
+}) {
+  let slot!: HTMLSpanElement;
+  const [near, setNear] = createSignal(false);
+  const [url, setUrl] = createSignal<string | null>();
+  const scale = () =>
+    Math.min(1, 130 / props.attachment.width, 100 / props.attachment.height);
+  onSettled(() => {
+    const observer = new IntersectionObserver(
+      ([entry]) => setNear(!!entry?.isIntersecting),
+      { root: slot.closest('[role="log"]'), rootMargin: '150px 0px' },
+    );
+    observer.observe(slot);
+    return () => {
+      observer.disconnect();
+    };
+  });
+  createEffect(
+    () => (props.visible && near() ? props.attachment : undefined),
+    (image) => {
+      if (!image) {
+        setUrl(undefined);
+        return;
+      }
+      const request = new AbortController();
+      void props.messaging.loadImage(image, request.signal).then(
+        (value) => {
+          if (!request.signal.aborted)
+            setUrl(value.endsWith(',') ? null : value);
+        },
+        () => {
+          if (!request.signal.aborted) setUrl(null);
+        },
+      );
+      return () => {
+        request.abort();
+      };
+    },
+    { name: 'wingman.screenshot' },
+  );
+  return (
+    <span
+      ref={slot}
+      style={{
+        width: String(props.attachment.width * scale()) + 'px',
+        height: String(props.attachment.height * scale()) + 'px',
+        overflow: 'hidden',
+      }}
+    >
+      <Show when={url() === null}>
+        <span class="wingman-empty">
+          {props.attachment.name} (image unavailable)
+        </span>
+      </Show>
+      <Show when={url()}>
+        {(src) => (
+          <a
+            href={src()}
+            target="_blank"
+            rel="noreferrer"
+            title="Open screenshot"
+          >
+            <img
+              src={src()}
+              alt={props.attachment.name}
+              onError={() => setUrl(null)}
+            />
+          </a>
+        )}
+      </Show>
+    </span>
   );
 }

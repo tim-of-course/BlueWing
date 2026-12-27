@@ -1,3 +1,4 @@
+import { closeProject, openTool, workspaceTab } from './workspace-actions';
 import { expect, type Page } from '@playwright/test';
 import { drawWall, startProject } from './takeoff';
 
@@ -83,7 +84,7 @@ export async function navigatorWorkflow(page: Page) {
     'aria-expanded',
     'false',
   );
-  await page.getByRole('button', { name: 'Assemblies', exact: true }).click();
+  await openTool(page, 'Assemblies');
   const editor = page.getByRole('dialog', {
     name: 'Assembly editor',
     exact: true,
@@ -143,7 +144,7 @@ export async function navigatorWorkflow(page: Page) {
   const csv = page.waitForEvent('download');
   await page.getByRole('button', { name: 'Export CSV', exact: true }).click();
   expect((await csv).suggestedFilename()).toMatch(/\.csv$/);
-  await page.getByRole('button', { name: 'Drawing', exact: true }).click();
+  await workspaceTab(page, 'plan').click();
   await expect(groupName).toHaveValue('Draft walls');
   await page.getByRole('button', { name: 'Cancel group edit' }).click();
 
@@ -186,7 +187,7 @@ export async function navigatorWorkflow(page: Page) {
   await page.getByRole('button', { name: 'Zoom in', exact: true }).click();
   const zoom = await canvas.getAttribute('data-camera-zoom');
   await page.getByRole('button', { name: 'Quantities', exact: true }).click();
-  await page.getByRole('button', { name: 'Drawing', exact: true }).click();
+  await workspaceTab(page, 'plan').click();
   await expect(canvas).toHaveAttribute('data-camera-zoom', zoom ?? '');
 
   const choosing = page.waitForEvent('filechooser');
@@ -224,7 +225,7 @@ export async function navigatorWorkflow(page: Page) {
   );
   await firstRow.click();
   await expect(canvas).toHaveAttribute('data-sheet-id', firstId);
-  await page.getByRole('button', { name: 'Close', exact: true }).click();
+  await closeProject(page);
   await page.getByRole('button', { name: 'Open project', exact: true }).click();
   await expect(page.locator('.sheet-row').last()).toContainText(
     'A2.0 Floor plan',
@@ -244,6 +245,7 @@ export async function navigatorWorkflow(page: Page) {
   await expect(preview).toHaveAttribute('data-sheet-id', firstId);
   await expect(preview.getByRole('img')).toBeVisible();
   await page.reload();
+  await page.getByRole('button', { name: 'Open project', exact: true }).click();
   await expect(
     page.getByRole('separator', { name: 'Resize Sheets', exact: true }),
   ).toHaveAttribute('aria-valuenow', String(beforeWidth + 50));

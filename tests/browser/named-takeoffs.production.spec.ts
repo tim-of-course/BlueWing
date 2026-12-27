@@ -1,3 +1,4 @@
+import { closeProject } from './workspace-actions';
 import { expect, test } from '@playwright/test';
 import { startProject, drawWall } from './takeoff';
 import { readDownload } from './estimaker';
@@ -60,8 +61,8 @@ test('built named takeoffs isolate quantities, signed export and reopening', asy
   await expect(
     page.getByRole('table', { name: 'Material totals', exact: true }),
   ).toContainText('192 ft²');
-  await page.getByRole('button', { name: 'Close', exact: true }).click();
-  await page.getByRole('button', { name: 'Open', exact: true }).click();
+  await closeProject(page);
+  await page.getByRole('button', { name: 'Open project', exact: true }).click();
   await page.getByLabel('Active takeoff').selectOption(id);
   await expect(
     page.getByRole('table', { name: 'Material totals', exact: true }),

@@ -11,6 +11,7 @@ import PieceSchedule, { displayLength } from './PieceSchedule';
 import { createMemo, createSignal, For, Show } from 'solid-js';
 import { presentQuantities } from '../core/quantity-presentation';
 import { inspectReview } from '../core/review';
+import { starterMaterialName } from '../core/object-summary';
 import type { WorkspaceController } from '../app/contracts';
 import type { CalculationSnapshot } from '../core/calculation-state';
 import type { Project } from '../core/types';
@@ -74,6 +75,7 @@ export default function Quantities(props: {
   onError: (message: string) => void;
   onShowOnPlan: (ids: string[], groupId?: string) => void;
   onOpenReview: (status?: ReviewDisplayStatus) => void;
+  reviewing?: boolean;
   navigationDisabled?: boolean;
 }) {
   const [filter, setFilter] = createSignal('');
@@ -100,6 +102,17 @@ export default function Quantities(props: {
       return current ? inspectReview(current) : undefined;
     },
     { name: 'quantities.review' },
+  );
+  const geometryStatuses = createMemo(
+    () => {
+      const statuses = new Map<string, ReviewDisplayStatus>();
+      for (const { target, effectiveStatus } of review()?.marks ?? []) {
+        if (target.kind === 'geometry')
+          statuses.set(target.id, effectiveStatus);
+      }
+      return statuses;
+    },
+    { name: 'quantities.geometryStatuses' },
   );
   const reviewCounts = createMemo(
     () => {
@@ -156,6 +169,16 @@ export default function Quantities(props: {
     },
     { name: 'quantities.materialDescriptions' },
   );
+  function reviewName(output: Output) {
+    if (
+      !props.reviewing ||
+      output.modeling !== 'modeled' ||
+      output.specialOrder
+    )
+      return;
+    const name = starterMaterialName(output.materialId);
+    if (name) return [name, output.orderDetail].filter(Boolean).join(' · ');
+  }
   function showLine(output: Output) {
     const sources = output.sources.filter((source) => source.geometryId);
     const groupId = sources[0]?.groupId ?? output.groupId;
@@ -186,50 +209,55 @@ export default function Quantities(props: {
           </h1>
           <p>Trace each output to its group and drawing sources.</p>
         </div>
-        <div class="button-row">
-          <button
-            type="button"
-            onClick={() => {
-              const report = props.onError;
-              void props.controller
-                .exportEstiMaker()
-                .catch((cause: unknown) => {
+        <details class="quantity-exports" open={!props.reviewing}>
+          <summary>Export</summary>
+          <div class="button-row">
+            <button
+              type="button"
+              onClick={() => {
+                const report = props.onError;
+                void props.controller
+                  .exportEstiMaker()
+                  .catch((cause: unknown) => {
+                    report(
+                      cause instanceof Error ? cause.message : String(cause),
+                    );
+                  });
+              }}
+            >
+              Export to EstiMaker
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                const report = props.onError;
+                void props.controller.exportPieces().catch((cause: unknown) => {
                   report(
                     cause instanceof Error ? cause.message : String(cause),
                   );
                 });
-            }}
-          >
-            Export to EstiMaker
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              const report = props.onError;
-              void props.controller.exportPieces().catch((cause: unknown) => {
-                report(cause instanceof Error ? cause.message : String(cause));
-              });
-            }}
-          >
-            Export piece CSV
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              exportFile('csv');
-            }}
-          >
-            Export CSV
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              exportFile('json');
-            }}
-          >
-            Export JSON
-          </button>
-        </div>
+              }}
+            >
+              Export piece CSV
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                exportFile('csv');
+              }}
+            >
+              Export CSV
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                exportFile('json');
+              }}
+            >
+              Export JSON
+            </button>
+          </div>
+        </details>
       </div>
       <Show when={props.controller.quantities()}>
         {(result) => (
@@ -331,15 +359,24 @@ export default function Quantities(props: {
               </Show>
               <For each={reviewCounts()} keyed={(item) => item.status}>
                 {(item) => (
-                  <button
-                    type="button"
-                    disabled={props.navigationDisabled}
-                    onClick={() => {
-                      props.onOpenReview(item().status);
-                    }}
+                  <Show
+                    when={!props.reviewing}
+                    fallback={
+                      <span>
+                        {reviewAttentionLabel(item().status, item().count)}
+                      </span>
+                    }
                   >
-                    {reviewAttentionLabel(item().status, item().count)}
-                  </button>
+                    <button
+                      type="button"
+                      disabled={props.navigationDisabled}
+                      onClick={() => {
+                        props.onOpenReview(item().status);
+                      }}
+                    >
+                      {reviewAttentionLabel(item().status, item().count)}
+                    </button>
+                  </Show>
                 )}
               </For>
             </div>
@@ -422,7 +459,7 @@ export default function Quantities(props: {
                 </div>
               }
             >
-              <table>
+              <table class="order-lines">
                 <caption>Material totals</caption>
                 <thead>
                   <tr>
@@ -443,9 +480,10 @@ export default function Quantities(props: {
                     {(entry) => (
                       <tr>
                         <td>
-                          {entry.output.packedCount === undefined
-                            ? (entry.row?.description ?? entry.description)
-                            : entry.description}
+                          {reviewName(entry.output) ??
+                            (entry.output.packedCount === undefined
+                              ? (entry.row?.description ?? entry.description)
+                              : entry.description)}
                           <br />
                           <small>
                             <Show when={changeOrder()}>
@@ -462,7 +500,7 @@ export default function Quantities(props: {
                                 ]?.name}
                           </small>
                         </td>
-                        <td>
+                        <td data-label="Order qty">
                           {entry.row
                             ? quantityLabel(entry.row.quantity, entry.row.unit)
                             : entry.output.complete
@@ -500,8 +538,8 @@ export default function Quantities(props: {
                             </details>
                           </Show>
                         </td>
-                        <td>{entry.category || '—'}</td>
-                        <td>
+                        <td data-label="Category">{entry.category || '—'}</td>
+                        <td data-label="Order pieces">
                           {entry.output.packageKind
                             ? number(entry.output.packageCount ?? 0) +
                               ' ' +
@@ -524,7 +562,9 @@ export default function Quantities(props: {
                               ? '—'
                               : ''}
                         </td>
-                        <td>{quantityStatus(entry, project())}</td>
+                        <td data-label="Status">
+                          {quantityStatus(entry, project())}
+                        </td>
                         <td>
                           <button
                             type="button"
@@ -549,7 +589,7 @@ export default function Quantities(props: {
               </table>
             </Show>
             <Show when={changeOrder()}>
-              <table>
+              <table class="change-totals">
                 <caption>Additions, deductions and net by material</caption>
                 <thead>
                   <tr>
@@ -581,8 +621,12 @@ export default function Quantities(props: {
                             total.amount,
                           ]}
                         >
-                          {(count) => (
-                            <td>
+                          {(count, index) => (
+                            <td
+                              data-label={
+                                ['Additions', 'Deductions', 'Net'][index()]
+                              }
+                            >
                               {quantityLabel(count, total.unit)}
                               <Show when={total.stockLength}>
                                 {(stock) => (
@@ -648,8 +692,12 @@ export default function Quantities(props: {
             >
               {(entry) => {
                 const output = () => entry().output;
+                const [open, setOpen] = createSignal(false);
                 return (
-                  <details class="quantity-output">
+                  <details
+                    class="quantity-output"
+                    onToggle={(event) => setOpen(event.currentTarget.open)}
+                  >
                     <summary>
                       <strong>
                         {output().packedCount !== undefined
@@ -658,9 +706,11 @@ export default function Quantities(props: {
                               output().groupId
                             ]?.name ?? output().groupId)}{' '}
                         /{' '}
-                        {output().packedCount !== undefined
-                          ? entry().description
-                          : (entry().row?.description ?? entry().description)}
+                        {reviewName(output()) ??
+                          (output().packedCount !== undefined
+                            ? entry().description
+                            : (entry().row?.description ??
+                              entry().description))}
                       </strong>{' '}
                       <button
                         type="button"
@@ -822,104 +872,104 @@ export default function Quantities(props: {
                     <For each={output().diagnostics}>
                       {(message) => <p class="warning">{message}</p>}
                     </For>
-                    <table>
-                      <caption>Drawing contributions</caption>
-                      <thead>
-                        <tr>
-                          <th>Source</th>
-                          <th>Inputs</th>
-                          <th>Base contribution</th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        <For
-                          each={output().sources.slice(0, 300)}
-                          keyed={(source) =>
-                            source.pieceId ??
-                            source.surfaceId ??
-                            JSON.stringify([
-                              source.assignmentId,
-                              source.outputId,
-                              source.geometryId,
-                            ])
-                          }
-                        >
-                          {(source) => (
-                            <tr>
-                              <td>
-                                <button
-                                  type="button"
-                                  title="Show on plan"
-                                  disabled={
-                                    props.navigationDisabled ||
-                                    !source().geometryId
-                                  }
-                                  onClick={() => {
-                                    const geometry =
-                                      props.controller.project()?.geometries[
-                                        source().geometryId
-                                      ];
-                                    if (geometry) {
-                                      props.onShowOnPlan(
-                                        [geometry.id],
-                                        (source().groupId ??
-                                          output().groupId) ||
-                                          undefined,
-                                      );
+                    <Show when={open()}>
+                      <table>
+                        <caption>Drawing contributions</caption>
+                        <thead>
+                          <tr>
+                            <th>Source</th>
+                            <th>Inputs</th>
+                            <th>Base contribution</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          <For
+                            each={output().sources.slice(0, 300)}
+                            keyed={(source) =>
+                              source.pieceId ??
+                              source.surfaceId ??
+                              JSON.stringify([
+                                source.assignmentId,
+                                source.outputId,
+                                source.geometryId,
+                              ])
+                            }
+                          >
+                            {(source) => (
+                              <tr>
+                                <td>
+                                  <button
+                                    type="button"
+                                    title="Show on plan"
+                                    disabled={
+                                      props.navigationDisabled ||
+                                      !source().geometryId
                                     }
-                                  }}
-                                >
-                                  {props.controller.project()?.geometries[
-                                    source().geometryId
-                                  ]?.name ?? source().geometryId}
-                                </button>
-                                <For
-                                  each={review()?.marks.filter(
-                                    (mark) =>
-                                      mark.target.kind === 'geometry' &&
-                                      mark.target.id === source().geometryId,
-                                  )}
-                                >
-                                  {(mark) => (
-                                    <small>
-                                      {' '}
-                                      ·{' '}
-                                      {reviewStatusLabel(mark.effectiveStatus)}
-                                    </small>
-                                  )}
-                                </For>
-                              </td>
-                              <td>
-                                {Object.entries(source().inputs)
-                                  .map(([key, value]) => {
-                                    const unit = entry().inputDefinitions.find(
-                                      (input) => input.name === key,
-                                    )?.unit;
-                                    const text =
-                                      typeof value === 'number' &&
-                                      (unit === 'ft' || unit === 'in')
-                                        ? quantityLabel(value, unit)
-                                        : String(value);
-                                    return key + ': ' + text;
-                                  })
-                                  .join(', ') || '—'}
-                              </td>
-                              <td>
-                                {source().value === null
-                                  ? (source().diagnostic ?? 'Unavailable')
-                                  : quantityLabel(
-                                      source().value ?? 0,
-                                      output().unit,
+                                    onClick={() => {
+                                      const geometry =
+                                        props.controller.project()?.geometries[
+                                          source().geometryId
+                                        ];
+                                      if (geometry) {
+                                        props.onShowOnPlan(
+                                          [geometry.id],
+                                          (source().groupId ??
+                                            output().groupId) ||
+                                            undefined,
+                                        );
+                                      }
+                                    }}
+                                  >
+                                    {props.controller.project()?.geometries[
+                                      source().geometryId
+                                    ]?.name ?? source().geometryId}
+                                  </button>
+                                  <Show
+                                    when={geometryStatuses().get(
+                                      source().geometryId,
                                     )}
-                                <Show when={source().cutLength}>
-                                  {(cut) => <> × {displayLength(cut())}</>}
-                                </Show>
-                              </td>
-                            </tr>
-                          )}
-                        </For>
-                      </tbody>
-                    </table>
+                                  >
+                                    {(status) => (
+                                      <small>
+                                        {' '}
+                                        · {reviewStatusLabel(status())}
+                                      </small>
+                                    )}
+                                  </Show>
+                                </td>
+                                <td>
+                                  {Object.entries(source().inputs)
+                                    .map(([key, value]) => {
+                                      const unit =
+                                        entry().inputDefinitions.find(
+                                          (input) => input.name === key,
+                                        )?.unit;
+                                      const text =
+                                        typeof value === 'number' &&
+                                        (unit === 'ft' || unit === 'in')
+                                          ? quantityLabel(value, unit)
+                                          : String(value);
+                                      return key + ': ' + text;
+                                    })
+                                    .join(', ') || '—'}
+                                </td>
+                                <td>
+                                  {source().value === null
+                                    ? (source().diagnostic ?? 'Unavailable')
+                                    : quantityLabel(
+                                        source().value ?? 0,
+                                        output().unit,
+                                      )}
+                                  <Show when={source().cutLength}>
+                                    {(cut) => <> × {displayLength(cut())}</>}
+                                  </Show>
+                                </td>
+                              </tr>
+                            )}
+                          </For>
+                        </tbody>
+                      </table>
+                    </Show>
                     <Show when={output().sources.length > 300}>
                       <p class="muted">
                         Showing 300 of {output().sources.length} contributions.

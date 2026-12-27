@@ -336,6 +336,8 @@ export interface BranchWrite {
   checkpoint: object | null;
 }
 export interface PersistencePort {
+  /** Opt in only for save implementations that read immutable session records. */
+  readonly acceptsFrozenProjects?: boolean;
   /** Branch writes, when present, commit in the same transaction. */
   save(
     previousProject: Project,
@@ -364,6 +366,8 @@ export interface CommandRequest extends CommandCall {
   projectId: string;
   expectedRevision: number;
   origin?: string;
+  /** Set by the host when several authenticated editors share a history. */
+  historyActor?: string;
   /** Run on this agent branch instead of the live project. */
   branch?: string;
 }

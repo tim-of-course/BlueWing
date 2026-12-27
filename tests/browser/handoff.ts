@@ -1,7 +1,9 @@
+import { projectMenu } from './workspace-actions';
 import { expect, type Page } from '@playwright/test';
 
 export async function openHandoff(page: Page, html: string) {
   const choosing = page.waitForEvent('filechooser');
+  await projectMenu(page).click();
   await page
     .getByRole('button', { name: 'Open handoff document', exact: true })
     .click();

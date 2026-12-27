@@ -168,13 +168,18 @@ function quantity(value: Quantity) {
   return quantityLabel(value.value, value.unit);
 }
 
-function measurementText(measurement: ObjectSummary['measurement']) {
+function measurementText(
+  measurement: ObjectSummary['measurement'],
+  expanded?: boolean,
+) {
   if (measurement.length) return quantity(measurement.length);
   if (measurement.area && measurement.perimeter)
     return `${quantity(measurement.area)} · perimeter ${quantity(measurement.perimeter)}`;
   if (measurement.count) return quantity(measurement.count);
   return measurement.diagnostic === 'Sheet is not calibrated'
-    ? 'Scale not set — press R to set'
+    ? expanded
+      ? 'Scale not set'
+      : 'Scale not set — press R to set'
     : 'Measurement unavailable';
 }
 
@@ -192,37 +197,44 @@ export default function HoverPopover(props: {
       anchor: props.anchor,
       onAvoid: props.onAvoid,
     }));
-    const width = element.offsetWidth;
-    const height = element.offsetHeight;
-    const right = parent.clientWidth - 8;
-    const bottom = parent.clientHeight - 8;
-    const clamp = (value: number, limit: number) =>
-      Math.max(8, Math.min(value, limit));
-    const leftSide = anchor.x + 14 + width > right;
-    const above = anchor.y + 16 + height > bottom;
-    const position = (left: boolean, top: boolean) => ({
-      x: clamp(anchor.x + (left ? -width - 14 : 14), right - width),
-      y: clamp(anchor.y + (top ? -height - 12 : 16), bottom - height),
+    // Use the first layout result instead of forcing a workspace reflow
+    // inside the hover handler. The card stays hidden until it is placed.
+    const observer = new ResizeObserver(() => {
+      observer.disconnect();
+      const width = element.offsetWidth;
+      const height = element.offsetHeight;
+      const right = parent.clientWidth - 8;
+      const bottom = parent.clientHeight - 8;
+      const clamp = (value: number, limit: number) =>
+        Math.max(8, Math.min(value, limit));
+      const leftSide = anchor.x + 14 + width > right;
+      const above = anchor.y + 16 + height > bottom;
+      const position = (left: boolean, top: boolean) => ({
+        x: clamp(anchor.x + (left ? -width - 14 : 14), right - width),
+        y: clamp(anchor.y + (top ? -height - 12 : 16), bottom - height),
+      });
+      const initial = position(leftSide, above);
+      const place = ({ x, y }: Point) => {
+        element.style.left = `${String(x)}px`;
+        element.style.top = `${String(y)}px`;
+        element.style.visibility = 'visible';
+      };
+      place(initial);
+      onAvoid((point) => {
+        if (
+          point.x < initial.x ||
+          point.x > initial.x + width ||
+          point.y < initial.y ||
+          point.y > initial.y + height
+        )
+          return;
+        place(position(!leftSide, !above));
+        onAvoid(null);
+      });
     });
-    const initial = position(leftSide, above);
-    const place = ({ x, y }: Point) => {
-      element.style.left = `${String(x)}px`;
-      element.style.top = `${String(y)}px`;
-      element.style.visibility = 'visible';
-    };
-    place(initial);
-    onAvoid((point) => {
-      if (
-        point.x < initial.x ||
-        point.x > initial.x + width ||
-        point.y < initial.y ||
-        point.y > initial.y + height
-      )
-        return;
-      place(position(!leftSide, !above));
-      onAvoid(null);
-    });
+    observer.observe(element);
     return () => {
+      observer.disconnect();
       onAvoid(null);
     };
   });
@@ -235,6 +247,17 @@ export default function HoverPopover(props: {
         card = element;
       }}
     >
+      <ObjectOverview summary={props.summary} />
+    </div>
+  );
+}
+
+export function ObjectOverview(props: {
+  summary: ObjectSummary;
+  expanded?: boolean;
+}) {
+  return (
+    <>
       <div class="hover-popover-header">
         <strong>
           {props.summary.geometry.name ||
@@ -259,7 +282,7 @@ export default function HoverPopover(props: {
           'object-material-warning': !!props.summary.measurement.diagnostic,
         }}
       >
-        {measurementText(props.summary.measurement)}
+        {measurementText(props.summary.measurement, props.expanded)}
       </div>
       <Show
         when={props.summary.groups.length}
@@ -280,7 +303,7 @@ export default function HoverPopover(props: {
           </Show>
         </div>
       </Show>
-      <ObjectMaterials summary={props.summary} compact />
-    </div>
+      <ObjectMaterials summary={props.summary} compact={!props.expanded} />
+    </>
   );
 }

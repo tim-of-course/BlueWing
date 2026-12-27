@@ -1,9 +1,12 @@
 import type { AssetRange } from '../platform/storage-model';
+import { provide } from './random-file';
 import type { Sheet } from '../core/types';
-import type { PageText } from './page-text';
+import type { LineMatches, Probe } from './vector-lines';
+import type { PageText, PageMatches } from './page-text';
 import type { PerformanceRecorder } from '../performance/recorder';
 import type {
   EncodedRaster,
+  PdfRenderBounds,
   PdfWorkerRequest,
   PdfWorkerResponse,
   RasterImage,
@@ -12,7 +15,7 @@ import type {
 
 type Operation = Extract<
   PdfWorkerRequest,
-  { type: 'open' | 'import' | 'text' | 'render' }
+  { type: 'open' | 'import' | 'text' | 'render' | 'find' | 'lines' }
 >;
 type Body<T = Operation> = T extends { id: number } ? Omit<T, 'id'> : never;
 interface Pending {
@@ -67,7 +70,13 @@ export class PdfWorkerClient {
       return await this.request<{ numPages: number }>(
         {
           type: 'open',
-          source: bytes ? { bytes } : { length: source.length },
+          source:
+            source instanceof Uint8Array
+              ? { bytes: source }
+              : {
+                  length: source.length,
+                  ...(source.directory ? { directory: source.directory } : {}),
+                },
         },
         undefined,
         undefined,
@@ -78,11 +87,29 @@ export class PdfWorkerClient {
     }
   }
 
-  import(assetId: string, name: string) {
-    return this.request<Sheet[]>({ type: 'import', assetId, name });
+  async import(
+    assetId: string,
+    name: string,
+    index?: (blocks: number[]) => void,
+  ) {
+    const result = await this.request<
+      Sheet[] | { sheets: Sheet[]; blocks: number[] }
+    >({ type: 'import', assetId, name });
+    if (Array.isArray(result)) return result;
+    index?.(result.blocks);
+    return result.sheets;
   }
-  text(sheet: Sheet, signal?: AbortSignal) {
-    return this.request<PageText>({ type: 'text', sheet }, signal);
+  lines(sheet: Sheet, probe: Probe, signal?: AbortSignal) {
+    return this.request<LineMatches>({ type: 'lines', sheet, probe }, signal);
+  }
+  find(sheet: Sheet, needle: string, signal?: AbortSignal) {
+    return this.request<PageMatches>({ type: 'find', sheet, needle }, signal);
+  }
+  text(sheet: Sheet, signal?: AbortSignal, region?: PdfRenderBounds) {
+    return this.request<PageText>(
+      { type: 'text', sheet, ...(region ? { region } : {}) },
+      signal,
+    );
   }
   render(
     sheet: Sheet,
@@ -231,6 +258,25 @@ export class PdfWorkerClient {
   }
 
   private async receive(data: PdfWorkerResponse) {
+    if (data.type === 'block') {
+      const range = data.range;
+      const end = this.recorder?.span('pdf.range.read', {
+        offset: range.begin,
+        bytes: range.end - range.begin,
+      });
+      try {
+        const bytes = await this.source?.read(
+          range.begin,
+          range.end - range.begin,
+        );
+        provide(range, bytes);
+      } catch {
+        provide(range);
+      } finally {
+        end?.();
+      }
+      return;
+    }
     if (data.type === 'range') {
       const end = this.recorder?.span('pdf.range.read', {
         offset: data.begin,

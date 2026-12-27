@@ -11,3 +11,6 @@ assets/pdfium/
 tmp/
 output/
 tests/platform/.compiled/
+.wrangler/
+cloud/build/
+cloud/renderer/build/

@@ -1,15 +1,10 @@
-import { takeoffContext, deductionGeometryIds } from '../core/takeoffs';
+import { takeoffContext } from '../core/takeoffs';
 import type { Project } from '../core/types';
 import type { PdfDocuments } from '../pdf/documents';
 import { imageDimension } from '../pdf/image-resolution';
-import { paintAnnotation } from '../components/canvas/annotations';
-import { paintTakeoff } from '../components/canvas/paint';
+import { paintOverlay } from '../components/canvas/overlay';
+import { scene } from '../cloud/jobs';
 import type { PlanSnippet } from '../core/review';
-import {
-  categoryPaintColors,
-  geometryCategories,
-  geometryMatchesCategories,
-} from '../core/categories';
 
 export interface RenderOptions {
   sheetId: string;
@@ -76,43 +71,7 @@ export async function renderImage(
   }
   context.scale(scale, scale);
   context.translate(-bounds.x, -bounds.y);
-  const tags = geometryCategories(project);
-  const included = (id: string) =>
-    geometryMatchesCategories(tags[id] ?? [], options.categories);
-  if (options.mode !== 'plan') {
-    paintTakeoff(
-      context,
-      Object.values(project.geometries).filter(
-        (geometry) => geometry.sheetId === sheet.id && included(geometry.id),
-      ),
-      {
-        deductionIds: deductionGeometryIds(project),
-        categoryColors: categoryPaintColors(project, options.categories),
-        unitsPerPixel: 1 / scale,
-      },
-    );
-  }
-  if (options.highlightIds?.length) {
-    const highlights = new Set(options.highlightIds);
-    paintTakeoff(
-      context,
-      Object.values(project.geometries).filter(
-        (g) => g.sheetId === sheet.id && highlights.has(g.id) && included(g.id),
-      ),
-      {
-        colors: Object.fromEntries(
-          options.highlightIds.map((id) => [id, '#f59e0b']),
-        ),
-        deductionIds: deductionGeometryIds(project),
-        unitsPerPixel: 2 / scale,
-      },
-    );
-  }
-  if (options.showSheetAnnotations) {
-    for (const annotation of Object.values(project.annotations))
-      if (annotation.sheetId === sheet.id)
-        paintAnnotation(context, annotation, 1 / scale);
-  }
+  paintOverlay(context, scene(project, options), scale);
   for (const annotation of options.annotations ?? []) {
     const first = annotation.points[0];
     if (!first) continue;

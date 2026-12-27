@@ -114,3 +114,23 @@
   border-radius: 50%;
   background: #71c5ff;
 }
+
+/* Keep folded panes findable. The label belongs to the same pin control. */
+.workspace-panel:is([data-collapsed-strip], [data-bottom-control])
+  > .workspace-panel-control[aria-expanded='false']::after {
+  content: attr(data-panel);
+  writing-mode: vertical-rl;
+  display: block;
+  position: absolute;
+  top: 34px;
+  padding: 6px;
+  color: #9fafc3;
+  font-size: 12px;
+  font-weight: 500;
+  letter-spacing: 0.02em;
+}
+.workspace-panel[data-bottom-control]
+  > .workspace-panel-control[aria-expanded='false']::after {
+  top: auto;
+  bottom: 34px;
+}

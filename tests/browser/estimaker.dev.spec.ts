@@ -2,7 +2,7 @@ import { readFile, writeFile } from 'node:fs/promises';
 import { expect, test } from '@playwright/test';
 import { captureBrowserArtifact } from '@solidjs/diagnostics/playwright';
 import { expectNoDiagnostics, expectNoSilentHolds } from '@solidjs/diagnostics';
-import { captureErrors, cli, startWingmanProject } from './wingman';
+import { captureErrors, cli, mutate, startWingmanProject } from './wingman';
 import { drawWall } from './takeoff';
 import { readDownload } from './estimaker';
 import { fixture, importFixture } from '../fixtures/quantity-project';
@@ -106,7 +106,9 @@ test('Quantities and CLI share purchased footage and count rows; source/review n
         .locator('details.quantity-output')
         .filter({ has: page.locator('summary').filter({ hasText: 'Tee' }) });
       await expect(detail).not.toHaveAttribute('open');
-      await detail.locator('summary').click();
+      const summary = detail.locator('summary');
+      await expect(detail.locator('table')).toHaveCount(0);
+      await summary.press('Enter');
       await expect(detail).toContainText('Net / base');
       await expect(detail).toContainText('Required cuts');
       await expect(detail).toContainText('Needs clarification');
@@ -124,8 +126,13 @@ test('Quantities and CLI share purchased footage and count rows; source/review n
       const downloaded = await cliDownload;
       const path = await downloaded.path();
       if (!path) throw new Error('Missing CLI download');
+      // WebKit substitutes underscores for spaces in the suggested download name.
+      const exportName = `${project.name}-main.estimaker.json`;
+      expect([exportName, exportName.replaceAll(' ', '_')]).toContain(
+        downloaded.suggestedFilename(),
+      );
       expect(reply.response.data).toEqual({
-        path: downloaded.suggestedFilename(),
+        path: exportName,
         rowCount: 4,
         missingQuantityRowCount: 1,
       });
@@ -153,11 +160,21 @@ test('Quantities and CLI share purchased footage and count rows; source/review n
         ),
       ) as { outputs: unknown[] };
       expect(generic.outputs).toHaveLength(3);
-      await detail
-        .getByRole('table', { name: 'Drawing contributions' })
-        .getByRole('button')
-        .first()
-        .click();
+      const contributions = detail.getByRole('table', {
+        name: 'Drawing contributions',
+      });
+      await mutate(page, 'review.mark', {
+        id: 'review',
+        target: { kind: 'geometry', id: geometry.id },
+        status: 'needs-review',
+        note: 'Check',
+      });
+      await expect(contributions).toContainText('Flagged for review');
+      await summary.press('Space');
+      await expect(detail.locator('table')).toHaveCount(0);
+      await summary.click();
+      await expect(contributions).toContainText('Flagged for review');
+      await contributions.getByRole('button').first().click();
       await expect(
         page.getByLabel('Drawing canvas', { exact: true }),
       ).toBeVisible();

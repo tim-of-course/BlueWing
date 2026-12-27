@@ -1,3 +1,4 @@
+import { closeProject, openTool, workspaceTab } from './workspace-actions';
 import { expect, type Page } from '@playwright/test';
 import { drawWall, startProject } from './takeoff';
 import { openPanel } from './panels';
@@ -5,7 +6,7 @@ import { openPanel } from './panels';
 export async function materialLayoutWorkflow(page: Page): Promise<void> {
   await startProject(page);
   await drawWall(page);
-  await page.getByRole('button', { name: 'Assemblies', exact: true }).click();
+  await openTool(page, 'Assemblies');
   const editor = page.getByRole('dialog', { name: 'Assembly editor' });
   await editor
     .getByRole('button', { name: 'Global library', exact: true })
@@ -91,9 +92,7 @@ export async function materialLayoutWorkflow(page: Page): Promise<void> {
     .getByRole('button', { name: 'Save assignment', exact: true })
     .click();
   await expect(frpTotal).toContainText('288 ft²');
-  await page
-    .getByRole('combobox', { name: 'Workspace view', exact: true })
-    .selectOption('split');
+  await workspaceTab(page, 'split').click();
   const viewer = page.getByRole('region', { name: '3D construction viewer' });
   await viewer
     .getByRole('combobox', { name: 'View', exact: true })
@@ -108,7 +107,7 @@ export async function materialLayoutWorkflow(page: Page): Promise<void> {
   await expect(selected).toContainText('Installed finish area: 288.0 ft²');
   await expect(selected).toContainText('Total thickness 1/8"');
 
-  await page.getByRole('button', { name: 'Construction', exact: true }).click();
+  await openTool(page, 'Construction');
   const construction = page.getByRole('dialog', {
     name: 'Construction editor',
   });
@@ -144,12 +143,12 @@ export async function materialLayoutWorkflow(page: Page): Promise<void> {
   await expect(totals).not.toContainText('steel-stud-6in-unspecified');
   await expect(frpTotal).toContainText('288 ft²');
 
-  await page.getByRole('button', { name: 'Close', exact: true }).click();
+  await closeProject(page);
   await page.reload();
   await page.getByRole('button', { name: 'Open project', exact: true }).click();
   await page.getByRole('button', { name: 'Quantities', exact: true }).click();
   await expect(frpTotal).toContainText('288 ft²');
-  await page.getByRole('button', { name: 'Construction', exact: true }).click();
+  await openTool(page, 'Construction');
   await construction
     .getByRole('combobox', { name: 'Construction type', exact: true })
     .selectOption('headers');

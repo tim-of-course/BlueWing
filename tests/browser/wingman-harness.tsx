@@ -5,6 +5,8 @@ import { dispatchCli } from '../../src/app/cli';
 import type { CliConnection } from '../../src/app/cli-guide';
 import type { WingmanVisual } from '../../src/app/wingman-types';
 import '../../src/styles.css';
+import '../../src/components/workspace-header.css';
+import '../../src/components/phone-review.css';
 
 // Exercise the desktop CLI interpreter against the real UI with browser storage.
 const application = new Application(false);

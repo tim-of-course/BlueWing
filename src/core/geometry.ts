@@ -131,6 +131,39 @@ function intersects(a: Point, b: Point, c: Point, d: Point): boolean {
     onSegment(b, c, d)
   );
 }
+// For outlines over 64 points, disjoint boxes can rule out crossings reported only by rounding.
+function provesNoCrossings(points: readonly Point[]): boolean {
+  const edges = [];
+  for (let i = 0; i < points.length; i++) {
+    const a = points[i];
+    const b = points[(i + 1) % points.length];
+    if (!a || !b) return false;
+    edges.push({
+      i,
+      a,
+      b,
+      minX: Math.min(a.x, b.x),
+      maxX: Math.max(a.x, b.x),
+      minY: Math.min(a.y, b.y),
+      maxY: Math.max(a.y, b.y),
+    });
+  }
+  edges.sort((a, b) => a.minX - b.minX);
+  // Allow dense building outlines, but fall back after about an eighth of all pairs.
+  let budget = points.length ** 2 / 16;
+  for (const [i, u] of edges.entries()) {
+    for (let j = i + 1; j < edges.length; j++) {
+      const v = edges[j];
+      if (!v || v.minX > u.maxX) break;
+      if (--budget < 0) return false;
+      if (v.minY > u.maxY || u.minY > v.maxY) continue;
+      const gap = Math.abs(u.i - v.i);
+      if (gap === 1 || gap === points.length - 1) continue;
+      if (intersects(u.a, u.b, v.a, v.b)) return false;
+    }
+  }
+  return true;
+}
 export function validateGeometry(geometry: Geometry): void {
   const { points, kind } = geometry;
   if (points.some((point) => !finitePoint(point)))
@@ -153,6 +186,7 @@ export function validateGeometry(geometry: Geometry): void {
   const area = polygonArea(points);
   if (!Number.isFinite(area) || area <= 0)
     throw new Error('Area polygon must have positive finite area');
+  const noCrossings = points.length > 64 && provesNoCrossings(points);
   for (let i = 0; i < points.length; i++) {
     const a = points[i];
     const b = points[(i + 1) % points.length];
@@ -163,6 +197,7 @@ export function validateGeometry(geometry: Geometry): void {
       (previous.x - a.x) * (b.x - a.x) + (previous.y - a.y) * (b.y - a.y) > 0
     )
       throw new Error('Area edges overlap');
+    if (noCrossings) continue;
     for (let j = i + 1; j < points.length; j++) {
       if (j === i + 1 || (i === 0 && j === points.length - 1)) continue;
       const c = points[j];

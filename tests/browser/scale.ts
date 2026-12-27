@@ -1,5 +1,6 @@
+import { closeProject } from './workspace-actions';
 import { expect, type Page } from '@playwright/test';
-import { pagePoint } from './takeoff';
+import { actualSize, pagePoint } from './takeoff';
 
 export async function scaleWorkflow(page: Page) {
   const open = async () =>
@@ -28,8 +29,8 @@ export async function scaleWorkflow(page: Page) {
   await dialog.getByRole('button', { name: 'Apply scale' }).click();
   await expect(dialog).toBeHidden();
   await expect(status).toContainText('Scale: 1/4″ = 1′-0″');
-  await page.getByLabel('Drawing canvas', { exact: true }).press('Control+1');
   await page.getByRole('button', { name: 'Path (L)', exact: true }).click();
+  await actualSize(page);
   await pagePoint(page, 72, 144);
   await pagePoint(page, 360, 144);
   await page.getByRole('button', { name: 'Finish', exact: true }).click();
@@ -75,7 +76,7 @@ export async function scaleWorkflow(page: Page) {
     "6'",
   );
   await dialog.press('Escape');
-  await page.getByRole('button', { name: 'Close', exact: true }).click();
+  await closeProject(page);
   await page.getByRole('button', { name: 'Open project', exact: true }).click();
   await expect(status).toContainText("Scale: 1″ = 6'");
 }

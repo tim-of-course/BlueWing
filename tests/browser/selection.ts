@@ -1,5 +1,5 @@
 import { expect, type Page } from '@playwright/test';
-import { pagePoint } from './takeoff';
+import { actualSize, pagePoint } from './takeoff';
 
 export async function moveTo(page: Page, x: number, y: number) {
   const position = await page
@@ -26,9 +26,9 @@ export async function moveTo(page: Page, x: number, y: number) {
 
 export async function selectionWorkflow(page: Page) {
   const canvas = page.getByLabel('Drawing canvas', { exact: true });
-  const selected = page.locator('.workspace-toolbar .muted');
-  await canvas.press('Control+1');
+  const selected = page.locator('.selection-actions .muted');
   await page.getByRole('button', { name: 'Path (L)', exact: true }).click();
+  await actualSize(page);
   for (const y of [144, 220]) {
     await pagePoint(page, 72, y);
     await pagePoint(page, 360, y);
@@ -96,7 +96,7 @@ export async function selectionWorkflow(page: Page) {
   await expect(canvas).not.toHaveAttribute('data-brush-mode');
   await page.keyboard.up('b');
 
-  // Closed panel controls have their own space on both ends of the toolbar.
+  // The panel controls stay beside the plan when their panes collapse.
   await page
     .getByRole('button', { name: 'Collapse Sheets', exact: true })
     .click();
@@ -116,9 +116,21 @@ export async function selectionWorkflow(page: Page) {
     .boundingBox();
   const counter = await selected.boundingBox();
   if (!left || !right || !undo || !counter)
-    throw new Error('Missing toolbar controls');
-  expect(undo.x).toBeGreaterThanOrEqual(left.x + left.width + 4);
-  expect(counter.x + counter.width).toBeLessThanOrEqual(right.x - 4);
+    throw new Error('Missing workspace controls');
+  // The pin targets stay beside the plan. Edit history and selection actions
+  // stay entirely above and below it, even when both panels are collapsed.
+  const board = await canvas.boundingBox();
+  if (!board) throw new Error('Missing drawing surface');
+  expect(undo.y + undo.height + 4).toBeLessThanOrEqual(
+    Math.min(left.y, right.y, board.y),
+  );
+  expect(counter.y).toBeGreaterThanOrEqual(
+    Math.max(
+      left.y + left.height,
+      right.y + right.height,
+      board.y + board.height,
+    ),
+  );
   await page.getByRole('button', { name: 'Undo', exact: true }).click();
   await expect(
     page.getByRole('button', { name: 'Redo', exact: true }),

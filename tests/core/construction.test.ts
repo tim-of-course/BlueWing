@@ -1019,3 +1019,31 @@ void test('purchase provenance separates identical material and stock with diffe
     }
   }
 });
+
+void test('stud placement keeps the incoming segment within tolerance of a bend', () => {
+  const { project, data, wall } = fixture();
+  present(project.geometries.path).points = [
+    { x: 0, y: 0 },
+    { x: 5, y: 0 },
+    { x: 5, y: 4 },
+    { x: 9, y: 4 },
+  ];
+  for (const delta of [0, 1e-8, 1e-7]) {
+    wall.conditions = [
+      {
+        id: 'bend',
+        kind: 'junction',
+        distance: 5,
+        count: 1,
+        memberOffsets: [{ along: delta, face: 1 }],
+      },
+    ];
+    const stud = present(
+      generateConstruction(project, data).pieces.find(
+        (p) => p.role === 'junction',
+      ),
+    );
+    close(stud.start.x, delta < 1e-7 ? 5 + delta : 6);
+    close(stud.start.y, delta < 1e-7 ? 1 : -delta);
+  }
+});

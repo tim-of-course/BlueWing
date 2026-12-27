@@ -760,8 +760,9 @@ export const detailedCommands: CommandDefinition[] = [
 ];
 
 export function validateDetailed(project: Project): void {
-  validateConstruction(project, resolveConstruction(project));
-  if (project.review) validateReview(project, project.review);
+  const resolved = resolveConstruction(project, 'read');
+  validateConstruction(project, resolved);
+  if (project.review) validateReview(project, project.review, resolved);
 }
 
 export function executeDetailed(

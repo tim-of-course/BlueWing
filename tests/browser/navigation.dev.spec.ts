@@ -1,3 +1,4 @@
+import { closeProject } from './workspace-actions';
 import { expect, test } from '@playwright/test';
 import type { SheetThumbnails as ThumbnailCache } from '../../src/components/sheet-thumbnails';
 import type { PdfDocuments as PdfDocumentCache } from '../../src/pdf/documents';
@@ -33,7 +34,7 @@ test('closing detaches the project while PDF cleanup is pending and permits reop
     });
   });
   try {
-    await page.getByRole('button', { name: 'Close', exact: true }).click();
+    await closeProject(page);
     await expect(canvas).toBeHidden();
     await expect(page.locator('.sheet-row')).toHaveCount(0);
     await expect(
@@ -225,7 +226,6 @@ test('sheet navigation preserves previews, groups, layout and saved order', asyn
   // Editing Inspector fields must leave the Sheets tree and its splitter visible.
   await page.setViewportSize({ width: 1760, height: 720 });
   await navigatorWorkflow(page);
-  await page.getByRole('button', { name: 'Open project', exact: true }).click();
   await page
     .getByRole('button', { name: 'Walls, 1 drawing objects', exact: true })
     .click();

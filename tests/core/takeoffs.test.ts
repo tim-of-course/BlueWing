@@ -358,9 +358,10 @@ void test('projection and merge retain record order and assign unlisted records 
   ]);
 
   const view = structuredClone(before);
+  view.groups = { ...view.groups };
   Reflect.deleteProperty(view.groups, 'first');
   view.groups.new = { id: 'new', name: 'New', geometryIds: [] };
-  mergeTakeoff(project, view, before);
+  mergeTakeoff(project, view);
 
   assert.deepEqual(Object.keys(project.groups), [
     'phase-group',
@@ -368,11 +369,23 @@ void test('projection and merge retain record order and assign unlisted records 
     'last',
     'new',
   ]);
-  assert.deepEqual(required(project.takeoffs.main).owned.groups, [
+  assert.deepEqual(required(project.takeoffs.main).owned, {});
+  assert.deepEqual(Object.keys(takeoffProject(project, 'main').groups), [
     'unlisted',
     'last',
     'new',
   ]);
+});
+
+void test('merging a view rejects unsupported top-level changes before applying records', () => {
+  const project = createProject('Job');
+  const view = takeoffProject(project);
+  view.groups = { added: { id: 'added', name: 'Added', geometryIds: [] } };
+  Object.assign(view, { newField: true });
+  assert.throws(() => {
+    mergeTakeoff(project, view);
+  }, /Unsupported takeoff field change: newField/);
+  assert.deepEqual(project.groups, {});
 });
 
 void test('ownership rejects cross-takeoff writes/references and phases reject deductions', async () => {
@@ -502,6 +515,60 @@ void test('copy/delete, failed saves, batch preview and undo/redo stay atomic in
     calculateProject(takeoffProject(reopened.project, 'co')).totals[0]?.amount,
     -4,
   );
+});
+
+void test('sheet deletion preserves survivor order in overlapping groups and keeps empty groups', async () => {
+  const f = fixture();
+  const { sheets, geometries } = f.session.project;
+  await f.call({
+    name: 'sheet.put',
+    payload: { ...required(sheets.s), id: 'detail', pageIndex: 1 },
+  });
+  for (const id of ['a', 'b', 'c'])
+    await f.call({
+      name: 'geometry.put',
+      payload: {
+        ...required(geometries.g),
+        id,
+        sheetId: id === 'c' ? 's' : 'detail',
+      },
+    });
+  for (const [id, geometryIds] of Object.entries({
+    group: ['a', 'g', 'b', 'c'],
+    reverse: ['c', 'b', 'g', 'a'],
+    detail: ['b', 'a'],
+    empty: [],
+  }))
+    await f.call({ name: 'group.put', payload: { id, name: id, geometryIds } });
+
+  const before = f.session.project;
+  await f.call({ name: 'sheet.delete', payload: { id: 'detail' } });
+  const after = f.session.project;
+  assert.deepEqual(Object.keys(after.geometries), ['g', 'c']);
+  assert.deepEqual(after.groups.group?.geometryIds, ['g', 'c']);
+  assert.deepEqual(after.groups.reverse?.geometryIds, ['c', 'g']);
+  assert.deepEqual(after.groups.detail?.geometryIds, []);
+  assert.deepEqual(after.groups.empty?.geometryIds, []);
+  await f.call({ name: 'history.undo' });
+  assert.deepEqual(f.session.project.groups, before.groups);
+  assert.deepEqual(f.session.project.geometries, before.geometries);
+  await f.call({ name: 'history.redo' });
+  assert.deepEqual(f.session.project.groups, after.groups);
+  assert.deepEqual(f.session.project.geometries, after.geometries);
+});
+
+void test('shared sheet deletion leaves all work intact when a change order owns a trace', async () => {
+  const f = fixture();
+  await f.create();
+  await f.copy();
+  const before = f.session.project;
+  const history = f.session.history;
+  await assert.rejects(
+    f.call({ name: 'sheet.delete', payload: { id: 's' } }),
+    /Remove takeoff work before deleting a shared sheet/,
+  );
+  assert.deepEqual(f.session.project, before);
+  assert.deepEqual(f.session.history, history);
 });
 
 void test('deleting a shared sheet prunes phase and change order references and undo restores them', async () => {
@@ -766,4 +833,202 @@ void test('takeoff caches never cross contexts, invalid deductions stay incomple
     /Cannot export/,
   );
   assert.equal(f.session.calculationFor('main').totals[0]?.amount, 4);
+});
+
+void test('batch reads see ordered ownership across deletions, forward references and root edits', async () => {
+  const f = fixture();
+  await f.create('phase', 'phase');
+  const put = (id: string) => ({
+    name: 'group.put',
+    payload: { id, name: id, geometryIds: [] },
+  });
+  await f.call({ ...put('foreign'), takeoffId: 'phase' });
+  const initial = f.session.project;
+  const commands = [
+    {
+      name: 'group.put',
+      payload: { id: 'new', name: 'New', geometryIds: ['later'] },
+    },
+    { name: 'group.delete', payload: { id: 'group' } },
+    put('group'),
+    { name: 'geometry.put', payload: { ...initial.geometries.g, id: 'later' } },
+    { name: 'construction.inspect' },
+    { name: 'project.inspect' },
+    { name: 'takeoff.rename', payload: { id: 'main', name: 'Base' } },
+    { name: 'group.members', payload: { id: 'new', geometryIds: [] } },
+    { name: 'takeoff.inspect' },
+  ];
+  for (const name of ['preview', 'batch']) {
+    const result = await f.call({ name, payload: { commands } });
+    const data = result.data as {
+      takeoff: { owned: { groups?: string[] }; name: string };
+      groups: typeof initial.groups;
+    }[];
+    // Main owns unlisted records. Check ordering on the projected records
+    // without requiring an ID list for every Main trace in each journal entry.
+    assert.equal(required(data[4]).takeoff.owned.groups, undefined);
+    assert.deepEqual(Object.keys(required(data[8]).groups), ['new', 'group']);
+    assert.deepEqual(Object.keys(required(data[5]).groups), [
+      'foreign',
+      'new',
+      'group',
+    ]);
+    assert.deepEqual(data[5]?.groups.new?.geometryIds, ['later']);
+    assert.equal(data[8]?.takeoff.name, 'Base');
+    assert.deepEqual(data[8].groups.new?.geometryIds, []);
+    assert.equal(
+      required(result.project.takeoffs.main).owned.geometries,
+      undefined,
+    );
+    assert.deepEqual(Object.keys(takeoffProject(result.project).geometries), [
+      'g',
+      'later',
+    ]);
+    assert.equal(Object.hasOwn(result.project, 'takeoffId'), false);
+    if (name === 'preview') assert.deepEqual(f.session.project, initial);
+  }
+  assert.equal(f.session.project.revision, initial.revision + 1);
+});
+
+void test('a batch reports a cross-takeoff copy at the offending child before later errors', async () => {
+  const f = fixture();
+  await f.create();
+  const initial = f.session.project;
+  const commands = [
+    { name: 'geometry.put', payload: { ...initial.geometries.g, id: 'local' } },
+    { name: 'geometry.copy', payload: { id: 'local', newId: 'g' } },
+    { name: 'geometry.delete', payload: { id: 'missing' } },
+  ];
+  for (const name of ['preview', 'batch']) {
+    await assert.rejects(
+      f.call({ name, takeoffId: 'co', payload: { commands } }),
+      {
+        index: 1,
+        command: 'geometry.copy',
+        message:
+          'commands[1] (geometry.copy): Entity belongs to another takeoff',
+      },
+    );
+    assert.deepEqual(f.session.project, initial);
+  }
+});
+
+void test('selection deletes prune memberships before reads and recreation, with one undo', async () => {
+  const f = fixture();
+  const geometry = required(f.session.project.geometries.g);
+  await f.call({
+    name: 'batch',
+    payload: {
+      commands: [
+        ...['x', 'y', 'z'].map((id) => ({
+          name: 'geometry.put',
+          payload: { ...geometry, id },
+        })),
+        {
+          name: 'group.members',
+          payload: { id: 'group', geometryIds: ['y', 'x', 'g', 'z'] },
+        },
+        {
+          name: 'group.put',
+          payload: { id: 'other', name: 'Other', geometryIds: ['g', 'x'] },
+        },
+        {
+          name: 'assignment.put',
+          payload: {
+            ...f.session.project.assignments.a,
+            geometryInputs: { x: {}, z: {} },
+            geometryDetails: { g: {}, y: {} },
+          },
+        },
+      ],
+    },
+  });
+  const initial = f.session.project;
+  const remove = (id: string) => ({ name: 'geometry.delete', payload: { id } });
+  const deletes = [remove('x'), remove('g')];
+  for (const name of ['preview', 'batch']) {
+    await assert.rejects(
+      f.call({
+        name,
+        payload: { commands: [...deletes, remove('x'), remove('missing')] },
+      }),
+      {
+        index: 2,
+        message: 'commands[2] (geometry.delete): Geometry not found: x',
+      },
+    );
+    assert.deepEqual(f.session.project, initial);
+    const result = await f.call({
+      name,
+      payload: {
+        commands: [
+          ...deletes,
+          { name: 'takeoff.inspect' },
+          { name: 'geometry.put', payload: geometry },
+        ],
+      },
+    });
+    const data = result.data as (typeof initial)[];
+    assert.deepEqual(data.slice(0, 2), [null, null]);
+    assert.deepEqual(data[2]?.groups.group?.geometryIds, ['y', 'z']);
+    assert.deepEqual(data[2].groups.other?.geometryIds, []);
+    assert.deepEqual(result.project.assignments.a?.geometryInputs, { z: {} });
+    assert.deepEqual(result.project.assignments.a.geometryDetails, { y: {} });
+    assert.equal(
+      required(result.project.takeoffs.main).owned.geometries,
+      undefined,
+    );
+    assert.deepEqual(Object.keys(takeoffProject(result.project).geometries), [
+      'y',
+      'z',
+      'g',
+    ]);
+    if (name === 'preview') assert.deepEqual(f.session.project, initial);
+  }
+  await f.call({ name: 'history.undo' });
+  assert.deepEqual(f.session.project.groups, initial.groups);
+  assert.deepEqual(f.session.project.assignments, initial.assignments);
+  await f.call({ name: 'history.redo' });
+  assert.deepEqual(f.session.project.groups.group?.geometryIds, ['y', 'z']);
+});
+
+void test('selection copies can copy an earlier result and keep the failing child index', async () => {
+  const f = fixture();
+  const copy = (id: string, newId: string) => ({
+    name: 'geometry.copy',
+    payload: { id, newId, dx: 1, dy: 2 },
+  });
+  const commands = [copy('g', 'first'), copy('first', 'second')];
+  const initial = f.session.project;
+  await assert.rejects(
+    f.call({
+      name: 'batch',
+      payload: { commands: [...commands, copy('g', 'first')] },
+    }),
+    {
+      index: 2,
+      message: 'commands[2] (geometry.copy): Copy id already exists',
+    },
+  );
+  assert.deepEqual(f.session.project, initial);
+  const result = await f.call({
+    name: 'batch',
+    payload: { commands: [...commands, { name: 'takeoff.inspect' }] },
+  });
+  const data = result.data as {
+    takeoff: typeof initial.takeoffs.main;
+    geometries: typeof initial.geometries;
+  }[];
+  assert.equal(required(required(data[2]).takeoff).owned.geometries, undefined);
+  assert.deepEqual(Object.keys(required(data[2]).geometries), [
+    'g',
+    'first',
+    'second',
+  ]);
+  assert.deepEqual(result.project.groups.group?.geometryIds, [
+    'g',
+    'first',
+    'second',
+  ]);
+  assert.deepEqual(result.project.geometries.second?.points[0], { x: 2, y: 4 });
 });

@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { inspectQuantities } from '../../src/core/calculations';
 import { ProjectConflictError, ProjectSession } from '../../src/core/session';
+import { validateProject } from '../../src/core/commands';
 import type { CommandCall, Project } from '../../src/core/types';
 
 function project(): Project {
@@ -116,6 +117,131 @@ void test('save precedes publication, snapshots and submitted requests are isola
     projectId: 'project',
     expectedRevision: 1,
   });
+});
+
+void test('an unchecked session must validate untouched paths before saving a move', async () => {
+  const initial = project();
+  initial.sheets.s = {
+    id: 's',
+    name: 'Plan',
+    assetId: 'pdf',
+    pageIndex: 0,
+    width: 100,
+    height: 100,
+  };
+  initial.geometries.a = {
+    id: 'a',
+    name: 'A',
+    sheetId: 's',
+    kind: 'path',
+    points: [
+      { x: 0, y: 0 },
+      { x: 10, y: 0 },
+    ],
+  };
+  initial.geometries.b = {
+    ...initial.geometries.a,
+    id: 'b',
+    points: [{ x: 0, y: 0 }],
+  };
+  const session = new ProjectSession(
+    initial,
+    { save: () => assert.fail('invalid project saved') },
+    50,
+    false,
+  );
+  await assert.rejects(
+    session.dispatch(
+      request(session, {
+        name: 'geometry.move',
+        payload: { ids: ['a'], dx: 2, dy: 0 },
+      }),
+    ),
+    /path requires at least 2 points/,
+  );
+  assert.deepEqual(session.project, initial);
+  assert.equal(session.canUndo, false);
+});
+
+void test('path edits and history preserve immutable snapshots until save succeeds', async () => {
+  const initial = project();
+  initial.sheets.s = {
+    id: 's',
+    name: 'Plan',
+    assetId: 'pdf',
+    pageIndex: 0,
+    width: 100,
+    height: 100,
+  };
+  const path = (id: string) => ({
+    id,
+    name: id,
+    sheetId: 's',
+    kind: 'path' as const,
+    points: [
+      { x: 0, y: 0 },
+      { x: 10, y: 0 },
+    ],
+  });
+  initial.geometries.a = path('a');
+  let save = Promise.resolve();
+  const session = new ProjectSession(initial, {
+    acceptsFrozenProjects: true,
+    save: (before, after) => {
+      assert.ok(Object.isFrozen(before.geometries.a?.points));
+      assert.ok(Object.isFrozen(after.takeoffs.main?.owned));
+      return save;
+    },
+  });
+  const send = (name: string, payload = {}) =>
+    session.dispatch(request(session, { name, payload }));
+  const first = session.workspaceView();
+  assert.throws(() => {
+    validateProject({ ...first, sheets: {} }, true);
+  }, /Sheet not found: s/);
+  assert.throws(() => {
+    validateProject(
+      { ...first, geometries: { other: first.geometries.a } },
+      true,
+    );
+  }, /Invalid geometries record id/);
+  const malformed = Object.freeze({ ...path('a'), points: [{ x: 0, y: 0 }] });
+  assert.throws(() => {
+    validateProject({ ...first, geometries: { a: malformed } }, true);
+  }, /path requires at least 2 points/);
+  const result = await send('batch', {
+    commands: [{ name: 'geometry.put', payload: path('b') }],
+  });
+  result.project.geometries.a?.points.pop();
+  assert.equal(first.geometries.a, session.workspaceView().geometries.a);
+  assert.deepEqual(first.takeoffs.main?.owned, {});
+  const added = session.workspaceView();
+  assert.deepEqual(added.takeoffs.main?.owned, {});
+  assert.deepEqual(Object.keys(added.geometries), ['a', 'b']);
+  assert.equal(session.lastChange?.changes.records.length, 1);
+  const move = () => send('geometry.move', { ids: ['a', 'a'], dx: 2, dy: 0 });
+  await move();
+  assert.equal(session.workspaceView().geometries.b, added.geometries.b);
+  assert.deepEqual(added.geometries.a, path('a'));
+  await send('history.undo');
+  const accepted = session.project;
+  const history = session.history;
+  let rejectSave: ((error: Error) => void) | undefined;
+  save = new Promise<void>((_, reject) => {
+    rejectSave = reject;
+  });
+  const pending = move();
+  await Promise.resolve();
+  assert.deepEqual(session.project, accepted);
+  assert.deepEqual(session.history, history);
+  rejectSave?.(new Error('disk full'));
+  await assert.rejects(pending, /disk full/);
+  assert.deepEqual(session.project, accepted);
+  assert.deepEqual(session.history, history);
+  save = Promise.resolve();
+  await send('history.redo');
+  assert.equal(session.project.geometries.a?.points[0]?.x, 2);
+  assert.equal(session.workspaceView().geometries.b, added.geometries.b);
 });
 
 void test('adapter and subscriber code cannot corrupt accepted state or report a committed edit as failed', async () => {
@@ -539,12 +665,12 @@ void test('branch edits omit persistence and result clones while retaining histo
   assert.equal(session.project.name, 'Original');
   assert.equal(
     await countProjectClones(() => branch({ name: 'history.undo' })),
-    1,
+    0,
   );
   assert.equal(head.project.name, 'Original');
   assert.equal(
     await countProjectClones(() => branch({ name: 'history.redo' })),
-    1,
+    0,
   );
   assert.equal(head.project.name, 'Branch edit');
   await branch({
@@ -653,8 +779,8 @@ void test('rename history skips unchanged records and extension snapshots', asyn
   }
   assert.equal(comparisons, 0);
   assert.equal(reviewCopies, 0);
-  // Full validation resolves construction once, then again to validate review.
-  assert.equal(constructionCopies, 2);
+  // Construction and review validation share the same resolved applications.
+  assert.equal(constructionCopies, 1);
   await session.dispatch(request(session, { name: 'history.undo' }));
   assert.deepEqual(session.project.construction, initial.construction);
   assert.deepEqual(session.project.review, initial.review);

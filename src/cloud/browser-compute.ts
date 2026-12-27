@@ -1,0 +1,162 @@
+import { paintOverlay } from '../components/canvas/overlay';
+import type { PdfDocuments } from '../pdf/documents';
+import { frame, type ComputeTask, type DeviceRequest } from './jobs';
+import { labelSurvey } from './survey';
+import { fitJpeg } from './jpeg';
+
+function bytes(data: unknown) {
+  return new TextEncoder().encode(JSON.stringify(data));
+}
+
+export async function execute(
+  pdf: PdfDocuments,
+  task: ComputeTask,
+  signal: AbortSignal,
+) {
+  if (task.kind === 'calculate') {
+    const worker = new Worker(new URL('./model-worker.ts', import.meta.url), {
+      type: 'module',
+    });
+    try {
+      return await new Promise<Uint8Array<ArrayBuffer>>((resolve, reject) => {
+        const fail = () => {
+          reject(new Error('Calculation unavailable'));
+        };
+        worker.onmessage = (
+          e: MessageEvent<{
+            result?: unknown;
+            error?: boolean;
+            image?: Uint8Array<ArrayBuffer>;
+          }>,
+        ) => {
+          if (e.data.error) fail();
+          else if (e.data.image) resolve(e.data.image);
+          else resolve(bytes(e.data.result));
+        };
+        worker.onerror = fail;
+        signal.addEventListener('abort', fail, { once: true });
+        worker.postMessage(task);
+      });
+    } finally {
+      worker.terminate();
+    }
+  }
+  const { sheet, bounds, dimension } = task;
+  if (task.kind === 'lines') {
+    if (!task.probe) throw new Error('Missing vector query');
+    return bytes(
+      await pdf.lines(
+        sheet,
+        { ...task.probe, ...(task.includeText ? { includeText: true } : {}) },
+        signal,
+      ),
+    );
+  }
+  if (task.kind === 'text') {
+    if (task.needle) return bytes(await pdf.find(sheet, task.needle, signal));
+    const text = await pdf.text(
+      sheet,
+      signal,
+      task.titleBlock ? undefined : bounds,
+    );
+    return bytes({ ...text, status: text.text ? 'text' : 'no-text' });
+  }
+  const { width, height } = task.survey ?? frame(bounds, dimension);
+  if (width < 1 || height < 1 || width > 3073 || height > 3073)
+    throw new Error('Invalid dimensions');
+  const canvas = document.createElement('canvas');
+  canvas.width = width;
+  canvas.height = height;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) throw new Error('Canvas unavailable');
+  if (task.survey) labelSurvey(ctx, task.survey);
+  if (task.mode !== 'takeoff') {
+    const tiles = task.survey?.tiles ?? [
+      { sheet, bounds, dimension, left: 0, top: 0 },
+    ];
+    for (const tile of tiles) {
+      const image = await pdf.renderPixels(
+        tile.sheet,
+        tile.bounds,
+        tile.dimension,
+        signal,
+      );
+      try {
+        ctx.drawImage(image.bitmap, tile.left, tile.top);
+      } finally {
+        image.bitmap.close();
+      }
+    }
+  } else {
+    ctx.fillStyle = '#fff';
+    ctx.fillRect(0, 0, width, height);
+  }
+  if (task.overlay) {
+    const scale = dimension / Math.max(bounds.width, bounds.height);
+    ctx.scale(scale, scale);
+    ctx.translate(-bounds.x, -bounds.y);
+    paintOverlay(ctx, task.overlay, scale);
+  }
+  const encode = async (w: number, h: number) => {
+    signal.throwIfAborted();
+    const target =
+      w === width && h === height ? canvas : document.createElement('canvas');
+    if (target !== canvas) {
+      target.width = w;
+      target.height = h;
+      const scaled = target.getContext('2d');
+      if (!scaled) throw new Error('Canvas unavailable');
+      scaled.imageSmoothingQuality = 'high';
+      scaled.drawImage(canvas, 0, 0, w, h);
+    }
+    const blob = await new Promise<Blob>((resolve, reject) => {
+      target.toBlob(
+        (value) => {
+          if (value) resolve(value);
+          else reject(new Error('Encoding failed'));
+        },
+        task.jpegQuality === undefined ? 'image/png' : 'image/jpeg',
+        (task.jpegQuality ?? 85) / 100,
+      );
+    });
+    return new Uint8Array(await blob.arrayBuffer());
+  };
+  return task.jpegQuality === undefined
+    ? encode(width, height)
+    : fitJpeg(canvas, task.maxImageBytes, encode);
+}
+export async function assist(
+  pdf: PdfDocuments,
+  projectId: string,
+  socket: WebSocket,
+  request: DeviceRequest,
+) {
+  const { jobId, job } = request;
+  const abort = new AbortController();
+  const timeout = setTimeout(() => {
+    abort.abort();
+  }, 2150);
+  const stop = () => {
+    abort.abort();
+  };
+  socket.addEventListener('close', stop, { once: true });
+  try {
+    if (job.projectId === projectId && document.visibilityState === 'visible') {
+      const output = await execute(pdf, job.task, abort.signal);
+      if (
+        output.byteLength <= 8_000_000 &&
+        !abort.signal.aborted &&
+        socket.readyState === WebSocket.OPEN
+      ) {
+        socket.send(new Blob([jobId, output]));
+        return;
+      }
+    }
+  } catch {
+    /* The cloud is the fallback for unsupported jobs and sleeping tabs. */
+  } finally {
+    socket.removeEventListener('close', stop);
+    clearTimeout(timeout);
+  }
+  if (socket.readyState === WebSocket.OPEN) socket.send(jobId);
+}

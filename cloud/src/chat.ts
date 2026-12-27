@@ -1,0 +1,220 @@
+import {
+  bytes,
+  fields,
+  id,
+  integer,
+  json,
+  requireThat,
+  str,
+  type Actor,
+  type Env,
+  type Fields,
+} from './common';
+import { operation, type Ledger } from './ledger';
+import { planView } from './queries';
+
+interface FileInfo {
+  id: string;
+  name: string;
+  width: number;
+  height: number;
+  dataUrl: string;
+}
+interface Chat {
+  id: number;
+  sender: 'agent' | 'user';
+  text: string;
+  createdAt: string;
+  attachments: FileInfo[];
+  views: Fields[];
+}
+function imagePath(actor: Actor, projectId: string, ref: string) {
+  return `orgs/${actor.orgId}/projects/${projectId}/messages/${actor.id}/${ref}`;
+}
+const images = ['image/png', 'image/jpeg', 'image/webp'];
+export async function imageApi(
+  env: Env,
+  actor: Actor,
+  projectId: string,
+  ref: string,
+  request: Request,
+) {
+  if (request.method === 'POST' && ref === 'new') {
+    const type = request.headers.get('content-type');
+    requireThat(
+      type && images.includes(type),
+      400,
+      'Send a PNG, JPEG or WebP image',
+    );
+    const size = bytes(request, 10 * 1024 * 1024);
+    const key = crypto.randomUUID();
+    const reserved = await env.DIRECTORY.prepare(
+      `INSERT INTO attachments(id,project_id,owner,bytes)
+      SELECT ?,?,?,? FROM organizations o WHERE o.id=? AND o.storage_limit>=?+
+      (SELECT COALESCE(sum(bytes),0) FROM stored_bytes WHERE org_id=o.id)`,
+    )
+      .bind(key, projectId, actor.id, size, actor.orgId, size)
+      .run();
+    requireThat(
+      reserved.meta.changes === 1,
+      413,
+      'Organization storage limit would be exceeded',
+    );
+    try {
+      await env.FILES.put(imagePath(actor, projectId, key), request.body, {
+        httpMetadata: { contentType: type },
+      });
+    } catch (error) {
+      await env.DIRECTORY.prepare('DELETE FROM attachments WHERE id=?')
+        .bind(key)
+        .run();
+      throw error;
+    }
+    return json({ id: key });
+  }
+  requireThat(request.method === 'GET', 405, 'Use GET');
+  const image = await readImage(env, actor, projectId, ref);
+  return new Response(image.body, {
+    headers: {
+      'content-type': image.httpMetadata?.contentType ?? 'image/png',
+      'cache-control': 'private, no-store',
+      'x-content-type-options': 'nosniff',
+    },
+  });
+}
+export async function readImage(
+  env: Env,
+  actor: Actor,
+  projectId: string,
+  ref: string,
+) {
+  const file = await env.FILES.get(imagePath(actor, projectId, id(ref)));
+  requireThat(file, 404, 'Attachment not found');
+  return file;
+}
+function safeFile(value: unknown, projectId: string): FileInfo {
+  const file = fields(value);
+  const ref = id(file.id);
+  return {
+    id: ref,
+    name: str(file.name, 'image name', 256),
+    width: integer(file.width, 'width', 1, 32000),
+    height: integer(file.height, 'height', 1, 32000),
+    dataUrl: '/api/projects/' + projectId + '/images/' + ref,
+  };
+}
+function chatKey(actor: Actor) {
+  return 'chat:' + actor.id + ':';
+}
+export function unread(ledger: Ledger, actor: Actor) {
+  if (actor.parentId) return 0;
+  const prefix = chatKey(actor);
+  const latest = ledger.kv.get<number>(prefix + 'user') ?? 0;
+  return latest > 0 &&
+    latest > (ledger.kv.get<number>(prefix + 'seen:' + actor.key) ?? 0)
+    ? latest
+    : 0;
+}
+export const paused = (ledger: Ledger, actor: Actor) =>
+  ledger.kv.get<boolean>('paused:' + actor.id) ?? false;
+export function conversation(
+  ledger: Ledger,
+  actor: Actor,
+  after: number,
+  limit: number,
+) {
+  const prefix = chatKey(actor);
+  const last = ledger.kv.get<number>(prefix + 'last') ?? 0;
+  const start = after === -1 ? Math.max(0, last - limit) : after;
+  const messages: Chat[] = [];
+  let size = 0;
+  for (let i = start + 1; i <= Math.min(last, start + limit); i++) {
+    const data = ledger.kv.get<string>(prefix + String(i));
+    if (!data) continue;
+    const message = JSON.parse(data) as Chat;
+    if (actor.kind !== 'session' && data.length > 90_000) {
+      message.views = message.views.map((view) => ({
+        image: view.image,
+        kind: view.kind,
+        sheetId: view.sheetId,
+      }));
+    }
+    const length =
+      data.length > 90_000 ? JSON.stringify(message).length : data.length;
+    if (size + length > (actor.kind === 'session' ? 2_000_000 : 90_000)) break;
+    messages.push(message);
+    size += length;
+  }
+  if (actor.kind !== 'session') {
+    const user = messages.findLast((m) => m.sender === 'user');
+    const cursor = prefix + 'seen:' + actor.key;
+    if (user && user.id > (ledger.kv.get<number>(cursor) ?? 0))
+      ledger.kv.put(cursor, user.id);
+  }
+  return { messages, paused: paused(ledger, actor), last };
+}
+export async function append(
+  ledger: Ledger,
+  actor: Actor,
+  projectId: string,
+  operationId: string,
+  input: Fields,
+) {
+  const op = await operation(actor, operationId, { message: input });
+  const saved = ledger.replay(op) as Chat | undefined;
+  if (saved) return saved;
+  const prefix = chatKey(actor);
+  const next = (ledger.kv.get<number>(prefix + 'last') ?? 0) + 1;
+  if (actor.kind === 'session')
+    requireThat(
+      next === input.id,
+      409,
+      'Another message arrived. Review it and send again.',
+    );
+  const text = typeof input.text === 'string' ? input.text.trim() : '';
+  const attachments =
+    actor.kind === 'session' && Array.isArray(input.attachments)
+      ? input.attachments.map((v: unknown) => safeFile(v, projectId))
+      : [];
+  const views =
+    actor.kind === 'session' && Array.isArray(input.views)
+      ? input.views.map((v: unknown) => {
+          const data = fields(v);
+          requireThat(
+            data.projectId === projectId,
+            400,
+            'Wrong project for view',
+          );
+          if (data.image) data.image = safeFile(data.image, projectId);
+          return data;
+        })
+      : [];
+  if (actor.kind !== 'session' && input.view)
+    views.push({ ...planView(ledger.session, fields(input.view)) });
+  requireThat(
+    attachments.length + views.length <= 8 &&
+      text.length <= 32000 &&
+      (text || attachments.length || views.length),
+    400,
+    'Provide text or a view',
+  );
+  const message: Chat = {
+    id: next,
+    sender: actor.kind === 'session' ? 'user' : 'agent',
+    text,
+    attachments,
+    views,
+    createdAt: new Date().toISOString(),
+  };
+  const data = JSON.stringify(message);
+  requireThat(
+    data.length < 350_000,
+    413,
+    'Reduce the number of attached views',
+  );
+  return ledger.commit(actor, op, message, () => {
+    ledger.kv.put(prefix + String(next), data);
+    ledger.kv.put(prefix + 'last', next);
+    if (message.sender === 'user') ledger.kv.put(prefix + 'user', next);
+  });
+}

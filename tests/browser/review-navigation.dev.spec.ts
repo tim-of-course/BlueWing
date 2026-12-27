@@ -1,3 +1,4 @@
+import { openTool, workspaceTab } from './workspace-actions';
 import { expect, test, type Page } from '@playwright/test';
 import type { WorkspaceViewSnapshot } from '../../src/app/wingman-types';
 import type { Project, Recipe } from '../../src/core/types';
@@ -106,7 +107,7 @@ async function openQuantities(page: Page) {
 }
 
 async function openReview(page: Page) {
-  await page.getByRole('button', { name: 'Review', exact: true }).click();
+  await openTool(page, 'Review');
   return page.getByRole('dialog', { name: 'Takeoff review' });
 }
 
@@ -127,10 +128,10 @@ for (const start of [
   }) => {
     const errors = await captureErrors(page);
     const { canvas, geometryId } = await setupReviewSource(page);
-    const view = page.getByLabel('Workspace view', { exact: true });
-    if (start === '3d' || start === 'split') await view.selectOption(start);
+    if (start === '3d' || start === 'split')
+      await workspaceTab(page, start).click();
     if (start === 'quantities') {
-      await view.selectOption('split');
+      await workspaceTab(page, 'split').click();
       await page
         .getByRole('button', { name: 'Quantities', exact: true })
         .click();
@@ -173,7 +174,9 @@ for (const start of [
     await review.getByRole('button', { name: 'Show on plan' }).click();
     await expect(review).toBeHidden();
     await expect(canvas).toBeVisible();
-    await expect(view).toHaveValue(start === 'split' ? 'split' : 'plan');
+    await expect(
+      workspaceTab(page, start === 'split' ? 'split' : 'plan'),
+    ).toHaveAttribute('aria-pressed', 'true');
     await expect
       .poll(async () => (await inspectView(page)).context.selection)
       .toEqual([geometryId]);
@@ -216,8 +219,7 @@ test('Quantities source returns from 3D to its selected item on the plan', async
   const { canvas, geometryId, sheetId } = await setupReviewSource(page);
   await calibrateReviewSheet(page, sheetId);
   await assignReviewAssembly(page, [geometryId]);
-  const view = page.getByLabel('Workspace view', { exact: true });
-  await view.selectOption('3d');
+  await workspaceTab(page, '3d').click();
   await expect(canvas).toBeHidden();
   await openQuantities(page);
   const attention = page.getByRole('group', { name: 'Needs attention' });
@@ -258,7 +260,10 @@ test('Quantities source returns from 3D to its selected item on the plan', async
     .getByRole('button', { name: 'Review trace', exact: true });
   await expect(source).toHaveAttribute('title', 'Show on plan');
   await source.click();
-  await expect(view).toHaveValue('plan');
+  await expect(workspaceTab(page, 'plan')).toHaveAttribute(
+    'aria-pressed',
+    'true',
+  );
   await expect(canvas).toBeVisible();
   await expect
     .poll(async () => (await inspectView(page)).context.selection)

@@ -1,3 +1,4 @@
+import { workspaceTab } from './workspace-actions';
 import { test, expect } from '@playwright/test';
 import { detailedWorkflow, systemWorkflow } from './detailed';
 import { startProject } from './takeoff';
@@ -8,7 +9,7 @@ test('production detailed takeoff and review workflow', async ({
   const errors: string[] = [];
   page.on('pageerror', (error) => errors.push(error.message));
   await detailedWorkflow(page);
-  await page.getByLabel('Workspace view').selectOption('split');
+  await workspaceTab(page, 'split').click();
   const viewer = page.getByRole('region', { name: '3D construction viewer' });
   await expect(viewer.getByRole('status')).toBeHidden();
   // GPU frames use a transient drawing buffer. Let the reopened view paint,

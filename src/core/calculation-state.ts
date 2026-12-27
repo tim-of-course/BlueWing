@@ -9,7 +9,7 @@ type Immutable<T> = T extends object
 export type CalculationSnapshot = Immutable<CalculationResult>;
 export type ConstructionSnapshot = CalculationSnapshot['model'];
 
-function freeze<T>(value: T): Immutable<T> {
+export function freeze<T>(value: T): Immutable<T> {
   if (value && typeof value === 'object' && !Object.isFrozen(value)) {
     Object.freeze(value);
     for (const child of Object.values(value)) freeze(child);
@@ -43,6 +43,7 @@ function sameExcept(
 export function changesCalculation(
   project: Project,
   call: CommandCall,
+  earlierInputChange: boolean,
 ): boolean {
   const payload = (call.payload ?? {}) as Record<string, unknown>;
   const id = payload.id as string;
@@ -62,6 +63,10 @@ export function changesCalculation(
     case 'construction.alignment.match':
       return false;
     case 'sheet.put':
+      // A valid project cannot already measure work on a new sheet. A batch
+      // that changed other inputs might have interim forward references.
+      if (!earlierInputChange && !Object.hasOwn(project.sheets, id))
+        return false;
       return !sameExcept(project.sheets[id], payload, [
         'name',
         'order',

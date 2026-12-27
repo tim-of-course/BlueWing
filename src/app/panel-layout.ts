@@ -1,3 +1,6 @@
+export const reviewScreen =
+  '(max-width: 719px), (pointer: coarse) and (max-width: 1100px)';
+
 export const panelSizes = {
   sheets: { id: 'sheet-navigator', width: 292, min: 220, max: 500 },
   inspector: { id: 'group-inspector', width: 330, min: 260, max: 550 },

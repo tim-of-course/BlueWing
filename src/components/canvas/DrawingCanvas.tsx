@@ -37,7 +37,8 @@ import {
   type ObjectReviewStatus,
 } from '../../core/object-summary';
 import { inspectReview } from '../../core/review';
-import HoverPopover from './HoverPopover';
+import HoverPopover, { ObjectOverview } from './HoverPopover';
+import Icon from '../WorkspaceIcon';
 import { quantityLabel } from '../quantity-label';
 import type { AnnotationKind } from '../../core/annotations';
 import { createAnnotationEditor } from './annotation-editor';
@@ -48,9 +49,10 @@ import type { PlanView, ViewportPort } from '../../app/wingman-types';
 import { paintPlanPresentation } from '../WingmanPreview';
 import { registerCanvasCapture } from '../../platform/canvas-capture';
 import {
-  pageImageDimension,
+  displayDimension,
   PAGE_PREVIEW_DIMENSION,
-} from '../../pdf/page-images';
+} from '../../pdf/image-resolution';
+import { createReviewDetail } from './review-detail';
 import type { RasterLease } from '../../pdf/raster';
 import type { FinishPerformanceSpan } from '../../performance/recorder';
 
@@ -76,6 +78,7 @@ function cameraForView(
   current: Sheet | undefined,
   size: { width: number; height: number },
   saved?: SheetView,
+  reviewing?: boolean,
 ): Camera {
   if (saved)
     return {
@@ -87,8 +90,8 @@ function cameraForView(
   const zoom = Math.max(
     0.02,
     Math.min(
-      (size.width - 64) / current.width,
-      (size.height - 64) / current.height,
+      (size.width - (reviewing ? 24 : 64)) / current.width,
+      (size.height - (reviewing ? 24 : 64)) / current.height,
     ),
   );
   return {
@@ -205,6 +208,8 @@ export default function DrawingCanvas(props: {
   /** Captures snapped page coordinates before any selection or drawing edit. */
   onPickPoint?: (point: Point) => void;
   interactionDisabled?: boolean;
+  reviewing?: boolean;
+  onAsk?(): void;
   presentationActive?: boolean;
   messageView?: WingmanVisual | null;
   active?: boolean;
@@ -259,7 +264,7 @@ export default function DrawingCanvas(props: {
       indexOutputsByGeometry(
         props.active === false ? null : props.controller.quantities(),
       ),
-    { name: 'canvas.objectIndex' },
+    { lazy: true, name: 'canvas.objectIndex' },
   );
   let reviewCache:
     | {
@@ -384,6 +389,9 @@ export default function DrawingCanvas(props: {
         previous.every((item, index) => item === next[index]),
     },
   );
+  const selectedIds = createMemo(() => new Set(props.controller.selection()), {
+    name: 'canvas.selectedIds',
+  });
   const geometryColors = createMemo(
     () => {
       if (props.active === false) return {};
@@ -420,7 +428,9 @@ export default function DrawingCanvas(props: {
   const pdfRequest = createMemo(
     () => {
       const current = props.active === false ? undefined : renderSheet();
-      return current ? { current, controller: props.controller } : null;
+      return current
+        ? { current, controller: props.controller, reviewing: props.reviewing }
+        : null;
     },
     { name: 'canvas.pdfRequest' },
   );
@@ -440,6 +450,7 @@ export default function DrawingCanvas(props: {
     () => {
       const current = cursor();
       return current?.sheetId === sheet()?.id &&
+        !props.reviewing &&
         !panCursor() &&
         !props.interactionDisabled
         ? current?.point
@@ -626,6 +637,22 @@ export default function DrawingCanvas(props: {
     const hover = visibleHover();
     return hover?.visible ? hover.target : null;
   };
+  const reviewSummary = createMemo(
+    () => {
+      if (!props.reviewing || props.active === false) return;
+      const [id] = props.controller.selection();
+      const project = props.controller.project();
+      if (!id || !project || project.geometries[id]?.sheetId !== sheet()?.id)
+        return;
+      return buildObjectSummary(
+        project,
+        objectIndex(),
+        id,
+        objectReview(project),
+      );
+    },
+    { name: 'canvas.reviewSelection' },
+  );
   const hoverSummary = createMemo(
     () => {
       const target = visibleHoverTarget();
@@ -691,7 +718,13 @@ export default function DrawingCanvas(props: {
   );
   // Camera is derived in the same flush as sheet/viewport changes, never relayed by an effect.
   const camera = createMemo(
-    () => cameraForView(renderSheet(), viewport(), sheetViews().get(viewKey())),
+    () =>
+      cameraForView(
+        renderSheet(),
+        viewport(),
+        sheetViews().get(viewKey()),
+        props.reviewing,
+      ),
     {
       name: 'canvas.camera',
       equals: (a, b) => a.x === b.x && a.y === b.y && a.zoom === b.zoom,
@@ -708,7 +741,7 @@ export default function DrawingCanvas(props: {
       new Map(old).set(key, {
         camera:
           typeof next === 'function'
-            ? next(cameraForView(current, size, old.get(key)))
+            ? next(cameraForView(current, size, old.get(key), props.reviewing))
             : next,
         width: size.width,
         height: size.height,
@@ -716,10 +749,10 @@ export default function DrawingCanvas(props: {
     );
   }
   function fit() {
-    setCamera(cameraForView(sheet(), viewport()));
+    setCamera(cameraForView(sheet(), viewport(), undefined, props.reviewing));
   }
   function fitSelection() {
-    const selected = new Set(props.controller.selection());
+    const selected = selectedIds();
     const points = geometries()
       .filter((item) => selected.has(item.id))
       .flatMap((item) => item.points);
@@ -729,18 +762,21 @@ export default function DrawingCanvas(props: {
     const top = Math.min(...points.map((point) => point.y));
     const bottom = Math.max(...points.map((point) => point.y));
     const size = viewport();
+    // Leave the selected segment entirely above the item card on a phone.
+    const availableHeight =
+      props.reviewing && reviewSummary() ? size.height * 0.64 : size.height;
     const zoom = Math.max(
       0.02,
       Math.min(
         20,
-        (size.width - 96) / Math.max(1, right - left),
-        (size.height - 96) / Math.max(1, bottom - top),
+        (size.width - (props.reviewing ? 40 : 96)) / Math.max(1, right - left),
+        (availableHeight - 96) / Math.max(1, bottom - top),
       ),
     );
     setCamera({
       zoom,
       x: size.width / 2 - ((left + right) / 2) * zoom,
-      y: size.height / 2 - ((top + bottom) / 2) * zoom,
+      y: availableHeight / 2 - ((top + bottom) / 2) * zoom,
     });
   }
   let lastFitRequest: number | undefined;
@@ -797,7 +833,8 @@ export default function DrawingCanvas(props: {
       const finishDisplay = controller.performanceSpan('page.display', {
         pageId: current.id,
       });
-      const cached = controller.cachedSheetImage(current);
+      const dimension = displayDimension(current, request.reviewing);
+      const cached = controller.cachedSheetImage(current, dimension);
       const preview = cached ? null : controller.cachedSheetPreview(current);
       let fullReady = !!cached;
       replaceImage(
@@ -807,7 +844,7 @@ export default function DrawingCanvas(props: {
             ? { sheet: current, lease: preview, full: false }
             : null,
       );
-      if (!cached && !preview) {
+      if (!cached && !preview && !request.reviewing) {
         // A saved preview can arrive before the master finishes decoding. Both
         // requests share the existing page cache and a cold master render.
         void controller
@@ -821,7 +858,7 @@ export default function DrawingCanvas(props: {
           });
       }
       void controller
-        .acquireSheet(current, pageImageDimension(current), renderAbort.signal)
+        .acquireSheet(current, dimension, renderAbort.signal)
         .then((rendered) => {
           if (!cancelled) {
             fullReady = true;
@@ -860,9 +897,42 @@ export default function DrawingCanvas(props: {
     heldImage?.lease.release();
     heldImage = null;
   });
-  const paintState = createMemo(
+  const previewingAnnotation = createMemo(
+    () => editingAnnotations() && !!annotationEditor.preview(),
+  );
+  // Keep every input to the retained pixels together. The image lease is
+  // imperative and is checked separately at paint time.
+  const planState = createMemo(
     () => {
       if (props.active === false) return null;
+      const currentProject = props.controller.project();
+      return {
+        size: viewport(),
+        camera: camera(),
+        sheet: sheet(),
+        geometries: geometries(),
+        selected: selectedIds(),
+        colors: geometryColors(),
+        deductionIds: currentProject
+          ? deductionGeometryIds(currentProject)
+          : [],
+        edit: edit(),
+        annotations: annotationEditor.annotations(),
+        previewingAnnotation: previewingAnnotation(),
+        selectedAnnotation:
+          editingAnnotations() && props.annotationChoice === 'edit'
+            ? annotationEditor.selectedId()
+            : null,
+        presentation: activePresentation(),
+        messageView: props.presentationActive ? props.messageView : null,
+      };
+    },
+    { name: 'canvas.planState' },
+  );
+  const paintState = createMemo(
+    () => {
+      const plan = planState();
+      if (!plan) return null;
       const currentDraft = draft();
       const isSnapped = snapped();
       const showHover =
@@ -873,47 +943,45 @@ export default function DrawingCanvas(props: {
             currentDraft.kind === 'calibrate' &&
             currentDraft.points.length === 2
           ));
-      const currentProject = props.controller.project();
       return {
-        size: viewport(),
-        camera: camera(),
-        sheet: sheet(),
-        geometries: geometries(),
-        selected: props.controller.selection(),
-        colors: geometryColors(),
-        deductionIds: currentProject
-          ? deductionGeometryIds(currentProject)
-          : [],
+        plan,
         draft: currentDraft,
-        edit: edit(),
-        annotations: annotationEditor.annotations(),
         annotationPreview: editingAnnotations()
           ? annotationEditor.preview()
           : null,
-        selectedAnnotation:
-          editingAnnotations() && props.annotationChoice === 'edit'
-            ? annotationEditor.selectedId()
-            : null,
         hover: showHover ? hover() : null,
         snapped: isSnapped,
         selectionBox: selectionBox(),
-        presentation: activePresentation(),
-        messageView: props.presentationActive ? props.messageView : null,
       };
     },
     { name: 'canvas.paintState' },
   );
-  function paintScene(
-    state: NonNullable<ReturnType<typeof paintState>>,
+  type Plan = NonNullable<ReturnType<typeof planState>>;
+  let retained:
+    | { plan: Plan; image: SheetImage | null; layer?: HTMLCanvasElement }
+    | undefined;
+  function releasePlan() {
+    if (retained?.layer) retained.layer.width = 0;
+    retained = undefined;
+  }
+  onCleanup(releasePlan);
+
+  const paintDetail = createReviewDetail(
+    () => {
+      const request = pdfRequest();
+      return request?.reviewing && !loading()
+        ? { sheet: request.current, size: viewport(), camera: camera() }
+        : null;
+    },
+    (sheet, bounds, dimension, signal) =>
+      props.controller.renderRegion(sheet, bounds, dimension, signal),
+    schedulePaint,
+  );
+  function paintPlan(
+    ctx: CanvasRenderingContext2D,
+    state: Plan,
     image: SheetImage | null,
   ) {
-    if (!canvas) return;
-    const ctx = canvas.getContext('2d');
-    if (!ctx) return;
-    const width = Math.round(state.size.width * state.size.dpr);
-    const height = Math.round(state.size.height * state.size.dpr);
-    if (canvas.width !== width) canvas.width = width;
-    if (canvas.height !== height) canvas.height = height;
     ctx.setTransform(state.size.dpr, 0, 0, state.size.dpr, 0, 0);
     ctx.setLineDash([]);
     ctx.fillStyle = '#0f1218';
@@ -933,6 +1001,7 @@ export default function DrawingCanvas(props: {
         state.sheet.width,
         state.sheet.height,
       );
+      paintDetail(ctx, image.sheet);
       if (image.full && paintedImage !== image.lease) {
         paintedImage = image.lease;
         props.controller.recordSheetPaint(state.sheet.id);
@@ -967,7 +1036,7 @@ export default function DrawingCanvas(props: {
         state.deductionIds,
       );
     for (const geometry of displayed) {
-      if (!state.selected.includes(geometry.id)) continue;
+      if (!state.selected.has(geometry.id)) continue;
       for (const point of geometry.points) {
         ctx.fillStyle = '#fff';
         ctx.strokeStyle = '#3b82f6';
@@ -987,7 +1056,10 @@ export default function DrawingCanvas(props: {
       }
     }
     for (const annotation of state.annotations) {
-      if (state.annotationPreview && state.selectedAnnotation === annotation.id)
+      if (
+        state.previewingAnnotation &&
+        state.selectedAnnotation === annotation.id
+      )
         continue;
       paintAnnotation(
         ctx,
@@ -1014,9 +1086,56 @@ export default function DrawingCanvas(props: {
       );
       ctx.restore();
     }
+  }
+  function paintScene(
+    state: NonNullable<ReturnType<typeof paintState>>,
+    image: SheetImage | null,
+  ) {
+    if (!canvas) return;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+    const { plan } = state;
+    const width = Math.round(plan.size.width * plan.size.dpr);
+    const height = Math.round(plan.size.height * plan.size.dpr);
+    if (canvas.width !== width) canvas.width = width;
+    if (canvas.height !== height) canvas.height = height;
+    const transient =
+      !plan.edit &&
+      plan.sheet &&
+      (state.draft ||
+        state.snapped ||
+        state.selectionBox ||
+        state.annotationPreview);
+    if (!transient || retained?.plan !== plan || retained.image !== image)
+      releasePlan();
+
+    if (retained?.layer) {
+      ctx.resetTransform();
+      ctx.drawImage(retained.layer, 0, 0);
+      ctx.setTransform(plan.size.dpr, 0, 0, plan.size.dpr, 0, 0);
+      ctx.translate(plan.camera.x, plan.camera.y);
+      ctx.scale(plan.camera.zoom, plan.camera.zoom);
+      ctx.setLineDash([]);
+    } else {
+      paintPlan(ctx, plan, image);
+      // Snapshot only on a second paint with the same plan. Moving the
+      // camera every frame never allocates or copies a viewport.
+      if (retained) {
+        const layer = document.createElement('canvas');
+        layer.width = width;
+        layer.height = height;
+        const context = layer.getContext('2d');
+        if (context) {
+          context.drawImage(canvas, 0, 0);
+          retained.layer = layer;
+        }
+      } else if (transient) retained = { plan, image };
+    }
+    if (!plan.sheet) return;
+    const pixel = 1 / plan.camera.zoom;
     if (state.annotationPreview)
       paintAnnotation(ctx, state.annotationPreview, pixel);
-    if (state.draft?.sheetId === state.sheet.id) {
+    if (state.draft?.sheetId === plan.sheet.id) {
       const points = [...state.draft.points];
       if (
         state.hover &&
@@ -1032,7 +1151,7 @@ export default function DrawingCanvas(props: {
           {
             id: 'draft',
             name: '',
-            sheetId: state.sheet.id,
+            sheetId: plan.sheet.id,
             kind: state.draft.kind === 'calibrate' ? 'path' : state.draft.kind,
             points,
           },
@@ -1076,8 +1195,8 @@ export default function DrawingCanvas(props: {
     const state = untrack(paintState);
     if (state) {
       const finish = props.controller.performanceSpan('canvas.paint', {
-        purpose: state.edit?.kind ?? state.draft?.kind ?? 'plan',
-        geometryCount: state.geometries.length,
+        purpose: state.plan.edit?.kind ?? state.draft?.kind ?? 'plan',
+        geometryCount: state.plan.geometries.length,
       });
       const image =
         heldImage?.sheet === untrack(renderSheet) ? heldImage : null;
@@ -1086,7 +1205,7 @@ export default function DrawingCanvas(props: {
         if (
           image?.full &&
           paintedImage === image.lease &&
-          state.presentation?.mode !== 'takeoff'
+          state.plan.presentation?.mode !== 'takeoff'
         )
           image.finishDisplay?.({ success: true });
       } finally {
@@ -1098,6 +1217,7 @@ export default function DrawingCanvas(props: {
     paintState,
     (state) => {
       if (!state) {
+        releasePlan();
         if (paintFrame) cancelAnimationFrame(paintFrame);
         paintFrame = 0;
       } else schedulePaint();
@@ -1298,16 +1418,54 @@ export default function DrawingCanvas(props: {
   }
   function hitAt(point: Point): Geometry | undefined {
     const items = geometries();
-    const tolerance = 7 / camera().zoom;
+    const tolerance = (props.reviewing ? 12 : 7) / camera().zoom;
     for (let index = items.length - 1; index >= 0; index--) {
       const item = items[index];
       if (item && hitTestGeometry(item, point, tolerance)) return item;
     }
   }
 
+  // On the review surface even a drag starting on a selected vertex moves
+  // the camera only. Rebase each gesture as fingers land or lift.
+  const contacts = new Map<number, Point>();
+  let tap: Point | null = null;
+  function contactFrame() {
+    const [a, b] = contacts.values();
+    if (!a) return null;
+    return b
+      ? {
+          center: { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 },
+          span: Math.max(1, distance(a, b)),
+        }
+      : { center: a, span: 1 };
+  }
+  function reviewMove(event: PointerEvent) {
+    if (!contacts.has(event.pointerId)) return;
+    const point = localPoint(event);
+    if (tap && distance(point, tap) < 5) return;
+    tap = null;
+    const before = contactFrame();
+    contacts.set(event.pointerId, point);
+    const after = contactFrame();
+    if (before && after)
+      zoomAt(after.span / before.span, after.center, before.center);
+  }
+  function releaseContact(event: PointerEvent) {
+    if (contacts.delete(event.pointerId)) tap = null;
+  }
   function pointerDown(event: PointerEvent) {
     hidePopover();
     if (savingNow || !sheet()) return;
+    if (props.reviewing) {
+      if (props.interactionDisabled || event.button > 1 || contacts.size >= 2)
+        return;
+      event.preventDefault();
+      canvas?.setPointerCapture(event.pointerId);
+      const point = localPoint(event);
+      contacts.set(event.pointerId, point);
+      tap = contacts.size === 1 && event.button === 0 ? point : null;
+      return;
+    }
     if (gesture) return;
     if (event.button === 1 || (event.button === 0 && spaceDown)) {
       event.preventDefault();
@@ -1389,9 +1547,11 @@ export default function DrawingCanvas(props: {
     }
     props.controller.setActiveGroupId(null);
     const selected = props.controller.selection();
-    for (const geometry of geometries().filter((item) =>
-      selected.includes(item.id),
-    )) {
+    const membership = selectedIds();
+    const selectedGeometries = geometries().filter((item) =>
+      membership.has(item.id),
+    );
+    for (const geometry of selectedGeometries) {
       const index = geometry.points.findIndex(
         (endpoint) => distance(point, endpoint) <= 7 / camera().zoom,
       );
@@ -1423,7 +1583,7 @@ export default function DrawingCanvas(props: {
       ? selected.filter((id) => id !== hit.id)
       : event.shiftKey
         ? [...new Set([...selected, hit.id])]
-        : selected.includes(hit.id)
+        : membership.has(hit.id)
           ? selected
           : [hit.id];
     props.controller.setSelection(ids);
@@ -1431,13 +1591,20 @@ export default function DrawingCanvas(props: {
     gesture = {
       kind: 'move',
       start: point,
-      geometries: geometries().filter((item) => ids.includes(item.id)),
+      geometries:
+        ids === selected
+          ? selectedGeometries
+          : geometries().filter((item) => item.id === hit.id),
       ids,
       expected: props.controller.observe(),
     };
     canvas?.setPointerCapture(event.pointerId);
   }
   function pointerMove(event: PointerEvent) {
+    if (props.reviewing) {
+      reviewMove(event);
+      return;
+    }
     const finish = props.controller.performanceSpan('canvas.pointer', {
       purpose: gesture?.kind ?? props.tool,
     });
@@ -1529,6 +1696,19 @@ export default function DrawingCanvas(props: {
     else hidePopover();
   }
   function pointerUp(event: PointerEvent) {
+    if (props.reviewing) {
+      if (
+        tap &&
+        contacts.has(event.pointerId) &&
+        distance(localPoint(event), tap) < 5
+      ) {
+        const hit = hitAt(pagePoint(event));
+        props.controller.setActiveGroupId(null);
+        props.controller.setSelection(hit ? [hit.id] : []);
+      }
+      releaseContact(event);
+      return;
+    }
     if (annotationEditor.dragging()) annotationEditor.up(pagePoint(event));
     const completed = gesture;
     gesture = null;
@@ -1541,16 +1721,23 @@ export default function DrawingCanvas(props: {
         const hits = geometries()
           .filter((item) => intersectsSelection(item, completed.start, end))
           .map((item) => item.id);
-        props.controller.setSelection(
-          completed.subtract
-            ? completed.previous.filter((id) => !hits.includes(id))
-            : [...new Set([...completed.previous, ...hits])],
-        );
+        if (completed.subtract) {
+          const removed = new Set(hits);
+          props.controller.setSelection(
+            completed.previous.filter((id) => !removed.has(id)),
+          );
+        } else {
+          props.controller.setSelection([
+            ...new Set([...completed.previous, ...hits]),
+          ]);
+        }
       }
       setSelectionBox(null);
     } else if (completed && completed.kind !== 'pan' && edit()) void commit();
   }
   function cancelGesture() {
+    tap = null;
+    contacts.clear();
     if (annotationEditor.dragging()) annotationEditor.cancel();
     if (gesture && gesture.kind !== 'pan') setEdit(null);
     gesture = null;
@@ -1559,13 +1746,13 @@ export default function DrawingCanvas(props: {
     setSnapped(false);
     setPanCursor(spaceDown ? 'grab' : null);
   }
-  function zoomAt(factor: number, center: Point) {
+  function zoomAt(factor: number, center: Point, anchor: Point = center) {
     setCamera((old) => {
       const zoom = Math.min(20, Math.max(0.02, old.zoom * factor));
       return {
         zoom,
-        x: center.x - ((center.x - old.x) * zoom) / old.zoom,
-        y: center.y - ((center.y - old.y) * zoom) / old.zoom,
+        x: center.x - ((anchor.x - old.x) * zoom) / old.zoom,
+        y: center.y - ((anchor.y - old.y) * zoom) / old.zoom,
       };
     });
   }
@@ -1641,9 +1828,16 @@ export default function DrawingCanvas(props: {
     });
     observer.observe(element);
     const keydown = (event: KeyboardEvent) => {
-      if (event.defaultPrevented || !canvas?.getClientRects().length) return;
       if (
-        document.querySelector('[role="dialog"],dialog[open]') ||
+        props.reviewing ||
+        event.defaultPrevented ||
+        !canvas?.getClientRects().length
+      )
+        return;
+      if (
+        document.querySelector(
+          '[role="dialog"],dialog[open],.action-trigger[aria-expanded="true"]',
+        ) ||
         (event.target instanceof Element &&
           (event.target.closest(
             'input,textarea,select,[contenteditable="true"]',
@@ -1794,6 +1988,11 @@ export default function DrawingCanvas(props: {
           canvas = element;
         }}
         aria-label="Drawing canvas"
+        aria-description={
+          props.reviewing
+            ? 'Drag to pan, pinch to zoom and tap a takeoff item to inspect it.'
+            : undefined
+        }
         class={fadeImage() ? 'pdf-reveal' : undefined}
         aria-busy={loading() ? 'true' : 'false'}
         data-camera-x={camera().x}
@@ -1807,7 +2006,9 @@ export default function DrawingCanvas(props: {
           width: '100%',
           height: '100%',
           'touch-action': 'none',
-          cursor: panCursor() ?? (crosshair() ? 'none' : 'crosshair'),
+          cursor: props.reviewing
+            ? 'grab'
+            : (panCursor() ?? (crosshair() ? 'none' : 'crosshair')),
         }}
         onPointerDown={pointerDown}
         onPointerMove={pointerMove}
@@ -1816,7 +2017,10 @@ export default function DrawingCanvas(props: {
           hidePopover();
           cancelGesture();
         }}
-        onLostPointerCapture={cancelGesture}
+        onLostPointerCapture={(e) => {
+          if (props.reviewing) releaseContact(e);
+          else cancelGesture();
+        }}
         onPointerLeave={() => {
           hidePopover();
           setCursor(null);
@@ -1827,6 +2031,7 @@ export default function DrawingCanvas(props: {
           }
         }}
         onDblClick={() => {
+          if (props.reviewing) return;
           if (
             editingAnnotations() &&
             props.annotationChoice === 'edit' &&
@@ -1910,17 +2115,7 @@ export default function DrawingCanvas(props: {
         </div>
       </Show>
       <Show when={sheet()}>
-        <div
-          class="button-row"
-          style={{
-            position: 'absolute',
-            top: '12px',
-            right: '12px',
-            background: '#161b24',
-            padding: '6px',
-            'border-radius': '5px',
-          }}
-        >
+        <div class="plan-zoom">
           <button
             type="button"
             aria-label="Zoom out"
@@ -1946,21 +2141,44 @@ export default function DrawingCanvas(props: {
           >
             +
           </button>
-          <button type="button" onClick={fit}>
-            Fit
-          </button>
           <button
             type="button"
-            onClick={fitSelection}
-            disabled={
-              !geometries().some((item) =>
-                props.controller.selection().includes(item.id),
-              )
-            }
+            title="Fit sheet"
+            aria-label="Fit"
+            onClick={fit}
           >
-            Fit selection
+            <Icon name="fit" />
           </button>
+          <Show when={geometries().some((item) => selectedIds().has(item.id))}>
+            <button type="button" onClick={fitSelection}>
+              Fit selection
+            </button>
+          </Show>
         </div>
+        <Show when={reviewSummary()}>
+          {(summary) => (
+            <aside class="review-inspection" aria-label="Selected takeoff item">
+              <button
+                type="button"
+                aria-label="Clear selection"
+                onClick={() => {
+                  props.controller.setSelection([]);
+                }}
+              >
+                <Icon name="close" />
+              </button>
+              <ObjectOverview summary={summary()} expanded />
+              <button
+                type="button"
+                class="ask-view"
+                onClick={() => props.onAsk?.()}
+              >
+                <Icon name="wingman" />
+                Ask Wingman
+              </button>
+            </aside>
+          )}
+        </Show>
         <Show when={props.tool === 'calibrate' && !draft()}>
           <p
             style={{

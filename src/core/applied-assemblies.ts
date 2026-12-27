@@ -86,7 +86,17 @@ export function materialSettings(
   return result;
 }
 
-export function resolveConstruction(project: Project): ConstructionData {
+export function resolveConstruction(
+  project: Project,
+  mode: 'detached' | 'read' = 'detached',
+): ConstructionData {
+  // Validation only reads the resolved applications. An assignment can
+  // supply thousands of identical nested templates without a clone per wall.
+  // Editing and export still get independently mutable application records.
+  const settingsFor = <T>(defaults: T, overrides: unknown) =>
+    mode === 'read' && overrides === undefined
+      ? defaults
+      : mergeMaterialSettings(defaults, overrides);
   const result: ConstructionData = {
     ...structuredClone(project.construction ?? emptyConstructionContext()),
     walls: {},
@@ -127,7 +137,7 @@ export function resolveConstruction(project: Project): ConstructionData {
         if (result.walls[id])
           throw new Error(`Duplicate applied wall id: ${id}`);
         result.walls[id] = {
-          ...mergeMaterialSettings(wallSettings, detail?.wall),
+          ...settingsFor(wallSettings, detail?.wall),
           ...source,
           id,
           geometryId,
@@ -137,14 +147,14 @@ export function resolveConstruction(project: Project): ConstructionData {
         if (result.ceilings[id])
           throw new Error(`Duplicate applied ceiling id: ${id}`);
         result.ceilings[id] = {
-          ...mergeMaterialSettings(ceilingSettings, detail?.ceiling),
+          ...settingsFor(ceilingSettings, detail?.ceiling),
           ...source,
           id,
           geometryId,
         };
       }
       if (materialSettings) {
-        const settings = mergeMaterialSettings(
+        const settings = settingsFor(
           materialSettings,
           detail?.material,
         ) as typeof recipe.materialTemplate & { levelId?: string };

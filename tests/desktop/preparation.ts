@@ -143,7 +143,9 @@ try {
   );
   const crosshair = page.locator('.crosshair-vertical');
   await crosshair.waitFor({ state: 'visible' });
-  const initialCrosshair = await crosshair.getAttribute('style');
+  // The line inherits its position from the overlay's CSS variables.
+  const initialCrosshair = await crosshair.boundingBox();
+  assert(initialCrosshair);
   await call('performance.start');
   const trace = process.env['BLUEWING_PROFILE_TRACE']
     ? await page.context().newCDPSession(page)
@@ -162,11 +164,10 @@ try {
     .click();
   const begin = Date.now();
   let movements = 0;
+  let pointerX = initialCrosshair.x;
   while (Date.now() - begin < 60_000) {
-    await page.mouse.move(
-      box.x + box.width * (0.5 + Math.sin(movements / 12) * 0.15),
-      box.y + box.height * 0.5,
-    );
+    pointerX = box.x + box.width * (0.5 + Math.sin(movements / 12) * 0.15);
+    await page.mouse.move(pointerX, box.y + box.height * 0.5);
     movements++;
     if (movements % 20 === 0) {
       const text = await page.locator('.page-preparation').innerText();
@@ -220,9 +221,11 @@ try {
     'At least five pages must complete while the crosshair moves',
   );
   assert(movements >= 20, 'Must continuously exercise pointer updates');
-  assert.notEqual(
-    await crosshair.getAttribute('style'),
-    initialCrosshair,
+  const finalCrosshair = await crosshair.boundingBox();
+  assert(
+    finalCrosshair &&
+      finalCrosshair.x !== initialCrosshair.x &&
+      Math.abs(finalCrosshair.x - pointerX) < 1,
     'Crosshair must visibly follow the pointer',
   );
   assert(

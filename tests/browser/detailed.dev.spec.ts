@@ -1,3 +1,4 @@
+import { workspaceTab, showModelFilters, openTool } from './workspace-actions';
 import { writeFile } from 'node:fs/promises';
 import { test, expect } from '@playwright/test';
 import { captureBrowserArtifact } from '@solidjs/diagnostics/playwright';
@@ -13,12 +14,7 @@ for (const editor of ['construction', 'review note', 'snippet'] as const) {
     await startWingmanProject(page, true);
     const construction = editor === 'construction';
     if (!construction) await drawWall(page);
-    await page
-      .getByRole('button', {
-        name: construction ? 'Construction' : 'Review',
-        exact: true,
-      })
-      .click();
+    await openTool(page, construction ? 'Construction' : 'Review');
     const dialog = page.getByRole('dialog', {
       name: construction ? 'Construction editor' : 'Takeoff review',
     });
@@ -98,17 +94,16 @@ test('positioned takeoff, linked 3D and highlighted review survive reopening', a
       errors.push(message.text());
   });
   await detailedWorkflow(page);
-  await page.getByLabel('Workspace view', { exact: true }).hover();
+  await workspaceTab(page, '3d').hover();
   const { artifact } = await captureBrowserArtifact(
     page,
     async () => {
-      await page
-        .getByLabel('Workspace view', { exact: true })
-        .selectOption('3d');
+      await workspaceTab(page, '3d').click();
       const viewer = page.getByRole('region', {
         name: '3D construction viewer',
       });
       await expect(viewer).toBeVisible();
+      await showModelFilters(page);
       await viewer
         .getByRole('combobox', { name: 'Role', exact: true })
         .selectOption('stud');
@@ -116,12 +111,9 @@ test('positioned takeoff, linked 3D and highlighted review survive reopening', a
       const plan = viewer.getByRole('checkbox', { name: 'Show plan' });
       await expect(plan).toBeChecked();
       await plan.uncheck();
-      await page
-        .getByLabel('Workspace view', { exact: true })
-        .selectOption('plan');
-      await page
-        .getByLabel('Workspace view', { exact: true })
-        .selectOption('3d');
+      await workspaceTab(page, 'plan').click();
+      await workspaceTab(page, '3d').click();
+      await showModelFilters(page);
       await expect(plan).not.toBeChecked();
       await expect(viewer.getByRole('status')).toBeHidden();
       const canvas = viewer.locator('canvas');

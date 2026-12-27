@@ -5,6 +5,7 @@ import { ProjectSession } from '../../src/core/session';
 import { executeCommand } from '../../src/core/commands';
 import { generateConstruction } from '../../src/core/construction';
 import { resolveConstruction } from '../../src/core/applied-assemblies';
+import { createLibrary } from '../../src/core/assemblies';
 import { inspectReview, reviewFingerprint } from '../../src/core/review';
 import { exportConstruction } from '../../src/core/detailed-commands';
 import type { CommandCall } from '../../src/core/types';
@@ -55,6 +56,49 @@ function fixture() {
   };
   return { session, call, wall, saves };
 }
+
+void test('read-only wall validation reuses defaults but editing isolates every application', () => {
+  const project = fixture().session.project;
+  const steel = createLibrary().assemblies['steel-wall'];
+  const line = project.geometries.g;
+  assert.ok(steel?.wallTemplate && line);
+  project.recipes[steel.id] = steel;
+  project.geometries.b = { ...structuredClone(line), id: 'b' };
+  project.geometries.c = { ...structuredClone(line), id: 'c' };
+  project.groups.walls = {
+    id: 'walls',
+    name: 'Partitions',
+    geometryIds: ['g', 'b', 'c'],
+  };
+  project.assignments.a = {
+    id: 'a',
+    groupId: 'walls',
+    recipeId: steel.id,
+    inputs: {},
+    allowances: {},
+    wallOverrides: { height: 9 },
+    geometryDetails: {
+      c: { wall: { height: 10, stud: { materialId: 'alternate' } } },
+    },
+  };
+  const read = resolveConstruction(project, 'read').walls;
+  const edit = resolveConstruction(project).walls;
+  assert.deepEqual(read, edit);
+  const first = edit['a/g'];
+  assert.ok(first);
+  assert.equal(first.height, 9);
+  const custom = read['a/c'];
+  assert.ok(custom);
+  assert.equal(custom.height, 10);
+  assert.equal(custom.stud.materialId, 'alternate');
+  assert.equal(read['a/g']?.stud, read['a/b']?.stud);
+  first.stud.materialId = 'changed';
+  assert.equal(
+    edit['a/b']?.stud.materialId,
+    steel.wallTemplate.stud.materialId,
+  );
+  assert.deepEqual(resolveConstruction(project).walls, read);
+});
 
 void test('construction commands save, preview, undo and redo without changing authored plan coordinates', async () => {
   const { session, call, wall, saves } = fixture();
@@ -644,6 +688,52 @@ void test('board ceiling review follows the selected project sheet stock', async
     inspectReview(session.project).marks[0]?.effectiveStatus,
     'changed',
   );
+});
+
+void test('stored reviews include each matching snippet once in global ID order', async () => {
+  const { session, call, wall } = fixture();
+  await call({ name: 'wall.put', payload: wall });
+  const project = session.project;
+  const target = { kind: 'wall' as const, id: 'w' };
+  const trace = { kind: 'geometry' as const, id: 'g' };
+  const original = reviewFingerprint(project, target);
+  // Fields in saved canonical order, including each repeated link.
+  const snippet = (id: string, sources: (typeof target | typeof trace)[]) => ({
+    annotations: [],
+    bounds: { height: 20, width: 20, x: 0, y: 0 },
+    geometryIds: [],
+    id,
+    name: id,
+    note: '',
+    sheetId: 's',
+    sources: sources.map(({ id, kind }) => ({ id, kind })),
+  });
+  const z = snippet('z', [target]);
+  const a = snippet('a', [trace]);
+  const m = snippet('m', [trace, target, trace]);
+  const fingerprint =
+    original.slice(0, -1) + ',' + JSON.stringify([a, m, z]).slice(1);
+  project.review = {
+    snippets: {
+      z,
+      m,
+      a,
+      other: snippet('other', [{ kind: 'geometry', id: 'w' }]),
+    },
+    marks: {
+      checked: {
+        id: 'checked',
+        target,
+        status: 'reviewed',
+        note: '',
+        fingerprint,
+      },
+    },
+  };
+  assert.equal(reviewFingerprint(project, target), fingerprint);
+  assert.equal(inspectReview(project).marks[0]?.effectiveStatus, 'reviewed');
+  m.note = 'Revised';
+  assert.equal(inspectReview(project).marks[0]?.effectiveStatus, 'changed');
 });
 
 void test('review follows linked header evidence and relevant levels, independent of record insertion order', async () => {

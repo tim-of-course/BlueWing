@@ -1,3 +1,4 @@
+import { closeProject, projectMenu } from './workspace-actions';
 import { readFile } from 'node:fs/promises';
 import { expect, test } from '@playwright/test';
 import { openPanel } from './panels';
@@ -21,13 +22,13 @@ test('browser projects stay usable when the last-project preference is unavailab
     };
   });
   await startProject(page);
-  await page.getByRole('button', { name: 'Close', exact: true }).click();
+  await closeProject(page);
   await expect(
     page.getByRole('heading', { name: 'No project open', exact: true }),
   ).toBeVisible();
   await page.getByRole('button', { name: 'Open project', exact: true }).click();
   await expect(page.locator('.sheet-row')).toHaveCount(1);
-  await page.getByRole('button', { name: 'Close', exact: true }).click();
+  await closeProject(page);
   await expect(
     page.getByRole('heading', { name: 'No project open', exact: true }),
   ).toBeVisible();
@@ -73,6 +74,7 @@ test('sheet order, history, recent projects and dropped PDFs', async ({
   await page.keyboard.press('ArrowDown');
   await expect(canvas).toHaveAttribute('data-sheet-id', second);
   await page.keyboard.press('Escape');
+  await projectMenu(page).click();
   await page
     .getByLabel('Recent projects')
     .selectOption({ label: 'Navigation job' });
@@ -105,7 +107,7 @@ test('sheet order, history, recent projects and dropped PDFs', async ({
     );
   }, bytes);
   await expect(page.locator('.sheet-row')).toHaveCount(3);
-  await page.getByRole('button', { name: 'Close', exact: true }).click();
+  await closeProject(page);
   await page
     .getByLabel('Recent projects')
     .selectOption({ label: 'Navigation job' });
@@ -127,13 +129,14 @@ test('a missing recent project and a failed PDF batch explain what happened', as
     .click();
   await page.getByLabel('Project name', { exact: true }).fill('Current job');
   await page.getByRole('button', { name: 'Save', exact: true }).click();
+  await projectMenu(page).click();
   await page
     .getByLabel('Recent projects')
     .selectOption({ label: 'Missing job' });
   await expect(page.getByRole('alert')).toContainText(
     'Could not open recent project',
   );
-  await expect(page.getByRole('button', { name: 'Current job' })).toBeVisible();
+  await expect(page.locator('.project-title')).toHaveText('Current job');
   await openPanel(page, 'Sheets');
   const choosing = page.waitForEvent('filechooser');
   await page.getByRole('button', { name: 'Import PDF', exact: true }).click();
@@ -184,9 +187,11 @@ test('recent projects and header fit with long project names', async ({
     .getByLabel('Project name', { exact: true })
     .fill('A long project name '.repeat(12));
   await page.getByRole('button', { name: 'Save', exact: true }).click();
+  await projectMenu(page).click();
+  await expect(recent).toBeInViewport();
   expect(
     await recent.evaluate((element) => element.getBoundingClientRect().width),
-  ).toBeLessThanOrEqual(145);
+  ).toBeLessThanOrEqual(240);
   const header = page.locator('.workspace-header');
   expect(
     await header.evaluate(

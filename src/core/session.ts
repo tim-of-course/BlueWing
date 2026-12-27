@@ -1,15 +1,19 @@
 import {
   commandRegistry,
   executeCommandOnDraft,
+  finishGeometryDeletes,
+  usesTakeoffView,
   validateCommand,
   validatePayload,
   validateProject,
 } from './commands';
 import { emptyConstructionContext } from './applied-assemblies';
+import { rememberGeometry } from './accepted-geometry';
 import { constructionSchema, reviewSchema } from './detailed-commands';
 import { emptyReview } from './review';
 import {
   calculateSnapshot,
+  freeze,
   changesCalculation,
   type CalculationSnapshot,
 } from './calculation-state';
@@ -21,7 +25,14 @@ import {
   type MergeConflict,
 } from './merge';
 import { quantityChanges } from './quantity-changes';
-import { mainId, takeoffProject } from './takeoffs';
+import { unpackRevision, type JournalChange } from './membership-delta';
+import {
+  canDeferMerge,
+  mainId,
+  mergeTakeoff,
+  required,
+  takeoffProject,
+} from './takeoffs';
 import type {
   BranchInfo,
   BranchWrite,
@@ -67,7 +78,7 @@ interface NestedExtensions {
   review?: NestedChange;
 }
 /** Record-level before/after values that can be applied in either direction. */
-interface Changes extends NestedExtensions {
+export interface Changes extends NestedExtensions {
   beforeName: string;
   afterName: string;
   records: RecordChange[];
@@ -82,14 +93,34 @@ interface HistoryEntry extends Changes {
   calculationChanged: boolean;
 }
 /** The state at `revision` came from applying `changes` toward `direction`. */
-interface RevisionChange {
+export interface RevisionChange {
   revision: number;
-  changes: Changes;
+  changes: HistoryEntry;
   direction: 'before' | 'after';
+  action: 'edit' | 'undo' | 'redo';
 }
 export interface HistoryItem {
   label: string;
   origin: string;
+}
+
+function previewStatus(after: CalculationSnapshot) {
+  return {
+    calculationComplete: after.complete,
+    constructionComplete: after.model.complete,
+    diagnostics: [
+      ...structuredClone(after.model.diagnostics),
+      ...after.outputs
+        .filter((output) => output.modeling === 'estimate' && !output.complete)
+        .flatMap((output) =>
+          output.diagnostics.map((message) => ({
+            assignmentId: output.assignmentId,
+            outputId: output.outputId,
+            message,
+          })),
+        ),
+    ],
+  };
 }
 
 export class ProjectConflictError extends Error {
@@ -175,7 +206,7 @@ export function checkObservation(
   throw new ProjectConflictError(projectId, expectedRevision, message);
 }
 
-function changesBetween(before: Project, after: Project): Changes {
+export function changesBetween(before: Project, after: Project): Changes {
   const records: RecordChange[] = [];
   for (const collection of collections) {
     const previous = before[collection];
@@ -296,7 +327,7 @@ function extensionChange<T>(
   return { before: structuredClone(before), after: structuredClone(after) };
 }
 
-function applyChanges(
+export function applyChanges(
   next: Project,
   changes: Changes,
   direction: 'before' | 'after',
@@ -358,12 +389,66 @@ function applyNested(
     }
   }
 }
+// MCP always sends a batch, including for a single move. These commands
+// replace or remove geometry records. Keep child validation in execution
+// order so invalid input still reports the right index.
+function geometryDraft(
+  project: Project,
+  request: CommandCall,
+): Project | undefined {
+  const calls =
+    request.name === 'batch'
+      ? (request.payload as { commands: CommandCall[] }).commands
+      : [request];
+  let memberships = false;
+  for (const call of calls) {
+    switch (call.name) {
+      case 'geometry.put':
+      case 'geometry.move':
+        break;
+      case 'geometry.delete':
+      case 'geometry.copy':
+      case 'group.put':
+      case 'group.members':
+      case 'group.updateMembers':
+        memberships = true;
+        break;
+      default:
+        return undefined;
+    }
+  }
+  const geometries = { ...project.geometries };
+  // Membership changes can prune openings, review evidence and per-object
+  // overrides. Give those operations all other records as private data.
+  if (memberships)
+    return { ...structuredClone({ ...project, geometries: {} }), geometries };
+  // mergeTakeoff can remove legacy Main ownership lists.
+  const takeoffs = { ...project.takeoffs };
+  const main = required(takeoffs[mainId(project)]);
+  takeoffs[main.id] = { ...main, owned: { ...main.owned } };
+  return { ...project, geometries, takeoffs };
+}
+
 function restore(
   project: Project,
   changes: Changes,
   direction: 'before' | 'after',
+  share = false,
 ): Project {
-  const next = structuredClone(project);
+  // Nested restoration writes through the extension maps.
+  const simple =
+    share &&
+    !changes.construction &&
+    !changes.review &&
+    changes.records.every(
+      (row) =>
+        !row.nested &&
+        (row.collection !== 'takeoffs' || (row.before && row.after)),
+    );
+  const next = simple ? { ...project } : structuredClone(project);
+  if (simple)
+    for (const key of new Set(changes.records.map((row) => row.collection)))
+      Object.assign(next, { [key]: { ...project[key] } });
   applyChanges(next, changes, direction);
   return next;
 }
@@ -521,6 +606,8 @@ export interface BranchView {
   session: Pick<
     ProjectSession,
     | 'project'
+    | 'projectInfo'
+    | 'sheets'
     | 'observation'
     | 'calculationFor'
     | 'mainTakeoffId'
@@ -705,20 +792,214 @@ export class ProjectSession {
 
   constructor(
     project: Project,
-    persistence: PersistencePort,
+    persistence: PersistencePort = memory,
     historyLimit = 50,
     validate = true,
   ) {
-    if (validate) validateProject(project);
+    try {
+      this.#project = structuredClone(project);
+      freeze(this.#project);
+    } catch (error) {
+      // Preserve schema errors for malformed inputs we cannot clone or freeze.
+      if (validate) validateProject(project);
+      throw error;
+    }
+    if (validate) validateProject(this.#project);
     if (!Number.isInteger(historyLimit) || historyLimit < 0)
       throw new Error('History limit must be a nonnegative integer');
-    this.#project = structuredClone(project);
+    if (validate) rememberGeometry(this.#project);
     this.#persistence = persistence;
     this.#historyLimit = historyLimit;
   }
 
+  /** Internal UI snapshot. Public readers receive detached projects. */
+  workspaceView(id = this.mainTakeoffId): Readonly<Project> {
+    const project = this.#project;
+    if (!this.hasTakeoff(id)) id = this.mainTakeoffId;
+    const view = takeoffProject(project, id, true);
+    freeze(view);
+    return view;
+  }
+
   get project(): Project {
     return structuredClone(this.#project);
+  }
+  /** Serialize the accepted state without allocating a second project graph. */
+  serializeProject(): string {
+    return JSON.stringify(this.#project);
+  }
+  /** The host journals this together with the command receipt before replying. */
+  get lastChange(): RevisionChange | undefined {
+    return structuredClone(this.#changes.at(-1));
+  }
+  /** Already expanded for undo and stale edits, including after a cold start. */
+  changesSince(revision: number): RevisionChange[] {
+    const offset = this.#changes.length - (this.#project.revision - revision);
+    if (
+      offset < 0 ||
+      offset > this.#changes.length ||
+      !Number.isSafeInteger(offset)
+    )
+      throw new Error('Requested changes are outside the retained history');
+    return structuredClone(this.#changes.slice(offset));
+  }
+
+  /** Restore a contiguous suffix of the journal after eviction. */
+  restoreHistory(changes: RevisionChange[]): void {
+    for (const [index, change] of changes.entries()) {
+      if (
+        change.revision !==
+        this.#project.revision - changes.length + index + 1
+      )
+        throw new Error('Revision history does not end at this project');
+    }
+    this.#changes = this.#historyLimit
+      ? structuredClone(changes.slice(-this.#historyLimit))
+      : [];
+    this.retainHistory(this.#changes.length);
+  }
+  /** A hosted session may have a byte budget in addition to its entry count.
+   * Derive visible undo and redo from the same suffix used on the next wake. */
+  retainHistory(count: number): void {
+    if (!Number.isSafeInteger(count) || count < 0)
+      throw new Error('Invalid history size');
+    this.#changes = count ? this.#changes.slice(-count) : [];
+    this.#undo = [];
+    this.#redo = [];
+    for (const { action, changes: entry } of this.#changes) {
+      if (action === 'edit') {
+        this.#undo.push(entry);
+        this.#redo = [];
+      } else {
+        const undo = action === 'undo';
+        (undo ? this.#undo : this.#redo).pop();
+        (undo ? this.#redo : this.#undo).push(entry);
+      }
+    }
+  }
+
+  /** Apply authoritative commits in order. An older tab can catch up with a snapshot. */
+  protected synchronize(update: Project | JournalChange[]): void {
+    let next = this.#project;
+    if (Array.isArray(update)) {
+      for (const [index, record] of update.entries()) {
+        if (record.revision <= next.revision) continue;
+        if (record.revision !== next.revision + 1)
+          throw new Error('Missing project revision');
+        const change = unpackRevision(record, next.groups);
+        // Share untouched records on a single commit. For longer catch-ups,
+        // make one private copy rather than copying each map for every step.
+        if (next === this.#project)
+          next = restore(
+            next,
+            change.changes,
+            change.direction,
+            index === update.length - 1,
+          );
+        else applyChanges(next, change.changes, change.direction);
+        next.revision = change.revision;
+      }
+    } else {
+      if (update.id !== this.#project.id) throw new Error('Wrong project');
+      if (update.revision <= next.revision) return;
+      next = structuredClone(update);
+    }
+    if (next === this.#project) return;
+    // Hosted commits bypass #save. Keep their accepted UI views immutable too.
+    freeze(next);
+    this.#project = next;
+    this.#calculation = undefined;
+    this.#takeoffCalculations.clear();
+    this.#publish();
+  }
+
+  /** A record-only proposal whose touched rows still match its base needs
+   * neither a reconstructed pair of projects nor a three-way traversal.
+   * The candidate is private because unchanged records share live references. */
+  #candidate(patch: Changes): Project | null {
+    const live = this.#project;
+    if (
+      patch.beforeName === patch.afterName &&
+      !patch.allowSpecialOrderStuds &&
+      !patch.standardSizes &&
+      !patch.categoryColors &&
+      !patch.notes &&
+      !patch.construction &&
+      !patch.review &&
+      patch.records.every(
+        (r) =>
+          !r.nested &&
+          sameValue(
+            r.before,
+            Object.hasOwn(live[r.collection], r.id)
+              ? live[r.collection][r.id]
+              : undefined,
+          ),
+      )
+    ) {
+      if (!patch.records.some((r) => !sameValue(r.before, r.after)))
+        return null;
+      const next = { ...live };
+      for (const key of new Set(patch.records.map((r) => r.collection)))
+        Object.assign(next, { [key]: { ...live[key] } });
+      applyChanges(next, patch, 'after');
+      validateProject(next);
+      return next;
+    }
+    const base = restore(live, patch, 'before');
+    const head = restore(live, patch, 'after');
+    const { project, conflicts } = mergeProjects(base, head, live);
+    if (conflicts.length)
+      throw new ProjectConflictError(
+        live.id,
+        live.revision,
+        `Work conflicts with later edits to ${describeConflicts(conflicts)}`,
+        conflicts,
+      );
+    validateProject(project);
+    return sameValue(project, live) ? null : project;
+  }
+  /** Validate a server-produced diff without changing the accepted project. */
+  previewChanges(patch: Changes): boolean {
+    return !!this.#candidate(patch);
+  }
+  /** Read-only calculation on a compute device or renderer. The candidate
+   * shares the exact merge rules used by the authoritative project. */
+  previewImpact(patch: Changes, takeoffId: string) {
+    const candidate = this.#candidate(patch);
+    const before = this.calculationFor(takeoffId);
+    const after = candidate
+      ? calculateSnapshot(takeoffProject(candidate, takeoffId))
+      : before;
+    return {
+      changed: !!candidate,
+      quantityChanges: quantityChanges(before, after),
+      beforeComplete: before.complete,
+      beforeConstructionComplete: before.model.complete,
+      previewStatus: previewStatus(after),
+    };
+  }
+  /** Save an isolated workspace as one undoable edit. */
+  mergeChanges(patch: Changes, actor: string): Promise<boolean> {
+    return this.#enqueue(async () => {
+      const live = this.#project;
+      const project = this.#candidate(patch);
+      if (!project) return false;
+      const entry = difference(live, project, 'branch.merge', actor, true);
+      await this.#save(project, entry, true);
+      this.#accepted(entry);
+      return true;
+    });
+  }
+  get projectInfo(): Pick<Project, 'id' | 'name' | 'revision'> {
+    const { id, name, revision } = this.#project;
+    return { id, name, revision };
+  }
+  get sheets(): Project['sheets'] {
+    return structuredClone(this.#project.sheets);
+  }
+  get sheetCount(): number {
+    return Object.keys(this.#project.sheets).length;
   }
   /** One immutable result for the current calculation inputs, shared by all readers. */
   get calculation(): CalculationSnapshot {
@@ -735,6 +1016,21 @@ export class ProjectSession {
   }
   takeoffName(id: string): string | undefined {
     return this.#project.takeoffs[id]?.name;
+  }
+  get projectName(): string {
+    return this.#project.name;
+  }
+  /** Searching sheets needs their order, independent of all takeoff records. */
+  sheetIndex() {
+    return Object.values(this.#project.sheets).map(
+      ({ id, order, pageIndex }) => ({ id, order: order ?? pageIndex }),
+    );
+  }
+  /** A plan-only crop does not need a copy of every drawing and assembly. */
+  sheetInfo(id: string) {
+    return Object.hasOwn(this.#project.sheets, id)
+      ? structuredClone(this.#project.sheets[id])
+      : undefined;
   }
   get mainTakeoffId(): string {
     return mainId(this.#project);
@@ -929,31 +1225,79 @@ export class ProjectSession {
         ? this.#takeoffCalculations.get(request.takeoffId ?? '')
         : this.#calculation;
     let calculationChanged = false;
+    let view: Project | undefined;
+    let dirty = false;
+    const deleted = new Set<string>();
+    const flush = () => {
+      if (view && deleted.size) {
+        finishGeometryDeletes(view, deleted);
+        deleted.clear();
+      }
+      if (dirty && view) mergeTakeoff(next, view);
+      dirty = false;
+      view = undefined;
+    };
     const readCalculation = () =>
       (calculation ??= calculateSnapshot(
-        takeoffProject(next, request.takeoffId),
+        view ?? takeoffProject(next, request.takeoffId),
       ));
-    const execute = (call: CommandCall, validateResult: boolean) => {
+    const singleMain =
+      !base && !scoped && Object.keys(next.takeoffs).length === 1;
+    const draft = singleMain ? geometryDraft(next, request) : undefined;
+    const execute = (
+      call: CommandCall,
+      validateResult: boolean,
+      deferDelete = false,
+    ) => {
+      const { mutates } = validateCommand(call);
+      if (!validateResult) {
+        // These reports include ownership lists from the merged project.
+        if (
+          !usesTakeoffView(call) ||
+          [
+            'takeoff.inspect',
+            'construction.inspect',
+            'construction.export',
+          ].includes(call.name)
+        )
+          flush();
+        else view ??= takeoffProject(next, call.takeoffId, true);
+      }
+      const defer =
+        deferDelete || (view && mutates && canDeferMerge(next, view, call));
       if (
-        validateCommand(call).mutates &&
-        changesCalculation(takeoffProject(next, call.takeoffId), call)
+        (!calculationChanged || calculation) &&
+        mutates &&
+        changesCalculation(view ?? next, call, calculationChanged)
       ) {
         calculationChanged = true;
         calculation = undefined;
       }
-      return executeCommandOnDraft(
-        next,
+      const result = executeCommandOnDraft(
+        view ?? next,
         call,
         validateResult,
         readCalculation,
-        request.origin,
+        {
+          origin: request.origin ?? 'ui',
+          ...(deferDelete && { deletedGeometryIds: deleted }),
+          shareMainMaps: true,
+        },
       );
+      if (result.changed && view) {
+        dirty = true;
+        if (!defer) flush();
+      }
+      return result;
     };
     const run = (): { changed: boolean; data: unknown } => {
+      // Rename writes only the root. Other commands need a private draft.
+      if (draft) next = draft;
+      else if (request.name === 'project.rename') next = { ...next };
+      else if (definition.mutates || preview) next = structuredClone(next);
       if (request.name === 'batch' || preview) {
-        next = structuredClone(next);
-        let changed = false;
         const payload = request.payload as { commands: CommandCall[] };
+        let changed = false;
         const results: unknown[] = [];
         for (const [index, call] of payload.commands.entries()) {
           try {
@@ -970,16 +1314,29 @@ export class ProjectSession {
               throw new Error(
                 'Batch commands must share the envelope takeoffId',
               );
+            // After a different edit the draft may be temporarily invalid.
+            // Prune the first delete eagerly so resolution errors keep their index.
+            const deferDelete =
+              call.name === 'geometry.delete' &&
+              (index === 0 ||
+                payload.commands[index - 1]?.name === 'geometry.delete');
             const result = execute(
               {
                 ...call,
                 ...(request.takeoffId ? { takeoffId: request.takeoffId } : {}),
               },
               false,
+              deferDelete,
             );
+            if (
+              deferDelete &&
+              payload.commands[index + 1]?.name !== 'geometry.delete'
+            )
+              flush();
             changed ||= result.changed;
             results.push(result.data);
           } catch (error) {
+            if (deleted.size) flush();
             throw new BatchChildError(
               index,
               call.name,
@@ -987,15 +1344,9 @@ export class ProjectSession {
             );
           }
         }
+        flush();
         validateProject(next);
         return { changed, data: results };
-      }
-      if (definition.mutates) {
-        // Rename changes only top-level metadata; the other records stay private.
-        next =
-          request.name === 'project.rename'
-            ? { ...next }
-            : structuredClone(next);
       }
       const result = execute(request, true);
       return { changed: result.changed, data: result.data };
@@ -1022,25 +1373,7 @@ export class ProjectSession {
           data,
           changed,
           preview,
-          previewStatus: {
-            calculationComplete: after.complete,
-            constructionComplete: after.model.complete,
-            diagnostics: [
-              ...structuredClone(after.model.diagnostics),
-              ...after.outputs
-                .filter(
-                  (output) =>
-                    output.modeling === 'estimate' && !output.complete,
-                )
-                .flatMap((output) =>
-                  output.diagnostics.map((message) => ({
-                    assignmentId: output.assignmentId,
-                    outputId: output.outputId,
-                    message,
-                  })),
-                ),
-            ],
-          },
+          previewStatus: previewStatus(after),
           quantityChanges: structuredClone(
             quantityChanges(beforePreview ?? this.calculation, after),
           ),
@@ -1082,13 +1415,16 @@ export class ProjectSession {
       return [next, { data, changed, preview: false }];
     }
 
+    // Merging a path refreshes ownership even when no membership changed.
+    if (draft && sameValue(next.takeoffs, this.#project.takeoffs))
+      next.takeoffs = this.#project.takeoffs;
     const entry =
       this.#historyLimit > 0
         ? difference(
             this.#project,
             next,
             request.name,
-            request.origin,
+            request.historyActor ?? request.origin,
             calculationChanged,
           )
         : undefined;
@@ -1116,17 +1452,18 @@ export class ProjectSession {
   #accepted(entry: HistoryEntry | undefined): void {
     if (entry) {
       this.#undo.push(entry);
-      this.#log(entry, 'after');
+      this.#log(entry, 'edit');
     }
     if (this.#undo.length > this.#historyLimit) this.#undo.shift();
     this.#redo = [];
     this.#publish();
   }
-  #log(changes: Changes, direction: 'before' | 'after'): void {
+  #log(changes: HistoryEntry, action: RevisionChange['action']): void {
     this.#changes.push({
       revision: this.#project.revision,
       changes,
-      direction,
+      action,
+      direction: action === 'undo' ? 'before' : 'after',
     });
     if (this.#changes.length > this.#historyLimit) this.#changes.shift();
   }
@@ -1136,12 +1473,17 @@ export class ProjectSession {
     const destination = undo ? this.#redo : this.#undo;
     const entry = source.at(-1);
     if (!entry) throw new Error(undo ? 'Nothing to undo' : 'Nothing to redo');
-    const next = restore(this.#project, entry, undo ? 'before' : 'after');
+    const next = restore(
+      this.#project,
+      entry,
+      undo ? 'before' : 'after',
+      Object.keys(this.#project.takeoffs).length === 1,
+    );
     validateProject(next);
     await this.#save(next, entry, entry.calculationChanged);
     source.pop();
     destination.push(entry);
-    this.#log(entry, undo ? 'before' : 'after');
+    this.#log(entry, undo ? 'undo' : 'redo');
     this.#publish();
     return [
       this.#project,
@@ -1161,10 +1503,12 @@ export class ProjectSession {
     branches?: BranchWrite[],
   ): Promise<void> {
     next.revision = this.#project.revision + 1;
+    freeze(next);
     if (this.#persistence !== memory) {
       // Keep accepted state and history isolated from the adapter.
-      const previous = this.project;
-      const copy = structuredClone(next);
+      const shared = this.#persistence.acceptsFrozenProjects;
+      const previous = shared ? this.#project : this.project;
+      const copy = shared ? next : structuredClone(next);
       if (next.takeoffId === undefined)
         validatedSaves.set(copy, this.#persistence);
       storageSaves.set(copy, {
@@ -1184,6 +1528,7 @@ export class ProjectSession {
         storageSaves.delete(copy);
       }
     }
+    if (next.geometries !== this.#project.geometries) rememberGeometry(next);
     this.#project = next;
     // A reader may have warmed the accepted cache while persistence was pending.
     if (calculationChanged) this.#takeoffCalculations.clear();
@@ -1356,7 +1701,7 @@ export class ProjectSession {
     this.#closeBranch(branch);
   }
   #closeBranch(branch: Branch): void {
-    clearTimeout(branch.timer);
+    if (branch.timer !== undefined) clearTimeout(branch.timer);
     this.#closedBranches.set(branch.name, this.#info(branch).revision);
     this.#branches.delete(branch.name);
   }

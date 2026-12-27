@@ -5,7 +5,7 @@ import { expectNoDiagnostics, expectNoSilentHolds } from '@solidjs/diagnostics';
 import type { Project, CommandCall } from '../../src/core/types';
 import type { PerformanceReport } from '../../src/performance/recorder';
 import { PAGE_PREVIEW_DIMENSION } from '../../src/pdf/page-images';
-import { captureErrors, cli } from './wingman';
+import { captureErrors, cli, mutate } from './wingman';
 import { pagePoint } from './takeoff';
 import { openPanel } from './panels';
 
@@ -455,4 +455,45 @@ test('performance: cold import, warm page swaps, navigator search and CLI lookup
       .sort((a, b) => Number(a) - Number(b)),
   ).toEqual([320]);
   expect(errors).toEqual([]);
+});
+
+test('a CLI edit appears under a moving draft and survives subsequent frames', async ({
+  page,
+}) => {
+  await createProject(page);
+  await importPlans(page);
+  await populate(page);
+  const canvas = page.getByLabel('Drawing canvas', { exact: true });
+  await page.getByRole('button', { name: 'Path (L)', exact: true }).click();
+  await pagePoint(page, 72, 310);
+  const box = await canvas.boundingBox();
+  if (!box) throw new Error('Missing canvas');
+  const move = () =>
+    moveAcrossFrames(
+      page,
+      { x: box.x + box.width * 0.3, y: box.y + box.height * 0.7 },
+      { x: box.x + box.width * 0.7, y: box.y + box.height * 0.8 },
+      5,
+    );
+  // Sample the middle of trace-1, well above the moving draft.
+  const sample = () =>
+    canvas.evaluate((element) => {
+      const target = element as HTMLCanvasElement;
+      const zoom = Number(target.dataset.cameraZoom);
+      const x = (Number(target.dataset.cameraX) + 81 * zoom) * devicePixelRatio;
+      const y = (Number(target.dataset.cameraY) + 65 * zoom) * devicePixelRatio;
+      const context = target.getContext('2d');
+      if (!context) throw new Error('Missing canvas context');
+      return Array.from(context.getImageData(x - 2, y - 2, 5, 5).data);
+    });
+  await move();
+  const before = await sample();
+  await mutate(page, 'geometry.delete', { id: 'trace-1' });
+  await expect.poll(sample).not.toEqual(before);
+  const after = await sample();
+  await move();
+  expect(await sample()).toEqual(after);
+  await expect(
+    page.getByRole('button', { name: 'Cancel', exact: true }),
+  ).toBeVisible();
 });

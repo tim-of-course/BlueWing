@@ -19,6 +19,7 @@ import {
   type SheetAnnotation,
 } from './annotations';
 import { searchNotes } from './notes';
+import { isAcceptedGeometry } from './accepted-geometry';
 import type {
   Assignment,
   CommandCall,
@@ -700,6 +701,13 @@ const definitions: [string, string, PayloadSchema, boolean, unknown][] = [
     { id: 'group-1', geometryIds: ['original-wall-id'] },
   ],
   [
+    'group.updateMembers',
+    'Add or remove specified trace IDs without resending the full group. Existing members keep their order, additions append once. Removing a member drops its per-trace assembly details. Include add, remove or both.',
+    object({ id: string, add: geometryIds, remove: geometryIds }, ['id']),
+    true,
+    { id: 'group-1', add: ['original-wall-id'] },
+  ],
+  [
     'group.copy',
     'Duplicate memberships and assignments, retaining geometry references.',
     object({ id: string, newId: string, name: string }, ['id']),
@@ -948,6 +956,8 @@ export function validatePayload(
       if (!Object.hasOwn(item, key))
         throw new Error(`${path}.${key} is required`);
     for (const [key, entry] of Object.entries(item)) {
+      if (schema.additionalProperties === geometry && isAcceptedGeometry(entry))
+        continue;
       const child = schema.properties?.[key];
       if (child) validatePayload(child, entry, `${path}.${key}`);
       else if (schema.additionalProperties === false)
@@ -1192,7 +1202,8 @@ export function validateProject(
   )
     throw new Error('Exactly one Main takeoff is required');
   if (project.takeoffId === undefined) {
-    for (const [id, takeoff] of Object.entries(project.takeoffs)) {
+    const takeoffs = Object.entries(project.takeoffs);
+    for (const [id, takeoff] of takeoffs) {
       if (
         takeoff.id !== id ||
         !id ||
@@ -1205,7 +1216,11 @@ export function validateProject(
         takeoff.mainTakeoffId !== mainId(project)
       )
         throw new Error('Change order must reference Main');
-      validateTakeoffView(takeoffProject(project, id));
+      validateTakeoffView(
+        takeoffs.length === 1
+          ? { ...project, takeoffId: id }
+          : takeoffProject(project, id),
+      );
     }
     for (const collection of ownedCollections) {
       const ids = Object.values(project.takeoffs).flatMap(
@@ -1259,7 +1274,7 @@ function validateTakeoffView(project: Project): void {
   }
   for (const entry of Object.values(project.geometries)) {
     requireEntity(project.sheets, entry.sheetId, 'Sheet');
-    validateGeometry(entry);
+    if (!isAcceptedGeometry(entry)) validateGeometry(entry);
   }
   for (const entry of Object.values(project.groups)) {
     checkAnnotationColor(entry.color);
@@ -1364,6 +1379,28 @@ function validateTakeoffView(project: Project): void {
     }
   }
 }
+export function usesTakeoffView(call: CommandCall): boolean {
+  return (
+    (!call.name.startsWith('takeoff.') || call.name === 'takeoff.inspect') &&
+    !call.name.startsWith('annotation.') &&
+    ![
+      'commands.list',
+      'project.rename',
+      'project.inspect',
+      'project.category.put',
+      'project.sizes.inspect',
+      'project.specialOrderStuds.put',
+      'project.sizes.put',
+      'notes.read',
+      'notes.write',
+      'notes.search',
+      'sheet.put',
+      'sheet.delete',
+      'sheet.naming.apply',
+    ].includes(call.name)
+  );
+}
+
 export function executeCommand(
   project: Project,
   call: CommandCall,
@@ -1379,7 +1416,15 @@ export function executeCommandOnDraft(
   validateResult = true,
   calculation: () => CalculationSnapshot = () =>
     calculateProject(takeoffProject(next, call.takeoffId)),
-  origin = 'ui',
+  {
+    origin = 'ui',
+    deletedGeometryIds,
+    shareMainMaps = false,
+  }: {
+    origin?: string;
+    deletedGeometryIds?: Set<string>;
+    shareMainMaps?: boolean;
+  } = {},
 ): { project: Project; data: unknown; changed: boolean } {
   const definition = validateCommand(call);
   if (!next.takeoffId) {
@@ -1392,25 +1437,12 @@ export function executeCommandOnDraft(
         changed: definition.mutates,
       };
     }
-    if (
-      !call.name.startsWith('annotation.') &&
-      ![
-        'commands.list',
-        'project.rename',
-        'project.inspect',
-        'project.category.put',
-        'project.sizes.inspect',
-        'project.specialOrderStuds.put',
-        'project.sizes.put',
-        'notes.read',
-        'notes.write',
-        'notes.search',
-        'sheet.put',
-        'sheet.delete',
-        'sheet.naming.apply',
-      ].includes(call.name)
-    ) {
-      const view = takeoffProject(next, call.takeoffId ?? mainId(next));
+    if (usesTakeoffView(call)) {
+      const view = takeoffProject(
+        next,
+        call.takeoffId ?? mainId(next),
+        shareMainMaps,
+      );
       if (!definition.mutates) {
         const result = executeCommandOnDraft(
           view,
@@ -1420,11 +1452,10 @@ export function executeCommandOnDraft(
         );
         return { ...result, project: next };
       }
-      const before = structuredClone(view);
       const result = executeCommandOnDraft(view, call, false, calculation);
       if (result.changed) {
         try {
-          mergeTakeoff(next, view, before);
+          mergeTakeoff(next, view);
           if (validateResult) validateProject(next);
         } catch (error) {
           // An invalid edit in this view takes precedence over an ownership conflict.
@@ -1629,7 +1660,7 @@ export function executeCommandOnDraft(
           payload.distance as ScaleDistance,
         );
       break;
-    case 'sheet.delete':
+    case 'sheet.delete': {
       requireEntity(next.sheets, entityId, 'Sheet');
       if (
         Object.values(next.geometries).some(
@@ -1641,8 +1672,17 @@ export function executeCommandOnDraft(
         )
       )
         throw new Error('Remove takeoff work before deleting a shared sheet');
-      for (const entry of Object.values(next.geometries))
-        if (entry.sheetId === entityId) removeGeometry(next, entry.id);
+      const removed = new Set<string>();
+      for (const entry of Object.values(next.geometries)) {
+        if (entry.sheetId !== entityId) continue;
+        removed.add(entry.id);
+        Reflect.deleteProperty(next.geometries, entry.id);
+      }
+      if (removed.size)
+        for (const group of Object.values(next.groups))
+          group.geometryIds = group.geometryIds.filter(
+            (id) => !removed.has(id),
+          );
       for (const entry of Object.values(next.annotations))
         if (entry.sheetId === entityId)
           Reflect.deleteProperty(next.annotations, entry.id);
@@ -1659,19 +1699,23 @@ export function executeCommandOnDraft(
       }
       Reflect.deleteProperty(next.sheets, entityId);
       break;
+    }
     case 'geometry.put':
       next.geometries[entityId] = structuredClone(
         payload,
       ) as unknown as Geometry;
       break;
     case 'geometry.move':
-      for (const member of new Set(payload.ids as string[]))
-        requireEntity(next.geometries, member, 'Geometry').points.forEach(
-          (p) => {
-            p.x += payload.dx as number;
-            p.y += payload.dy as number;
-          },
-        );
+      for (const member of new Set(payload.ids as string[])) {
+        const previous = requireEntity(next.geometries, member, 'Geometry');
+        next.geometries[member] = {
+          ...previous,
+          points: previous.points.map((p) => ({
+            x: p.x + (payload.dx as number),
+            y: p.y + (payload.dy as number),
+          })),
+        };
+      }
       break;
     case 'geometry.copy': {
       const source = structuredClone(
@@ -1692,6 +1736,11 @@ export function executeCommandOnDraft(
     }
     case 'geometry.delete':
       requireEntity(next.geometries, entityId, 'Geometry');
+      if (deletedGeometryIds) {
+        Reflect.deleteProperty(next.geometries, entityId);
+        deletedGeometryIds.add(entityId);
+        return { project: next, data: null, changed: true };
+      }
       removeGeometry(next, entityId);
       break;
     case 'group.put':
@@ -1702,6 +1751,24 @@ export function executeCommandOnDraft(
         ...(payload.geometryIds as string[]),
       ];
       break;
+    case 'group.updateMembers': {
+      const target = requireEntity(next.groups, entityId, 'Group');
+      const add = new Set((payload.add ?? []) as string[]);
+      const remove = new Set((payload.remove ?? []) as string[]);
+      if (!add.size && !remove.size)
+        throw new Error('Include trace IDs to add or remove');
+      for (const id of add) {
+        if (remove.has(id))
+          throw new Error('A trace cannot be added and removed together');
+        requireEntity(next.geometries, id, 'Geometry');
+      }
+      const members = new Set(target.geometryIds);
+      for (const id of remove) members.delete(id);
+      for (const id of add) members.add(id);
+      target.geometryIds = Array.from(members);
+      data = { geometryCount: members.size };
+      break;
+    }
     case 'group.copy': {
       const source = structuredClone(
         requireEntity(next.groups, entityId, 'Group'),
@@ -1770,6 +1837,7 @@ export function executeCommandOnDraft(
       (call.name.endsWith('.delete') && call.name !== 'annotation.delete') ||
       [
         'group.members',
+        'group.updateMembers',
         'group.put',
         'assignment.put',
         'assembly.put',
@@ -1782,12 +1850,17 @@ export function executeCommandOnDraft(
         'geometry.delete',
         'sheet.delete',
         'group.members',
+        'group.updateMembers',
         'group.put',
       ].includes(call.name)
     )
       pruneObjectInputs(next);
   }
-  if (definition.mutates && !next.takeoffId)
+  if (
+    definition.mutates &&
+    !next.takeoffId &&
+    !(call.name === 'project.rename' && Object.isFrozen(next.takeoffs))
+  )
     for (const takeoff of Object.values(next.takeoffs))
       for (const collection of ownedCollections)
         if (takeoff.owned[collection])
@@ -1804,18 +1877,34 @@ export function executeCommandOnDraft(
   };
 }
 
+/** Consecutive removals only shrink membership and resolved targets. Filtering
+ * once preserves the order of survivors, including object inputs and details. */
+export function finishGeometryDeletes(view: Project, ids: ReadonlySet<string>) {
+  for (const group of Object.values(view.groups))
+    group.geometryIds = group.geometryIds.filter((id) => !ids.has(id));
+  pruneDetailed(view);
+  pruneObjectInputs(view);
+}
+
 function pruneObjectInputs(project: Project): void {
   for (const assignment of Object.values(project.assignments)) {
-    const members = project.groups[assignment.groupId]?.geometryIds ?? [];
-    assignment.geometryDetails = Object.fromEntries(
-      Object.entries(assignment.geometryDetails ?? {}).filter(([id]) =>
-        members.includes(id),
-      ),
+    // A membership edit must not create empty override maps. Doing so
+    // turns every untouched assignment into a conflicting branch edit.
+    if (!assignment.geometryDetails && !assignment.geometryInputs) continue;
+    const members = new Set(
+      project.groups[assignment.groupId]?.geometryIds ?? [],
     );
-    assignment.geometryInputs = Object.fromEntries(
-      Object.entries(assignment.geometryInputs ?? {}).filter(([id]) =>
-        members.includes(id),
-      ),
-    );
+    if (assignment.geometryDetails)
+      assignment.geometryDetails = Object.fromEntries(
+        Object.entries(assignment.geometryDetails).filter(([id]) =>
+          members.has(id),
+        ),
+      );
+    if (assignment.geometryInputs)
+      assignment.geometryInputs = Object.fromEntries(
+        Object.entries(assignment.geometryInputs).filter(([id]) =>
+          members.has(id),
+        ),
+      );
   }
 }

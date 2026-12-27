@@ -135,9 +135,8 @@ mod tests {
     #[test]
     fn renews_in_bounded_chunks_and_binds_without_consuming_the_cursor() {
         for stdin in [false, true] {
-            let source =
-                json!({"takeoffId":"co","messagesAfter":3,"payload":{"timeoutMs":60000}})
-                    .to_string();
+            let source = json!({"takeoffId":"co","messagesAfter":3,"payload":{"timeoutMs":60000}})
+                .to_string();
             let args = if stdin {
                 vec!["messages.wait".into()]
             } else {

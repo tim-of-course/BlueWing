@@ -48,6 +48,14 @@ void test('CLI branch requests read and edit the branch and report its revision'
   assert.equal(live(app)?.name, 'Quantity contract');
   const read = await cli('project.inspect', {}, branch);
   assert.equal((read.response.data as { name: string }).name, 'Branch');
+  for (const command of ['help', 'connect']) {
+    const guide = await cli(command, {}, branch);
+    assert.deepEqual((guide.response.data as { project: unknown }).project, {
+      id: projectId,
+      name: 'Branch',
+      revision: 1,
+    });
+  }
 
   await cli(
     'takeoff.create',
@@ -62,6 +70,17 @@ void test('CLI branch requests read and edit the branch and report its revision'
     kind: 'phase',
   });
   assert.equal(app.cliTakeoffId, liveSelection);
+  for (const command of ['help', 'connect', 'sheet.naming.read']) {
+    const invalid = await cli(command, {}, { takeoffId: 'phase' });
+    assert.match(
+      (invalid.response.error as { message: string }).message,
+      /Unknown takeoff phase/,
+    );
+    assert.equal(
+      (await cli(command, {}, { ...branch, takeoffId: 'phase' })).exitCode,
+      0,
+    );
+  }
   const inspected = await cli('takeoff.inspect', {}, branch);
   assert.equal((inspected.response.takeoff as { id: string }).id, 'phase');
 

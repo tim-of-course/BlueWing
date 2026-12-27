@@ -1,0 +1,1189 @@
+{
+  "date": "2026-12-26",
+  "setup": {
+    "clients": 12,
+    "rounds": 96,
+    "cadenceMs": 20000,
+    "maxCropDimension": 460,
+    "geometryCount": 1152,
+    "pieces": 9216,
+    "finalRevision": 1165,
+    "workload": "cloud/tests/endurance.mjs --handoff, with --finish for batched and tuned trials and either --loopback for direct desktop or --relay for desktop over public MCP",
+    "notes": "All six projects used the same synthetic PDF and edit sequence. Tool latency includes round trips and result decoding. Calls include deliberate submissions and save replays. Eight handoffs intentionally wait for lease expiry. Active round figures exclude those eight rounds. Rounds are paced separately.",
+    "billing": "cloud/scripts/rates.mjs, in USD before allowances and rounding. Estimates use deployment-wide analytics. Check invoices for actual charges. Subtotals omit unreported components. Null is not a zero."
+  },
+  "pilotWindow": {
+    "description": "Deployment activity during the first ten hours of work. Includes the six trials and unrelated pilot setup, additional tests and idle periods. Do not add to the individual scenarios.",
+    "start": "2026-12-26T06:10:03.000Z",
+    "end": "2026-12-26T16:10:03.000Z",
+    "workerRequests": 54086,
+    "requestCpuSeconds": 302.552706,
+    "objectRowsWritten": 181270,
+    "rendererCpuSeconds": 460.94,
+    "rendererMemoryGiBHours": 16.12945,
+    "components": {
+      "workerRequests": 0.0162258,
+      "workerRequestCpu": 0.00605105,
+      "objectRequests": 0.02922945,
+      "objectDuration": 0.02189831,
+      "objectSqliteRows": 0.18166835,
+      "directoryRows": 0.03443864,
+      "r2WritesAndLists": 0.023436,
+      "r2Reads": 0.00166896,
+      "renderCpu": 0.0092188,
+      "renderMemory": 0.14516505,
+      "renderDisk": 0.00766854
+    },
+    "subtotalUsd": 0.47666895
+  },
+  "trials": [
+    {
+      "name": "Cloud, separate calls",
+      "route": "cloud",
+      "tuned": false,
+      "checkpoint": "092781e",
+      "start": "2026-12-26T12:19:54.486Z",
+      "end": "2026-12-26T12:51:43.354Z",
+      "calls": 6464,
+      "reconnects": 104,
+      "recoveries": 8,
+      "retries": 0,
+      "jobs": {
+        "day": "2026-12-26",
+        "web": 0,
+        "helper": 0,
+        "team": 0,
+        "cloud": 972,
+        "cache": 372,
+        "local": 0
+      },
+      "roundMs": {
+        "median": 5732,
+        "p95": 19641,
+        "medianActive": 5682,
+        "p95Active": 6534
+      },
+      "toolsMs": {
+        "work_start": {
+          "n": 96,
+          "median": 300,
+          "p95": 355,
+          "max": 391
+        },
+        "work_next": {
+          "n": 2312,
+          "median": 393,
+          "p95": 897,
+          "max": 1116
+        },
+        "sheet_render": {
+          "n": 1152,
+          "median": 556,
+          "p95": 793,
+          "max": 2930
+        },
+        "work_edit": {
+          "n": 1248,
+          "median": 273,
+          "p95": 364,
+          "max": 571
+        },
+        "work_review": {
+          "n": 1152,
+          "median": 277,
+          "p95": 611,
+          "max": 1705
+        },
+        "activity": {
+          "n": 97,
+          "median": 144,
+          "p95": 201,
+          "max": 448
+        },
+        "work_submit": {
+          "n": 192,
+          "median": 1219,
+          "p95": 1579,
+          "max": 1696
+        },
+        "project_read": {
+          "n": 107,
+          "median": 154,
+          "p95": 178,
+          "max": 341
+        },
+        "estimate": {
+          "n": 96,
+          "median": 368,
+          "p95": 573,
+          "max": 768
+        },
+        "project_edit": {
+          "n": 12,
+          "median": 283,
+          "p95": 312,
+          "max": 312
+        }
+      },
+      "projectDatabaseBytes": 5513216,
+      "listPriceUsd": {
+        "worker": 0.002797,
+        "objects": 0.03028163,
+        "directory": 0.0033549,
+        "files": 0.0037422,
+        "renderer": 0.04279869,
+        "subtotal": 0.08297442
+      },
+      "analytics": {
+        "from": "2026-12-26T12:19:54.000Z",
+        "untilExclusive": "2026-12-26T12:53:20.000Z",
+        "web": {
+          "cpuTimeUs": 37354850,
+          "errors": 0,
+          "requests": 6833,
+          "startupCpuTimeUs": 5473534,
+          "subrequests": 17325,
+          "cpuMicroseconds": {
+            "cpuTimeP50": 4799,
+            "cpuTimeP90": 8205,
+            "cpuTimeP99": 18986
+          }
+        },
+        "objects": {
+          "events": {
+            "jsrpc success": 26699,
+            "alarm success": 1150
+          },
+          "periodic": {
+            "cpuTime": 108896358,
+            "duration": 222.52097984,
+            "exceededCpuErrors": 0,
+            "rowsRead": 82767,
+            "rowsWritten": 23240
+          }
+        },
+        "directory": {
+          "readQueries": 18138,
+          "rowsRead": 43898,
+          "rowsWritten": 3311,
+          "writeQueries": 2142
+        },
+        "files": {
+          "HeadObject success": 331,
+          "GetObject success": 389,
+          "CompleteMultipartUpload success": 1,
+          "GetObject userError": 763,
+          "HeadObject userError": 2,
+          "PutObject success": 772,
+          "UploadPart success": 1
+        },
+        "renderer": {
+          "cpuSeconds": 71.31,
+          "memoryGiBSeconds": 15671.396,
+          "diskGBSeconds": 31342.792,
+          "approximateContainerUsd": 0.04279869
+        },
+        "listRateEquivalentsUsd": {
+          "workerRequests": 0.0020499,
+          "workerRequestCpu": 0.0007471,
+          "objectRequests": 0.00417735,
+          "objectDuration": 0.00278151,
+          "objectSqliteRows": 0.02332277,
+          "directoryRows": 0.0033549,
+          "r2WritesAndLists": 0.003483,
+          "r2Reads": 0.0002592,
+          "renderCpu": 0.0014262,
+          "renderMemory": 0.03917849,
+          "renderDisk": 0.002194
+        }
+      }
+    },
+    {
+      "name": "Cloud, batched",
+      "route": "cloud",
+      "tuned": false,
+      "checkpoint": "833fdc1",
+      "start": "2026-12-26T13:12:07.445Z",
+      "end": "2026-12-26T13:43:54.976Z",
+      "calls": 4368,
+      "reconnects": 104,
+      "recoveries": 8,
+      "retries": 0,
+      "jobs": {
+        "day": "2026-12-26",
+        "web": 0,
+        "helper": 0,
+        "team": 0,
+        "cloud": 972,
+        "cache": 372,
+        "local": 0
+      },
+      "roundMs": {
+        "median": 5007,
+        "p95": 18842,
+        "medianActive": 4983,
+        "p95Active": 5958
+      },
+      "toolsMs": {
+        "work_start": {
+          "n": 96,
+          "median": 261,
+          "p95": 378,
+          "max": 501
+        },
+        "work_next": {
+          "n": 2408,
+          "median": 515,
+          "p95": 800,
+          "max": 1202
+        },
+        "sheet_render": {
+          "n": 1152,
+          "median": 533,
+          "p95": 767,
+          "max": 2484
+        },
+        "work_edit": {
+          "n": 104,
+          "median": 272,
+          "p95": 463,
+          "max": 534
+        },
+        "work_review": {
+          "n": 104,
+          "median": 700,
+          "p95": 1035,
+          "max": 1157
+        },
+        "activity": {
+          "n": 97,
+          "median": 104,
+          "p95": 150,
+          "max": 269
+        },
+        "work_submit": {
+          "n": 192,
+          "median": 1040,
+          "p95": 1489,
+          "max": 1648
+        },
+        "project_read": {
+          "n": 107,
+          "median": 119,
+          "p95": 152,
+          "max": 339
+        },
+        "estimate": {
+          "n": 96,
+          "median": 323,
+          "p95": 636,
+          "max": 792
+        },
+        "project_edit": {
+          "n": 12,
+          "median": 267,
+          "p95": 352,
+          "max": 352
+        }
+      },
+      "projectDatabaseBytes": 5754880,
+      "listPriceUsd": {
+        "worker": 0.00197959,
+        "objects": 0.02949876,
+        "directory": 0.00334666,
+        "files": 0.00390294,
+        "renderer": 0.02176402,
+        "subtotal": 0.06049197
+      },
+      "analytics": {
+        "from": "2026-12-26T13:12:07.000Z",
+        "untilExclusive": "2026-12-26T13:45:35.000Z",
+        "web": {
+          "cpuTimeUs": 27834330,
+          "errors": 0,
+          "requests": 4743,
+          "startupCpuTimeUs": 4394346,
+          "subrequests": 13227,
+          "cpuMicroseconds": {
+            "cpuTimeP50": 5151,
+            "cpuTimeP90": 8876,
+            "cpuTimeP99": 19709
+          }
+        },
+        "objects": {
+          "events": {
+            "jsrpc success": 21438,
+            "alarm success": 1185
+          },
+          "periodic": {
+            "cpuTime": 114909562,
+            "duration": 213.51445222,
+            "exceededCpuErrors": 0,
+            "rowsRead": 46379,
+            "rowsWritten": 23390
+          }
+        },
+        "directory": {
+          "readQueries": 9480,
+          "rowsRead": 35661,
+          "rowsWritten": 3311,
+          "writeQueries": 2142
+        },
+        "files": {
+          "HeadObject success": 321,
+          "GetObject success": 383,
+          "GetObject userError": 771,
+          "HeadObject userError": 2,
+          "PutObject success": 809,
+          "UploadPart success": 2
+        },
+        "renderer": {
+          "cpuSeconds": 52.11,
+          "memoryGiBSeconds": 7849.176,
+          "diskGBSeconds": 15698.352,
+          "approximateContainerUsd": 0.02176402
+        },
+        "listRateEquivalentsUsd": {
+          "workerRequests": 0.0014229,
+          "workerRequestCpu": 0.00055669,
+          "objectRequests": 0.00339345,
+          "objectDuration": 0.00266893,
+          "objectSqliteRows": 0.02343638,
+          "directoryRows": 0.00334666,
+          "r2WritesAndLists": 0.0036495,
+          "r2Reads": 0.00025344,
+          "renderCpu": 0.0010422,
+          "renderMemory": 0.01962294,
+          "renderDisk": 0.00109888
+        }
+      }
+    },
+    {
+      "name": "Desktop, batched",
+      "route": "desktop",
+      "tuned": false,
+      "checkpoint": "833fdc1",
+      "start": "2026-12-26T13:45:40.283Z",
+      "end": "2026-12-26T14:17:27.447Z",
+      "calls": 4368,
+      "reconnects": 104,
+      "recoveries": 8,
+      "retries": 0,
+      "jobs": {
+        "day": "2026-12-26",
+        "web": 0,
+        "helper": 0,
+        "team": 0,
+        "cloud": 0,
+        "cache": 0,
+        "local": 1344
+      },
+      "roundMs": {
+        "median": 4909,
+        "p95": 19060,
+        "medianActive": 4806,
+        "p95Active": 5660
+      },
+      "toolsMs": {
+        "work_start": {
+          "n": 96,
+          "median": 271,
+          "p95": 404,
+          "max": 630
+        },
+        "work_next": {
+          "n": 2408,
+          "median": 523,
+          "p95": 837,
+          "max": 1517
+        },
+        "sheet_render": {
+          "n": 1152,
+          "median": 419,
+          "p95": 653,
+          "max": 904
+        },
+        "work_edit": {
+          "n": 104,
+          "median": 270,
+          "p95": 514,
+          "max": 586
+        },
+        "work_review": {
+          "n": 104,
+          "median": 542,
+          "p95": 953,
+          "max": 1171
+        },
+        "activity": {
+          "n": 97,
+          "median": 105,
+          "p95": 147,
+          "max": 273
+        },
+        "work_submit": {
+          "n": 192,
+          "median": 1053,
+          "p95": 1572,
+          "max": 1729
+        },
+        "project_read": {
+          "n": 107,
+          "median": 124,
+          "p95": 171,
+          "max": 219
+        },
+        "estimate": {
+          "n": 96,
+          "median": 195,
+          "p95": 259,
+          "max": 284
+        },
+        "project_edit": {
+          "n": 12,
+          "median": 207,
+          "p95": 227,
+          "max": 227
+        }
+      },
+      "projectDatabaseBytes": 5758976,
+      "listPriceUsd": {
+        "worker": 0.0018852,
+        "objects": 0.02920534,
+        "directory": 0.00237021,
+        "files": 0.00001944,
+        "renderer": null,
+        "subtotal": 0.03348019
+      },
+      "analytics": {
+        "from": "2026-12-26T13:45:40.000Z",
+        "untilExclusive": "2026-12-26T14:19:10.000Z",
+        "web": {
+          "cpuTimeUs": 25065145,
+          "errors": 0,
+          "requests": 4613,
+          "startupCpuTimeUs": 1282493,
+          "subrequests": 12053,
+          "cpuMicroseconds": {
+            "cpuTimeP50": 4789,
+            "cpuTimeP90": 8551,
+            "cpuTimeP99": 14626
+          }
+        },
+        "objects": {
+          "events": {
+            "http clientDisconnected": 1,
+            "jsrpc success": 20392,
+            "alarm success": 1147,
+            "hibernation success": 115
+          },
+          "periodic": {
+            "cpuTime": 121381725,
+            "duration": 206.86600781,
+            "exceededCpuErrors": 0,
+            "rowsRead": 46513,
+            "rowsWritten": 23342
+          }
+        },
+        "directory": {
+          "readQueries": 9375,
+          "rowsRead": 34214,
+          "rowsWritten": 2336,
+          "writeQueries": 1169
+        },
+        "files": {
+          "GetObject success": 4,
+          "HeadObject userError": 2,
+          "CreateMultipartUpload success": 2,
+          "PutObject success": 1,
+          "UploadPart success": 1
+        },
+        "renderer": null,
+        "listRateEquivalentsUsd": {
+          "workerRequests": 0.0013839,
+          "workerRequestCpu": 0.0005013,
+          "objectRequests": 0.003231,
+          "objectDuration": 0.00258583,
+          "objectSqliteRows": 0.02338851,
+          "directoryRows": 0.00237021,
+          "r2WritesAndLists": 0.000018,
+          "r2Reads": 0.00000144,
+          "renderCpu": null,
+          "renderMemory": null,
+          "renderDisk": null
+        }
+      }
+    },
+    {
+      "name": "Cloud, tuned",
+      "route": "cloud",
+      "tuned": true,
+      "checkpoint": "aca6e0a",
+      "start": "2026-12-26T14:28:38.725Z",
+      "end": "2026-12-26T15:00:29.913Z",
+      "calls": 4368,
+      "reconnects": 104,
+      "recoveries": 8,
+      "retries": 0,
+      "jobs": {
+        "day": "2026-12-26",
+        "web": 0,
+        "helper": 0,
+        "team": 0,
+        "cloud": 972,
+        "cache": 372,
+        "local": 0
+      },
+      "roundMs": {
+        "median": 5679,
+        "p95": 18736,
+        "medianActive": 5631,
+        "p95Active": 7099
+      },
+      "toolsMs": {
+        "work_start": {
+          "n": 96,
+          "median": 302,
+          "p95": 438,
+          "max": 540
+        },
+        "work_next": {
+          "n": 2408,
+          "median": 603,
+          "p95": 1016,
+          "max": 1604
+        },
+        "sheet_render": {
+          "n": 1152,
+          "median": 539,
+          "p95": 760,
+          "max": 2216
+        },
+        "work_edit": {
+          "n": 104,
+          "median": 288,
+          "p95": 719,
+          "max": 1230
+        },
+        "work_review": {
+          "n": 104,
+          "median": 774,
+          "p95": 1180,
+          "max": 1273
+        },
+        "activity": {
+          "n": 97,
+          "median": 112,
+          "p95": 160,
+          "max": 260
+        },
+        "work_submit": {
+          "n": 192,
+          "median": 1156,
+          "p95": 1916,
+          "max": 2816
+        },
+        "project_read": {
+          "n": 107,
+          "median": 131,
+          "p95": 207,
+          "max": 265
+        },
+        "estimate": {
+          "n": 96,
+          "median": 355,
+          "p95": 605,
+          "max": 676
+        },
+        "project_edit": {
+          "n": 12,
+          "median": 269,
+          "p95": 454,
+          "max": 454
+        }
+      },
+      "projectDatabaseBytes": 5816320,
+      "listPriceUsd": {
+        "worker": 0.00215624,
+        "objects": 0.02761415,
+        "directory": 0.00335169,
+        "files": 0.00369792,
+        "renderer": 0.0136419,
+        "subtotal": 0.0504619
+      },
+      "analytics": {
+        "from": "2026-12-26T14:28:38.000Z",
+        "untilExclusive": "2026-12-26T15:02:00.000Z",
+        "web": {
+          "cpuTimeUs": 37297239,
+          "errors": 0,
+          "requests": 4701,
+          "startupCpuTimeUs": 10832878,
+          "subrequests": 13059,
+          "cpuMicroseconds": {
+            "cpuTimeP50": 6715,
+            "cpuTimeP90": 12059,
+            "cpuTimeP99": 30726
+          }
+        },
+        "objects": {
+          "events": {
+            "jsrpc success": 21439,
+            "alarm success": 1151
+          },
+          "periodic": {
+            "cpuTime": 160477481,
+            "duration": 252.21588774,
+            "exceededCpuErrors": 0,
+            "rowsRead": 38949,
+            "rowsWritten": 21034
+          }
+        },
+        "directory": {
+          "readQueries": 9484,
+          "rowsRead": 35691,
+          "rowsWritten": 3316,
+          "writeQueries": 2143
+        },
+        "files": {
+          "HeadObject success": 98,
+          "GetObject success": 374,
+          "GetObject userError": 782,
+          "CreateMultipartUpload success": 1,
+          "PutObject success": 781,
+          "UploadPart success": 2
+        },
+        "renderer": {
+          "cpuSeconds": 53.690000000000005,
+          "memoryGiBSeconds": 4917.095,
+          "diskGBSeconds": 3933.676,
+          "approximateContainerUsd": 0.01364189
+        },
+        "listRateEquivalentsUsd": {
+          "workerRequests": 0.0014103,
+          "workerRequestCpu": 0.00074594,
+          "objectRequests": 0.0033885,
+          "objectDuration": 0.0031527,
+          "objectSqliteRows": 0.02107295,
+          "directoryRows": 0.00335169,
+          "r2WritesAndLists": 0.003528,
+          "r2Reads": 0.00016992,
+          "renderCpu": 0.0010738,
+          "renderMemory": 0.01229274,
+          "renderDisk": 0.00027536
+        }
+      }
+    },
+    {
+      "name": "Desktop, tuned",
+      "route": "desktop",
+      "tuned": true,
+      "checkpoint": "aca6e0a",
+      "start": "2026-12-26T15:02:39.459Z",
+      "end": "2026-12-26T15:34:27.244Z",
+      "calls": 4368,
+      "reconnects": 104,
+      "recoveries": 8,
+      "retries": 0,
+      "jobs": {
+        "day": "2026-12-26",
+        "web": 0,
+        "helper": 0,
+        "team": 0,
+        "cloud": 0,
+        "cache": 0,
+        "local": 1344
+      },
+      "roundMs": {
+        "median": 4947,
+        "p95": 19010,
+        "medianActive": 4875,
+        "p95Active": 5660
+      },
+      "toolsMs": {
+        "work_start": {
+          "n": 96,
+          "median": 293,
+          "p95": 410,
+          "max": 547
+        },
+        "work_next": {
+          "n": 2408,
+          "median": 541,
+          "p95": 836,
+          "max": 1079
+        },
+        "sheet_render": {
+          "n": 1152,
+          "median": 421,
+          "p95": 683,
+          "max": 950
+        },
+        "work_edit": {
+          "n": 104,
+          "median": 277,
+          "p95": 557,
+          "max": 813
+        },
+        "work_review": {
+          "n": 104,
+          "median": 623,
+          "p95": 881,
+          "max": 1111
+        },
+        "activity": {
+          "n": 97,
+          "median": 117,
+          "p95": 159,
+          "max": 367
+        },
+        "work_submit": {
+          "n": 192,
+          "median": 1102,
+          "p95": 1629,
+          "max": 2167
+        },
+        "project_read": {
+          "n": 107,
+          "median": 136,
+          "p95": 164,
+          "max": 187
+        },
+        "estimate": {
+          "n": 96,
+          "median": 193,
+          "p95": 289,
+          "max": 457
+        },
+        "project_edit": {
+          "n": 12,
+          "median": 203,
+          "p95": 231,
+          "max": 231
+        }
+      },
+      "projectDatabaseBytes": 5775360,
+      "listPriceUsd": {
+        "worker": 0.00202989,
+        "objects": 0.02699133,
+        "directory": 0.00237123,
+        "files": 0.00002358,
+        "renderer": null,
+        "subtotal": 0.03141603
+      },
+      "analytics": {
+        "from": "2026-12-26T15:02:39.000Z",
+        "untilExclusive": "2026-12-26T15:36:10.000Z",
+        "web": {
+          "cpuTimeUs": 31714659,
+          "errors": 0,
+          "requests": 4652,
+          "startupCpuTimeUs": 593675,
+          "subrequests": 12155,
+          "cpuMicroseconds": {
+            "cpuTimeP50": 5989,
+            "cpuTimeP90": 10487,
+            "cpuTimeP99": 15420
+          }
+        },
+        "objects": {
+          "events": {
+            "http clientDisconnected": 1,
+            "jsrpc success": 20354,
+            "alarm success": 1158,
+            "hibernation success": 115
+          },
+          "periodic": {
+            "cpuTime": 127130712,
+            "duration": 209.86487027,
+            "exceededCpuErrors": 0,
+            "rowsRead": 39070,
+            "rowsWritten": 21102
+          }
+        },
+        "directory": {
+          "readQueries": 9359,
+          "rowsRead": 34228,
+          "rowsWritten": 2337,
+          "writeQueries": 1169
+        },
+        "files": {
+          "GetObject success": 3,
+          "CompleteMultipartUpload success": 1,
+          "HeadObject userError": 1,
+          "CreateMultipartUpload success": 1,
+          "PutObject success": 2,
+          "UploadPart success": 1
+        },
+        "renderer": null,
+        "listRateEquivalentsUsd": {
+          "workerRequests": 0.0013956,
+          "workerRequestCpu": 0.00063429,
+          "objectRequests": 0.00322695,
+          "objectDuration": 0.00262331,
+          "objectSqliteRows": 0.02114107,
+          "directoryRows": 0.00237123,
+          "r2WritesAndLists": 0.0000225,
+          "r2Reads": 0.00000108,
+          "renderCpu": null,
+          "renderMemory": null,
+          "renderDisk": null
+        }
+      }
+    },
+    {
+      "name": "Remote MCP with desktop helper, tuned",
+      "route": "relay",
+      "tuned": true,
+      "checkpoint": "aca6e0a",
+      "start": "2026-12-26T15:36:14.575Z",
+      "end": "2026-12-26T16:08:02.567Z",
+      "calls": 4368,
+      "reconnects": 108,
+      "recoveries": 8,
+      "retries": 4,
+      "jobs": {
+        "day": "2026-12-26",
+        "web": 0,
+        "helper": 1344,
+        "team": 0,
+        "cloud": 0,
+        "cache": 0,
+        "local": 0
+      },
+      "roundMs": {
+        "median": 5475,
+        "p95": 19009,
+        "medianActive": 5443,
+        "p95Active": 6493
+      },
+      "toolsMs": {
+        "work_start": {
+          "n": 96,
+          "median": 295,
+          "p95": 416,
+          "max": 542
+        },
+        "work_next": {
+          "n": 2408,
+          "median": 491,
+          "p95": 805,
+          "max": 1324
+        },
+        "sheet_render": {
+          "n": 1152,
+          "median": 709,
+          "p95": 1120,
+          "max": 4441
+        },
+        "work_edit": {
+          "n": 104,
+          "median": 299,
+          "p95": 443,
+          "max": 511
+        },
+        "work_review": {
+          "n": 104,
+          "median": 556,
+          "p95": 973,
+          "max": 1987
+        },
+        "activity": {
+          "n": 97,
+          "median": 112,
+          "p95": 163,
+          "max": 409
+        },
+        "work_submit": {
+          "n": 192,
+          "median": 1089,
+          "p95": 1659,
+          "max": 2834
+        },
+        "project_read": {
+          "n": 107,
+          "median": 133,
+          "p95": 184,
+          "max": 392
+        },
+        "estimate": {
+          "n": 96,
+          "median": 328,
+          "p95": 464,
+          "max": 568
+        },
+        "project_edit": {
+          "n": 12,
+          "median": 268,
+          "p95": 313,
+          "max": 313
+        }
+      },
+      "projectDatabaseBytes": 5795840,
+      "listPriceUsd": {
+        "worker": 0.00210247,
+        "objects": 0.02703151,
+        "directory": 0.00237738,
+        "files": 0.00002358,
+        "renderer": null,
+        "subtotal": 0.03153494
+      },
+      "analytics": {
+        "from": "2026-12-26T15:36:14.000Z",
+        "untilExclusive": "2026-12-26T16:09:45.000Z",
+        "web": {
+          "cpuTimeUs": 33408629,
+          "errors": 0,
+          "requests": 4781,
+          "startupCpuTimeUs": 660994,
+          "subrequests": 13570,
+          "cpuMicroseconds": {
+            "cpuTimeP50": 6161,
+            "cpuTimeP90": 10973,
+            "cpuTimeP99": 17329
+          }
+        },
+        "objects": {
+          "events": {
+            "http clientDisconnected": 1,
+            "jsrpc success": 21787,
+            "alarm success": 1152,
+            "hibernation success": 1453
+          },
+          "periodic": {
+            "cpuTime": 126937358,
+            "duration": 199.4665481,
+            "exceededCpuErrors": 0,
+            "rowsRead": 39177,
+            "rowsWritten": 21058
+          }
+        },
+        "directory": {
+          "readQueries": 11294,
+          "rowsRead": 38377,
+          "rowsWritten": 2339,
+          "writeQueries": 1170
+        },
+        "files": {
+          "GetObject success": 3,
+          "CompleteMultipartUpload success": 1,
+          "HeadObject userError": 1,
+          "CreateMultipartUpload success": 1,
+          "PutObject success": 2,
+          "UploadPart success": 1
+        },
+        "renderer": null,
+        "listRateEquivalentsUsd": {
+          "workerRequests": 0.0014343,
+          "workerRequestCpu": 0.00066817,
+          "objectRequests": 0.003441,
+          "objectDuration": 0.00249333,
+          "objectSqliteRows": 0.02109718,
+          "directoryRows": 0.00237738,
+          "r2WritesAndLists": 0.0000225,
+          "r2Reads": 0.00000108,
+          "renderCpu": null,
+          "renderMemory": null,
+          "renderDisk": null
+        }
+      }
+    }
+  ],
+  "releaseChecks": {
+    "machine": "Intel Core i9-14900K, Windows 11, Node 22.22.3",
+    "helper": "Published bluewing-device.zip, two worker threads, no local copy of the PDF, no editor open",
+    "workload": "Same setup as tuned desktop routes. Measured with --measure-device in the final deployed build after queue changes.",
+    "measurements": [
+      {
+        "route": "relay",
+        "checkpoint": "250dc2f",
+        "harness": "03fca0c",
+        "start": "2026-12-26T16:34:49.016Z",
+        "end": "2026-12-26T17:06:36.566Z",
+        "calls": 4368,
+        "reconnects": 104,
+        "leaseRecoveries": 8,
+        "retries": 0,
+        "jobs": {
+          "day": "2026-12-26",
+          "web": 0,
+          "helper": 1344,
+          "team": 0,
+          "cloud": 0,
+          "cache": 0,
+          "local": 0
+        },
+        "toolsMs": {
+          "work_start": {
+            "n": 96,
+            "median": 295,
+            "p95": 392,
+            "max": 551
+          },
+          "work_next": {
+            "n": 2408,
+            "median": 533,
+            "p95": 932,
+            "max": 1345
+          },
+          "sheet_render": {
+            "n": 1152,
+            "median": 705,
+            "p95": 1193,
+            "max": 1884
+          },
+          "work_edit": {
+            "n": 104,
+            "median": 349,
+            "p95": 634,
+            "max": 806
+          },
+          "work_review": {
+            "n": 104,
+            "median": 512,
+            "p95": 838,
+            "max": 1111
+          },
+          "activity": {
+            "n": 97,
+            "median": 112,
+            "p95": 159,
+            "max": 181
+          },
+          "work_submit": {
+            "n": 192,
+            "median": 1202,
+            "p95": 1676,
+            "max": 1947
+          },
+          "project_read": {
+            "n": 107,
+            "median": 129,
+            "p95": 176,
+            "max": 266
+          },
+          "estimate": {
+            "n": 96,
+            "median": 311,
+            "p95": 448,
+            "max": 518
+          },
+          "project_edit": {
+            "n": 12,
+            "median": 288,
+            "p95": 364,
+            "max": 364
+          }
+        },
+        "roundMs": {
+          "median": 5631,
+          "p95": 18801,
+          "medianActive": 5544,
+          "p95Active": 6540
+        },
+        "process": {
+          "elapsedMs": 1904572,
+          "userCpuMs": 34875,
+          "systemCpuMs": 5359,
+          "peakRssKiB": 258964,
+          "finalRssKiB": 242152
+        }
+      },
+      {
+        "route": "desktop",
+        "checkpoint": "250dc2f",
+        "harness": "03fca0c",
+        "start": "2026-12-26T17:07:44.924Z",
+        "end": "2026-12-26T17:39:34.567Z",
+        "calls": 4368,
+        "reconnects": 104,
+        "leaseRecoveries": 8,
+        "retries": 0,
+        "jobs": {
+          "day": "2026-12-26",
+          "web": 0,
+          "helper": 0,
+          "team": 0,
+          "cloud": 0,
+          "cache": 0,
+          "local": 1344
+        },
+        "toolsMs": {
+          "work_start": {
+            "n": 96,
+            "median": 352,
+            "p95": 516,
+            "max": 600
+          },
+          "work_next": {
+            "n": 2408,
+            "median": 687,
+            "p95": 1222,
+            "max": 1946
+          },
+          "sheet_render": {
+            "n": 1152,
+            "median": 389,
+            "p95": 561,
+            "max": 2921
+          },
+          "work_edit": {
+            "n": 104,
+            "median": 342,
+            "p95": 696,
+            "max": 1046
+          },
+          "work_review": {
+            "n": 104,
+            "median": 840,
+            "p95": 1342,
+            "max": 1571
+          },
+          "activity": {
+            "n": 97,
+            "median": 122,
+            "p95": 159,
+            "max": 187
+          },
+          "work_submit": {
+            "n": 192,
+            "median": 1259,
+            "p95": 2110,
+            "max": 3375
+          },
+          "project_read": {
+            "n": 107,
+            "median": 150,
+            "p95": 209,
+            "max": 320
+          },
+          "estimate": {
+            "n": 96,
+            "median": 218,
+            "p95": 277,
+            "max": 324
+          },
+          "project_edit": {
+            "n": 12,
+            "median": 278,
+            "p95": 351,
+            "max": 351
+          }
+        },
+        "roundMs": {
+          "median": 5919,
+          "p95": 19217,
+          "medianActive": 5827,
+          "p95Active": 6910
+        },
+        "process": {
+          "elapsedMs": 1906097,
+          "userCpuMs": 47218,
+          "systemCpuMs": 9921,
+          "peakRssKiB": 269044,
+          "finalRssKiB": 261920
+        }
+      }
+    ]
+  }
+}

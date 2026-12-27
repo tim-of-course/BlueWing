@@ -1,3 +1,4 @@
+import { projectMenu } from './workspace-actions';
 import { readFile } from 'node:fs/promises';
 import { expect, test } from '@playwright/test';
 import type { PdfDocuments as PdfDocumentCache } from '../../src/pdf/documents';
@@ -13,6 +14,7 @@ test('performance recording stops during queued PDF work and exports the same re
   const project = (await cli<Project>(page, 'project.inspect')).response.data;
   const sheetId = Object.keys(project.sheets)[0];
   if (!sheetId) throw new Error('Missing performance fixture sheet');
+  await projectMenu(page).click();
   await page
     .getByRole('button', { name: 'Record performance', exact: true })
     .click();
@@ -77,6 +79,7 @@ test('performance recording stops during queued PDF work and exports the same re
     expect(stopped.response.data.metadata.rendererVersion).toBe(
       'pdfium-embedpdf-3.0.0-next.15-worker-v1-200dpi',
     );
+    await projectMenu(page).click();
     await expect(
       page.getByRole('button', { name: 'Record performance', exact: true }),
     ).toBeVisible();

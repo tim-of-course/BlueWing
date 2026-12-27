@@ -30,13 +30,23 @@ import { geometryMatchesCategories } from '../core/categories';
 import type { CategoryFilter } from '../core/categories';
 import {
   readVisibility,
+  sameVisibilityInputs,
   visibleCategoryTags,
   visibleDrawingIds,
   type DrawingVisibility,
 } from './visibility';
 
+function firstSheet(project: Project | null | undefined) {
+  return (
+    Object.values(project?.sheets ?? {}).sort(
+      (a, b) => (a.order ?? a.pageIndex) - (b.order ?? b.pageIndex),
+    )[0]?.id ?? null
+  );
+}
+
 export function createWorkspace(
   app = new Application(isTauri()),
+  reviewing: () => boolean = () => false,
 ): WorkspaceController {
   onCleanup(() => {
     app.performance.stop();
@@ -44,6 +54,7 @@ export function createWorkspace(
     app.disposeConstructionRenderer();
     app.pageImages.clear();
     void app.pdf.clear();
+    void app.cloud?.close();
   });
   const [cliConnection, setCliConnection] = createSignal(app.cliConnection);
   const [lastCliContact, setLastCliContact] = createSignal(app.lastCliContact, {
@@ -76,6 +87,7 @@ export function createWorkspace(
   let openedPath: string | null = null;
   let openedSession: Application['session'] = null;
   function readRecentProjects(): { path: string; name: string }[] {
+    if (app.cloud) return app.cloud.projects.slice(0, 10);
     try {
       const paths: unknown = JSON.parse(
         localStorage.getItem('bluewing.recentProjects') ?? '[]',
@@ -101,6 +113,7 @@ export function createWorkspace(
       ...recentProjects().filter((item) => item.path !== path),
     ].slice(0, 10);
     setRecentProjects(paths);
+    if (app.cloud) return;
     try {
       localStorage.setItem('bluewing.recentProjects', JSON.stringify(paths));
     } catch {
@@ -144,26 +157,31 @@ export function createWorkspace(
     setHistoryIndex(-1);
   }
   function historyTarget(direction: -1 | 1) {
+    // The UI already holds the immutable view. Reading app.project here
+    // would clone the entire job on every back/forward availability check.
+    const sheets = project()?.sheets;
     let index = historyPosition + direction;
     while (index >= 0 && index < history.length) {
       const id = history[index];
-      if (id && app.project?.sheets[id]) return index;
+      if (id && sheets?.[id]) return index;
       index += direction;
     }
     return -1;
   }
-  const canGoBack = createMemo(() => {
-    sheetHistory();
-    historyIndex();
-    project();
-    return historyTarget(-1) !== -1;
-  });
-  const canGoForward = createMemo(() => {
-    sheetHistory();
-    historyIndex();
-    project();
-    return historyTarget(1) !== -1;
-  });
+  const canNavigate = (direction: -1 | 1) =>
+    createMemo(
+      () => {
+        sheetHistory();
+        historyIndex();
+        return historyTarget(direction) !== -1;
+      },
+      {
+        name:
+          direction === -1 ? 'workspace.canGoBack' : 'workspace.canGoForward',
+      },
+    );
+  const canGoBack = canNavigate(-1);
+  const canGoForward = canNavigate(1);
   function goSheetHistory(direction: -1 | 1) {
     const index = historyTarget(direction);
     if (index === -1) return;
@@ -224,13 +242,18 @@ export function createWorkspace(
     )
       setCategoryFilter(undefined);
   }
+  const visibilityProject = createMemo(() => project(), {
+    name: 'workspace.visibilityProject',
+    equals: sameVisibilityInputs,
+  });
   const visibleGeometryIds = createMemo(
-    () => visibleDrawingIds(project(), visibility(), categoryFilter()),
+    () =>
+      visibleDrawingIds(visibilityProject(), visibility(), categoryFilter()),
     { name: 'workspace.visibleDrawing' },
   );
   const visibleTags = createMemo(
     () => {
-      const current = project();
+      const current = visibilityProject();
       return current ? visibleCategoryTags(current, visibility()) : {};
     },
     {
@@ -303,9 +326,10 @@ export function createWorkspace(
       const current = project();
       return current ? app.calculate() : null;
     },
-    { name: 'workspace.quantities' },
+    { lazy: true, name: 'workspace.quantities' },
   );
   const construction = createMemo(() => quantities()?.model ?? null, {
+    lazy: true,
     name: 'workspace.construction',
   });
   const saved = createMemo(() => !busy() && !error(), {
@@ -336,9 +360,13 @@ export function createWorkspace(
       sheets: cacheSheets(),
       activeId: activeSheetId(),
       suspended: busy(),
-      held: !humanPresent(),
+      held: !humanPresent() || reviewing(),
+      review: reviewing(),
     }),
-    ({ sheets, activeId, suspended, held }) => {
+    ({ sheets, activeId, suspended, held, review }) => {
+      // Review follows the visible sheet only. Do not fan out over a whole
+      // plan set or retain the desktop working set on a phone.
+      app.pageImages.setMemoryLimit(review ? 32 * 1024 * 1024 : Infinity);
       app.pageImages.prepare(sheets, activeId, suspended, held);
     },
     { name: 'workspace.preparePages' },
@@ -376,7 +404,8 @@ export function createWorkspace(
         (session ? app.activeTakeoffId : undefined) === publishedTakeoffId
       )
         return;
-      const current = app.project;
+      const current =
+        session?.workspaceView(app.activeTakeoffId ?? undefined) ?? null;
       publishedSession = session;
       publishedRevision = revision;
       const switchedTakeoff = publishedTakeoffId !== current?.takeoffId;
@@ -406,14 +435,12 @@ export function createWorkspace(
         setSelection([]);
         setActiveGroupId(null);
         setDrawingGroupId(null);
-        setActiveSheetId(Object.keys(current?.sheets ?? {})[0] ?? null);
+        setActiveSheetId(firstSheet(current));
         publishedId = current?.id ?? null;
       } else {
         setSelection((ids) => ids.filter((id) => current?.geometries[id]));
         setActiveSheetId((id) =>
-          id && current?.sheets[id]
-            ? id
-            : (Object.keys(current?.sheets ?? {})[0] ?? null),
+          id && current?.sheets[id] ? id : firstSheet(current),
         );
         setActiveGroupId((id) => (id && current?.groups[id] ? id : null));
         setDrawingGroupId((id) => (id && current?.groups[id] ? id : null));
@@ -590,7 +617,7 @@ export function createWorkspace(
       setActiveSheetId(
         context.sheetId && current?.sheets[context.sheetId]
           ? context.sheetId
-          : (Object.keys(current?.sheets ?? {})[0] ?? null),
+          : firstSheet(current),
       );
       setSelection(context.selection.filter((id) => current?.geometries[id]));
       setActiveGroupId(
@@ -813,12 +840,16 @@ export function createWorkspace(
     canRedo,
     observe: () => app.observe(),
     setDraftPending(pending) {
+      const finished = app.draftPending && !pending;
       app.draftPending = pending;
+      if (finished) app.cloud?.catchUp();
     },
     async createProject(name) {
       const path = app.native
         ? await chooseProject(true, name)
-        : `browser:${crypto.randomUUID()}`;
+        : app.cloud
+          ? crypto.randomUUID()
+          : `browser:${crypto.randomUUID()}`;
       if (path) {
         await command('project.create', { name, path });
         openedPath = path;
@@ -827,6 +858,10 @@ export function createWorkspace(
       }
     },
     async openProject() {
+      if (app.cloud) {
+        app.cloud.show();
+        return;
+      }
       const path = app.native
         ? await chooseProject(false)
         : (app.recentBrowserProject ?? recentProjects()[0]?.path);
@@ -1027,8 +1062,8 @@ export function createWorkspace(
     previewSheet: (sheet, signal) => app.pageImages.preview(sheet, signal),
     cachedSheetPreview: (sheet) =>
       app.pageImages.peek(sheet, PAGE_PREVIEW_DIMENSION),
-    cachedSheetImage: (sheet) =>
-      app.pageImages.peek(sheet, pageImageDimension(sheet)),
+    cachedSheetImage: (sheet, dimension = pageImageDimension(sheet)) =>
+      app.pageImages.peek(sheet, dimension),
     renderSheet: (sheet, maxDimension, signal) =>
       app.pageImages.render(sheet, maxDimension, signal),
     renderRegion: async (sheet, bounds, maxDimension, signal) =>
