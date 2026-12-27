@@ -10,6 +10,7 @@ import { pointInPolygon, polygonArea, validateGeometry } from './geometry';
 const MODULE = 2;
 const MAIN_SPACING = 4;
 const EPS = 3.28e-8;
+const SPAN_TOLERANCE = 1e-8;
 
 /** All dimensions are feet. The main direction is rotation radians from +X. */
 export interface CeilingGridSpec {
@@ -151,7 +152,7 @@ function spans(
       if (Math.abs(a[fixed] - station) <= EPS) crossings.push(a[axis], b[axis]);
     } else {
       const t = (station - a[fixed]) / (b[fixed] - a[fixed]);
-      if (t >= -1e-8 && t <= 1 + 1e-8)
+      if (t >= -SPAN_TOLERANCE && t <= 1 + SPAN_TOLERANCE)
         crossings.push(
           a[axis] + Math.max(0, Math.min(1, t)) * (b[axis] - a[axis]),
         );
@@ -308,6 +309,42 @@ export function clipPolygonToRectangle(
     if (loop.length >= 3 && polygonArea(loop) > EPS * EPS) loops.push(loop);
   }
   return loops;
+}
+
+/** Mark both sides of grid lines touched by the boundary. Only the part of
+ * each edge within this column contributes rows, even for long diagonals. */
+function markBoundaryRows(
+  rows: Uint8Array,
+  polygon: readonly Point[],
+  left: number,
+  firstY: number,
+  tileHeight: number,
+  margin: number,
+) {
+  rows.fill(0);
+  for (const [i, a] of polygon.entries()) {
+    const b = polygon[(i + 1) % polygon.length];
+    if (!b) continue;
+    const dx = b.x - a.x,
+      dy = b.y - a.y;
+    // spans also accepts crossings slightly beyond an endpoint in parameter space.
+    const padX = margin + Math.abs(dx) * SPAN_TOLERANCE;
+    const padY = margin + Math.abs(dy) * SPAN_TOLERANCE;
+    const low = left - padX,
+      high = left + MODULE + padX;
+    if (Math.max(a.x, b.x) < low || Math.min(a.x, b.x) > high) continue;
+    let start = a.y,
+      end = b.y;
+    if (Math.abs(dx) > EPS) {
+      const at = (x: number) =>
+        a.y + Math.max(0, Math.min(1, (x - a.x) / dx)) * dy;
+      start = at(low);
+      end = at(high);
+    }
+    const first = Math.ceil((Math.min(start, end) - padY) / tileHeight) - 1;
+    const last = Math.floor((Math.max(start, end) + padY) / tileHeight);
+    rows.fill(1, Math.max(0, first - firstY), last - firstY + 1);
+  }
 }
 
 /** Nominal centerline layout. Connector tabs, hangers and offcut reuse are not
@@ -521,14 +558,44 @@ export function generateCeilingGrid(
           input.wallAngle.stockLength,
         );
     }
+    // Allow for rounding of crossings and midpoints at large grid offsets.
+    const margin =
+      EPS + 2 * Number.EPSILON * Math.max(-minX, maxX, -minY, maxY);
+    const boundaryRows = new Uint8Array(lastY - firstY);
     for (let x = firstX; x < lastX; x++) {
+      const left = x * MODULE,
+        right = left + MODULE;
+      markBoundaryRows(boundaryRows, polygon, left, firstY, tileHeight, margin);
+      let inside: boolean | undefined;
       for (let y = firstY; y < lastY; y++) {
-        const patches = clipPolygonToRectangle(polygon, {
-          x: x * MODULE,
-          y: y * tileHeight,
-          width: MODULE,
-          height: tileHeight,
-        });
+        const bottom = y * tileHeight,
+          top = bottom + tileHeight;
+        let patches: Point[][];
+        if (boundaryRows[y - firstY]) {
+          inside = undefined;
+          patches = clipPolygonToRectangle(polygon, {
+            x: left,
+            y: bottom,
+            width: MODULE,
+            height: tileHeight,
+          });
+        } else {
+          // A run without boundary edges is entirely inside or entirely outside.
+          inside ??= pointInPolygon(
+            { x: left + MODULE / 2, y: bottom + tileHeight / 2 },
+            polygon,
+          );
+          if (!inside) continue;
+          // Match the clipper's bottom edge first, counterclockwise.
+          patches = [
+            [
+              { x: left, y: bottom },
+              { x: right, y: bottom },
+              { x: right, y: top },
+              { x: left, y: top },
+            ],
+          ];
+        }
         for (const [index, points] of patches.entries()) {
           reserve();
           const area = polygonArea(points);
