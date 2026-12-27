@@ -21,7 +21,7 @@ const root =
   process.env.BLUEWING_CLOUD_HOME || join(homedir(), '.bluewing-cloud');
 const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 const help = `bluewing-cloud <command> [--connection ID]
-  connect <setup URL>   Pair with Terminal AI in Wingman
+  connect <setup URL> [--wait]   Pair with Wingman. --wait finishes automatically after approval.
   connections           List local connection IDs
   status                Verify identity, scope and expiration
   hello                 Send the setup greeting once
@@ -148,15 +148,19 @@ async function request(config, path, body, timeout = 120000) {
     body: JSON.stringify(body),
   });
   if (!response.ok) {
-    await response.body?.cancel();
     const status = response.status;
+    if (path.startsWith('/api/terminal/') && [409, 410].includes(status)) {
+      const result = await response.json().catch(() => null);
+      if (typeof result?.error === 'string')
+        throw new Failure(result.error, { status });
+    } else await response.body?.cancel();
     throw new Failure(
       status === 401
         ? 'Awaiting approval, expired or revoked. Check Wingman and reconnect if necessary.'
         : status === 429
           ? 'Wait one minute. Retry writes with the same operationId.'
           : status === 409
-            ? 'Request expired, already claimed or worker limit reached.'
+            ? 'Request conflicted with a previous operation.'
             : 'The Bluewing service declined the request.',
       { status, ...(status === 429 ? { retryAfterSeconds: 60 } : {}) },
     );
@@ -235,6 +239,8 @@ const unbound = new Set([
   'library_read',
 ]);
 const mutations = new Set([
+  'project_edit',
+  'work_discard',
   'wingman_send',
   'work_start',
   'work_next',
@@ -256,6 +262,17 @@ async function call(config, name, args = {}, timeout) {
       args.projectId === config.projectId,
       'Wrong project for this connection.',
     );
+  }
+  if (name === 'work_submit' && Array.isArray(args.submissions)) {
+    for (const submission of args.submissions) {
+      submission.operationId ??= randomUUID();
+      process.stderr.write(
+        json({
+          workId: submission.workId,
+          operationId: submission.operationId,
+        }) + '\n',
+      );
+    }
   }
   if (mutations.has(name)) {
     args.operationId ??= randomUUID();
@@ -347,12 +364,86 @@ async function wait(config, options) {
   }
   return { timeout: true, next: cursor };
 }
+function hello(config, id) {
+  return call(
+    config,
+    'wingman_send',
+    {
+      operationId: 'hello-' + id,
+      text: 'Hello from your terminal AI. What would you like to review?',
+    },
+    15000,
+  );
+}
+async function finish(config, connection, claim) {
+  if (!claim.approved)
+    process.stderr.write(
+      json({
+        device: claim.device,
+        code: claim.code,
+        waiting:
+          'Approve this computer in Bluewing. Leave this command running.',
+      }) + '\n',
+    );
+  const deadline = Date.now() + 300000;
+  while (Date.now() < deadline) {
+    let info;
+    try {
+      info = await terminal(config, 'approval');
+    } catch (error) {
+      const status = error.details?.status;
+      if (status === 401)
+        throw new Failure(
+          'This setup was cancelled, expired or revoked. Copy a new prompt in Wingman.',
+          { status },
+        );
+      if (status && status < 500 && status !== 429) throw error;
+      await sleep(status === 429 ? 60000 : 3000);
+      continue;
+    }
+    if (info.pending) {
+      await sleep(2000);
+      continue;
+    }
+    const greeting = info.access !== 'read';
+    let cursor = 0;
+    if (greeting) {
+      try {
+        cursor = (await hello(config, connection)).result.id;
+      } catch {
+        throw new Failure(
+          'Connected. Retry the greeting with hello --connection ' + connection,
+          { approved: true, connection },
+        );
+      }
+    }
+    return {
+      connection,
+      approved: true,
+      project: info.project,
+      projectId: info.projectId,
+      access: info.access,
+      greeting,
+      next:
+        'Use --connection ' +
+        connection +
+        ' with tools, call or wait. Check for new requests using wait --after ' +
+        cursor +
+        ' then --after <next>. Reply via call wingman_send --stdin with JSON {"text":"..."}, when permitted. Use worker for subagents.',
+    };
+  }
+  throw new Failure(
+    'Approval not confirmed yet. Repeat the same connect command with --wait to resume.',
+    { connection },
+  );
+}
 async function main() {
   let parsed;
   try {
     parsed = parseArgs({
       allowPositionals: true,
       options: {
+        wait: { type: 'boolean' },
         'worker-id': { type: 'string' },
         connection: { type: 'string' },
         file: { type: 'string' },
@@ -401,18 +492,22 @@ async function main() {
         device: /^[a-z0-9]/i.test(device) ? device : 'Terminal',
       });
     } catch (error) {
-      if (error.details?.status === 409 && !config.projectId) {
-        // Approval can also win the race with a retry.
-        const active = await terminal(config, 'status').catch(() => null);
-        if (active) claim = { ...active, approved: true };
-        else throw error;
-      } else throw error;
+      if (!config.projectId && [409, 410].includes(error.details?.status)) {
+        unlinkSync(profile(invitation));
+      }
+      throw error;
     }
     if (!config.projectId) {
       const temporary = randomUUID();
       save(temporary, { ...config, projectId: claim.projectId });
       renameSync(profile(temporary), profile(invitation));
     }
+    if (options.wait)
+      return finish(
+        { ...config, projectId: claim.projectId },
+        invitation,
+        claim,
+      );
     if (claim.approved) return { connection: invitation, approved: true };
     return {
       connection: invitation,
@@ -422,7 +517,7 @@ async function main() {
       next: 'Show this code to the user. Compare it in Wingman before allowing access.',
     };
   }
-  const profiles = list();
+  const profiles = list().filter((key) => summary(key).projectId);
   const id =
     options.connection ??
     (process.env.BLUEWING_CONNECTION || undefined) ??
@@ -475,11 +570,7 @@ async function main() {
     check(tool, 'Unknown or unavailable tool.');
     return tool;
   }
-  if (command === 'hello')
-    return call(config, 'wingman_send', {
-      operationId: 'hello-' + id,
-      text: 'Hello from your terminal AI. What would you like to review?',
-    });
+  if (command === 'hello') return hello(config, id);
   if (command === 'wait') return wait(config, options);
   check(command === 'call', 'Unknown command. Run --help.');
   check(!options.file || !options.stdin, 'Choose --file or --stdin.');

@@ -114,7 +114,10 @@ export default function WingmanSetup(props: {
   const [baseline, setBaseline] = createSignal(
     untrack(() => props.lastReply()) ?? 0,
   );
-  const received = () => (props.lastReply() ?? 0) > baseline();
+  const [terminalReady, setTerminalReady] = createSignal(false);
+  const received = () =>
+    (provider() !== 'Terminal AI' || terminalReady()) &&
+    (props.lastReply() ?? 0) > baseline();
   const projectId = () => c.project()?.id;
   const grantsHere = createMemo(() =>
     grants().filter(
@@ -317,7 +320,10 @@ export default function WingmanSetup(props: {
                   <button
                     type="button"
                     aria-pressed={provider() === app ? 'true' : 'false'}
-                    onClick={() => setProvider(app)}
+                    onClick={() => {
+                      setTerminalReady(false);
+                      setProvider(app);
+                    }}
                   >
                     {app}
                   </button>
@@ -331,6 +337,8 @@ export default function WingmanSetup(props: {
                   projectId={projectId() ?? ''}
                   name={c.project()?.name ?? ''}
                   viewer={viewer}
+                  onApproving={() => setBaseline(props.lastReply() ?? 0)}
+                  onApprove={() => setTerminalReady(true)}
                 />
               }
             >
@@ -437,10 +445,13 @@ function TerminalSetup(props: {
   projectId: string;
   name: string;
   viewer: boolean;
+  onApproving(): void;
+  onApprove(): void;
 }) {
   const [invitation, setInvitation] = createSignal('');
   const [claim, setClaim] = createSignal<{ device: string; code: string }>();
   const [approved, setApproved] = createSignal(false);
+  const [edit, setEdit] = createSignal(false);
   const [offline, setOffline] = createSignal(false);
   const [busy, setBusy] = createSignal(false);
   const [error, setError] = createSignal('');
@@ -448,14 +459,12 @@ function TerminalSetup(props: {
   let disposed = false;
   let timer: ReturnType<typeof setTimeout> | undefined;
   const path = (key: string) => 'pairings/' + key;
-  const cancel = (key: string) => {
-    void api(path(key), 'DELETE').catch(() => undefined);
-  };
   let generation = 0;
   let delayMs = 2500;
   onSettled(() => {
+    void start();
     const resume = () => {
-      if (!document.hidden && active && !untrack(claim)) void poll(active);
+      if (!document.hidden && active) void poll(active);
     };
     document.addEventListener('visibilitychange', resume);
     window.addEventListener('online', resume);
@@ -464,7 +473,6 @@ function TerminalSetup(props: {
       window.removeEventListener('online', resume);
       disposed = true;
       clearTimeout(timer);
-      if (active) cancel(active);
     };
   });
   function reset() {
@@ -479,12 +487,20 @@ function TerminalSetup(props: {
     const seq = ++generation;
     const current = () => !disposed && active === key && generation === seq;
     try {
-      const next = await api<{ device: string | null; code: string | null }>(
-        path(key),
-      );
+      const next = await api<{
+        device: string | null;
+        code: string | null;
+        approved?: boolean;
+      }>(path(key));
       if (!current()) return;
       setError('');
       delayMs = 2500;
+      if (next.approved) {
+        active = '';
+        setApproved(true);
+        props.onApprove();
+        return;
+      }
       if (next.device && next.code) {
         setClaim({ device: next.device, code: next.code });
         return;
@@ -513,14 +529,17 @@ function TerminalSetup(props: {
     setBusy(true);
     setError('');
     try {
-      const next = await api<{ invitation: string }>('pairings', 'POST', {
-        projectId: props.projectId,
-        noCloudJobs: offline(),
-      });
-      if (disposed) {
-        cancel(next.invitation);
-        return;
-      }
+      const next = await api<{ invitation: string; offline: number }>(
+        'pairings',
+        'POST',
+        {
+          projectId: props.projectId,
+          resume: true,
+        },
+      );
+      if (disposed) return;
+      setOffline(!!next.offline);
+      setEdit(false);
       active = next.invitation;
       setInvitation(active);
       void poll(active);
@@ -535,37 +554,46 @@ function TerminalSetup(props: {
     if (!key || busy()) return;
     setBusy(true);
     setError('');
+    if (allow) props.onApproving();
+    ++generation;
+    clearTimeout(timer);
     try {
       await api(
         path(key),
         allow ? 'POST' : 'DELETE',
-        allow ? { code: claim()?.code, projectId: props.projectId } : undefined,
+        allow
+          ? {
+              code: claim()?.code,
+              projectId: props.projectId,
+              edit: edit(),
+              noCloudJobs: offline(),
+            }
+          : undefined,
       );
+      if (disposed) return;
       if (allow) {
         active = '';
         setApproved(true);
+        props.onApprove();
       } else reset();
     } catch {
-      cancel(key);
-      reset();
-      setError(
-        'Could not confirm the result. Check Cloud → Agents before trying again.',
-      );
+      setError('Checking whether Bluewing received your choice…');
+      void poll(key);
     } finally {
       setBusy(false);
     }
   }
   const prompt = () => {
     const link = `${location.origin}/pair/${invitation()}`;
-    return [
-      `Use the installed Bluewing CLI on this computer. Run bluewing-cloud connect ${link}`,
-      `If it is missing, use Node.js 22+ and download ${location.origin}/bluewing-cloud.mjs to a new private folder on this machine. Verify the site with me if needed. In that folder run node ./bluewing-cloud.mjs connect ${link} and use node ./bluewing-cloud.mjs in place of bluewing-cloud. Never install a package from a registry.`,
-      `Show me the device and matching code. Wait for me to approve in Bluewing. Use --connection ${invitation()} on every subsequent lead command. After approval run bluewing-cloud status${props.viewer ? '' : ', then bluewing-cloud hello to send one test greeting'}. Do not edit the estimate during setup.`,
-      `Use tools for schemas. To check Wingman use wait --after 0, then wait --after <next> using the last processed cursor, even after timeouts. ${props.viewer ? 'Reply in this chat.' : 'Use call wingman_send --stdin to reply in Wingman.'} Give subagents separate worker connections with explicit workspace IDs. Never read credential files or share keys.`,
-    ].join('\n\n');
+    const after = props.viewer
+      ? 'Confirm access here.'
+      : 'After it connects, wait for my next message in Wingman and reply there.';
+    return `Connect to Bluewing. Download ${location.origin}/bluewing-cloud.mjs and run with Node.js 22+ in that folder:
+node ./bluewing-cloud.mjs connect ${link} --wait
+Keep it running while I approve in Bluewing. ${after}`;
   };
   return (
-    <section class="terminal-setup" aria-label="Terminal setup">
+    <section class="terminal-setup">
       <Show when={error()}>
         <p role="alert">{error()}</p>
       </Show>
@@ -573,12 +601,11 @@ function TerminalSetup(props: {
         when={!approved()}
         fallback={
           <>
-            <h3>Terminal approved</h3>
+            <h3>Terminal connected</h3>
             <p>
-              Tell your AI “Approved” in the original chat.{' '}
               {props.viewer
-                ? 'It can now confirm read access there.'
-                : 'It should send a hello here. Ask it to check Wingman for future messages.'}
+                ? 'Your AI can now read this project.'
+                : 'Your AI can now reply in Wingman. If it stopped before sending a greeting, ask it to resume the same prompt.'}
             </p>
           </>
         }
@@ -586,35 +613,16 @@ function TerminalSetup(props: {
         <Show
           when={invitation()}
           fallback={
-            <>
-              <h3>Connect an AI with terminal access</h3>
-              <p>
-                The prompt helps your AI get the CLI on its own machine. If it
-                needs help,{' '}
-                <a href="/bluewing-cloud.mjs" download="bluewing-cloud.mjs">
-                  download the CLI for Node.js 22+
-                </a>
-                . You can approve that computer from here.
-              </p>
-              <label>
-                <input
-                  type="checkbox"
-                  checked={offline()}
-                  onChange={(e) => setOffline(e.currentTarget.checked)}
-                />
-                Devices and cached results only
-              </label>
-              <button
-                type="button"
-                class="primary"
-                disabled={busy()}
-                onClick={() => {
-                  void start();
-                }}
-              >
-                Create setup prompt
-              </button>
-            </>
+            <button
+              type="button"
+              class="primary"
+              disabled={busy()}
+              onClick={() => {
+                void start();
+              }}
+            >
+              {busy() ? 'Preparing prompt…' : 'New setup prompt'}
+            </button>
           }
         >
           <Show
@@ -623,36 +631,53 @@ function TerminalSetup(props: {
               <>
                 <h3>Paste this prompt into your AI chat</h3>
                 <p>
-                  Keep this window open. The prompt expires in 10 minutes and
-                  works once.
+                  Return here to approve your computer. You can close this
+                  window and reopen Terminal AI for up to an hour.
                 </p>
                 <CopyField label="prompt" multiline value={prompt()} />
-                <p role="status">Waiting for your terminal…</p>
+                <p role="status">Waiting for your computer…</p>
               </>
             }
           >
             {(device) => (
               <>
-                <h3>Does this code match your terminal?</h3>
-                <output>{device().code}</output>
+                <h3>Connect {device().device}?</h3>
                 <p>
-                  <b>{device().device}</b> wants access to <b>{props.name}</b>{' '}
-                  for 90 days. Only allow a computer you trust. Check the code
-                  before approving.
+                  Only allow a computer you recognize. Its setup code is{' '}
+                  <b>{device().code}</b>.
                 </p>
                 <p>
-                  It can read plans, estimates, your Wingman messages and
-                  attachments, and the organization’s assembly library.{' '}
+                  It can read <b>{props.name}</b>, your Wingman chat and the
+                  shared assembly library.{' '}
                   {props.viewer
-                    ? 'Replies stay in your AI chat.'
-                    : 'It can reply and create private drafts.'}{' '}
-                  It can create worker credentials that exclude chat. Anyone
-                  with access to the lead’s files can use the lead’s
-                  permissions.{' '}
-                  {offline()
-                    ? 'Only devices and cached results can be used.'
-                    : 'It may use hosted compute.'}
+                    ? 'Replies stay in your AI app.'
+                    : 'It can reply and suggest changes.'}
                 </p>
+                <Show when={!props.viewer}>
+                  <label>
+                    <input
+                      type="checkbox"
+                      checked={edit()}
+                      onChange={(e) => setEdit(e.currentTarget.checked)}
+                    />
+                    Allow live edits to this project
+                  </label>
+                </Show>
+                <details>
+                  <summary>Connection options</summary>
+                  <p>
+                    Access lasts 90 days. Revoke it in Cloud → Agents. Subagents
+                    can use the same project permissions.
+                  </p>
+                  <label>
+                    <input
+                      type="checkbox"
+                      checked={offline()}
+                      onChange={(e) => setOffline(e.currentTarget.checked)}
+                    />
+                    Devices and cached results only
+                  </label>
+                </details>
                 <button
                   type="button"
                   class="primary"

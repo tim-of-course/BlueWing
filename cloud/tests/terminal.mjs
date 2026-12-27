@@ -106,6 +106,12 @@ try {
       );
     await qa.api(path(invitation), 'GET', undefined, 410);
     await qa.api(path(invitation), 'POST', { projectId, code }, 410);
+    await viewer.api(
+      path(invitation),
+      'POST',
+      { projectId, code, edit: true },
+      403,
+    );
     await viewer.api(path(invitation), 'POST', { projectId, code });
     assert.equal((await viewerCli(['status'])).access, 'read');
     const tools = await viewerCli(['tools']);
@@ -119,6 +125,10 @@ try {
   await run(connect(cancelled));
   await run(['logout']);
   await qa.api(path(cancelled), 'GET', undefined, 410);
+  const expired = await run(connect(cancelled), null, true);
+  assert.equal(expired.status, 410);
+  assert.match(expired.error, /cancelled/);
+  assert.deepEqual((await run(['connections'])).connections, []);
   const denied = await start();
   await run(connect(denied));
   await qa.api(path(denied), 'DELETE');
@@ -129,6 +139,13 @@ try {
   const claim = await run(connect(id));
   assert.equal((await run(connect(id))).code, claim.code);
   await run(['status'], null, true);
+  const used = await run(connect(id), null, true, join(root, 'other'));
+  assert.equal(used.status, 409);
+  assert.match(used.error, /Another terminal/);
+  assert.deepEqual(
+    (await run(['connections'], null, false, join(root, 'other'))).connections,
+    [],
+  );
   const pending = await qa.api(path(id));
   assert.equal(pending.code, claim.code);
   const approve = { projectId, code: claim.code };
@@ -137,7 +154,11 @@ try {
   await qa.api(path(id), 'POST', approve, 410);
   assert.equal((await run(['status'])).access, 'propose');
   assert.equal((await run(['tools', 'wingman_read'])).name, 'wingman_read');
+  const resumed = await run([...connect(id), '--wait']);
+  assert.equal(resumed.approved, true);
+  assert.equal(resumed.greeting, true);
   const hello = await run(['hello']);
+  assert.equal(hello.result.id, 1);
   assert.equal((await run(['hello'])).result.id, hello.result.id);
   const image = await run(['call', 'sheet_render'], {
     regions: [{ sheetId: 'sheet', maxDimension: 384 }],
@@ -268,8 +289,63 @@ try {
   await run(worker('tools'), null, true);
   assert(!(await qa.api('/api/account')).connections.some((c) => c.id === id));
   assert.deepEqual((await run(['connections'])).connections, []);
+  const liveId = await start();
+  const liveClaim = await run(connect(liveId));
+  await qa.api(path(liveId), 'POST', {
+    projectId,
+    code: liveClaim.code,
+    edit: true,
+  });
+  assert.equal((await run(['status'])).access, 'edit');
+  const write = await run(['call', 'project_edit'], {
+    takeoffId: 'main',
+    expectedRevision: 1,
+    commands: [trace('live', 100)],
+  });
+  assert.ok(write.operationId);
+  assert.equal(
+    (await run(['call', 'project_read'])).result.counts.geometries,
+    1,
+  );
+  const batch = await run(['call', 'work_start'], {
+    agents: [
+      {
+        scope: 'live-submit',
+        takeoffId: 'main',
+        sheetId: 'sheet',
+        agent: 'writer',
+      },
+      {
+        scope: 'live-delete',
+        takeoffId: 'main',
+        sheetId: 'sheet',
+        agent: 'live',
+      },
+    ],
+  });
+  assert.ok(
+    (
+      await run(['call', 'work_discard'], {
+        workId: batch.result.work[1].workId,
+      })
+    ).operationId,
+  );
+  const workId = batch.result.work[0].workId;
+  await run(['call', 'work_edit'], {
+    workId,
+    expectedRevision: 0,
+    commands: [trace('merged', 120)],
+  });
+  await run(['call', 'work_submit'], {
+    submissions: [{ workId, expectedRevision: 1 }],
+  });
+  assert.equal(
+    (await run(['call', 'project_read'])).result.counts.geometries,
+    2,
+  );
+  await run(['logout']);
   console.log(
-    'Pairing, denial, access, replay, PNG, wait, worker isolation, 12 drafts and cascading revoke passed.',
+    'Pairing, live edit, submit, discard, denial, access, replay, PNG, wait, worker isolation, 12 drafts and cascading revoke passed.',
   );
 } finally {
   for (const key of credentials) await qa.revoke(key);

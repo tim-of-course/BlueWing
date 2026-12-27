@@ -28,12 +28,16 @@ export async function pairingApi(
     await checkProject(env, actor, project);
     const invitation = uid();
     const write = actor.role === 'viewer' ? 0 : 2;
-    await db.batch([
+    // Reopening setup resumes the same request even on another browser.
+    const resume = input.resume === true;
+    const [, , rows] = await db.batch([
       db.prepare('DELETE FROM terminal_pairings WHERE expires<=unixepoch()'),
       db
         .prepare(
           `INSERT INTO terminal_pairings(id, member_id, project_id, writable, no_cloud_jobs, expires)
-       VALUES(?,?,?,?,?,unixepoch()+600)`,
+         SELECT ?,?,?,?,?,unixepoch()+3600 WHERE NOT EXISTS (
+           SELECT 1 FROM terminal_pairings WHERE member_id=? AND project_id=? AND ?
+         )`,
         )
         .bind(
           invitation,
@@ -41,9 +45,21 @@ export async function pairingApi(
           project,
           write,
           input.noCloudJobs === true ? 1 : 0,
+          actor.id,
+          project,
+          resume ? 1 : 0,
         ),
+      db
+        .prepare(
+          `SELECT id AS invitation,no_cloud_jobs AS offline
+         FROM terminal_pairings WHERE member_id=? AND project_id=? AND (id=? OR ?)
+         ORDER BY expires DESC,rowid DESC LIMIT 1`,
+        )
+        .bind(actor.id, project, invitation, resume ? 1 : 0),
     ]);
-    return json({ invitation }, 201);
+    const setup = rows?.results[0];
+    requireThat(setup, 500, 'Could not prepare setup. Try again.');
+    return json(setup, 201);
   }
   requireThat(key, 404, 'Unknown pairing');
   if (request.method === 'DELETE') {
@@ -66,6 +82,15 @@ export async function pairingApi(
       writable: number;
       offline: number;
     }>();
+  if (!pending && request.method === 'GET') {
+    const approved = await db
+      .prepare(
+        'SELECT project_id AS project FROM credentials WHERE id=? AND member_id=? AND terminal=1 AND expires>unixepoch()',
+      )
+      .bind(key, actor.id)
+      .first();
+    if (approved) return json({ ...approved, approved: true });
+  }
   requireThat(pending, 410, 'This setup request has ended. Start a new one.');
   await checkProject(env, actor, pending.project);
   if (request.method === 'GET') return json(pending);
@@ -78,13 +103,21 @@ export async function pairingApi(
     409,
     'Check the device and matching code.',
   );
+  const edit = data.edit === true;
+  requireThat(
+    !edit || (pending.writable === 2 && actor.role !== 'viewer'),
+    403,
+    'Editing requires an editor account.',
+  );
   // Atomically consume exactly the claim the editor saw. Check role, active
   // session, project and membership again in the issuing statement.
   const [issued] = await db.batch([
     db
       .prepare(
         `INSERT INTO credentials(id,member_id,kind,digest,label,project_id,writable,expires,no_cloud_jobs,terminal)
-   SELECT t.id,t.member_id,'token',t.digest,'Terminal · '||t.device,t.project_id,t.writable,unixepoch()+7776000,t.no_cloud_jobs,1
+   SELECT t.id,t.member_id,'token',t.digest,'Terminal · '||t.device,t.project_id,
+   CASE WHEN ?=1 AND t.writable=2 THEN 1 ELSE t.writable END,
+   unixepoch()+7776000,max(t.no_cloud_jobs,?),1
    FROM terminal_pairings t JOIN members m ON m.id=t.member_id
    JOIN credentials s ON s.member_id=m.id AND s.kind='session'
    JOIN projects p ON p.id=t.project_id AND p.org_id=m.org_id
@@ -92,7 +125,14 @@ export async function pairingApi(
    AND s.id=? AND s.expires>unixepoch() AND m.disabled=0 AND p.ready=1
    AND (t.writable=0 OR m.role!='viewer')`,
       )
-      .bind(key, actor.id, pending.code, actor.key),
+      .bind(
+        edit ? 1 : 0,
+        data.noCloudJobs === true ? 1 : 0,
+        key,
+        actor.id,
+        pending.code,
+        actor.key,
+      ),
     db
       .prepare('DELETE FROM terminal_pairings WHERE id=? AND member_id=?')
       .bind(key, actor.id),
@@ -145,7 +185,35 @@ export async function terminalApi(env: Env, request: Request, path: string) {
       )
       .bind(digest, device, code, id(input.invitation), digest)
       .first();
-    requireThat(row, 409, 'Request expired or already claimed. Start again.');
+    if (!row) {
+      const key = id(input.invitation);
+      const active = await db
+        .prepare(
+          'SELECT project_id AS projectId, digest=? AS sameKey FROM credentials WHERE id=? AND terminal=1 AND parent_id IS NULL AND expires>unixepoch()',
+        )
+        .bind(digest, key)
+        .first<{ projectId: string; sameKey: number }>();
+      if (active?.sameKey)
+        return json({ approved: true, projectId: active.projectId });
+      const used =
+        !!active ||
+        !!(await db
+          .prepare(
+            'SELECT 1 FROM terminal_pairings WHERE id=? AND expires>unixepoch() AND digest IS NOT NULL',
+          )
+          .bind(key)
+          .first());
+      requireThat(
+        !used,
+        409,
+        'Another terminal already used this prompt. Request a separate prompt in Wingman.',
+      );
+      requireThat(
+        false,
+        410,
+        'This prompt expired or was cancelled. Copy a new prompt in Wingman.',
+      );
+    }
     return json(row);
   }
   if (path === '/api/terminal/logout' && request.method === 'POST') {
@@ -165,6 +233,21 @@ export async function terminalApi(env: Env, request: Request, path: string) {
         .bind(digest),
     ]);
     return json({ ok: true });
+  }
+  const approval =
+    path === '/api/terminal/approval' && request.method === 'GET';
+  if (approval) {
+    await limit(
+      env.API_LIMIT,
+      'approval:' + (request.headers.get('cf-connecting-ip') ?? 'local'),
+    );
+    const pending = await db
+      .prepare(
+        'SELECT 1 FROM terminal_pairings WHERE digest=? AND expires>unixepoch()',
+      )
+      .bind(await hash(token(bearer)))
+      .first();
+    if (pending) return json({ pending: true }, 202);
   }
   const actor = await authenticate(env, 'token', bearer);
   requireThat(
@@ -201,7 +284,7 @@ export async function terminalApi(env: Env, request: Request, path: string) {
     return json({ projectId: actor.projectId });
   }
   requireThat(
-    path === '/api/terminal/status' && request.method === 'GET',
+    approval || (path === '/api/terminal/status' && request.method === 'GET'),
     404,
     'Unknown terminal operation',
   );
@@ -218,7 +301,14 @@ export async function terminalApi(env: Env, request: Request, path: string) {
     organization: actor.orgName,
     projectId: actor.projectId,
     worker: !!actor.parentId,
-    access: actor.draftOnly && actor.role !== 'viewer' ? 'propose' : 'read',
+    access:
+      actor.role === 'viewer'
+        ? 'read'
+        : actor.writable
+          ? 'edit'
+          : actor.draftOnly
+            ? 'propose'
+            : 'read',
     devicesOnly: !!actor.noCloudJobs,
   });
 }

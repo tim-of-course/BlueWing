@@ -5,16 +5,17 @@ Use an AI you already run on a computer with terminal access. That computer need
 ## Connect once per project
 
 1. After signing in to the web app, choose **Start with Wingman** and select or create a project. In an open project choose **Connect AI app**. Choose **Terminal AI**.
-2. On the AI’s computer, put the appropriate standalone build on PATH as `bluewing-cloud` (`bluewing-cloud.exe` on Windows). Alternatively, select **download the CLI for Node.js 22+** and save it somewhere permanent. For that version use `node /path/to/bluewing-cloud.mjs` in place of `bluewing-cloud` below. The file has no npm dependencies. Use the same account and machine that will run the AI. The existing desktop `bluewing` launcher is independent.
-3. Choose **Devices and cached results only** if this connection should never request new hosted renders or calculations. Choose **Create setup prompt** and paste the prompt into the AI. If the command is missing, the prompt includes the direct Node download URL for the AI’s machine. Do not install a similarly named registry package. Keep the setup panel open. Each prompt works once and expires after ten minutes.
-4. Check that you initiated this request, the machine is yours and the code shown by your terminal matches the code in Bluewing. A computer supplies its own name. If in doubt, deny the request. Only click **Allow terminal** after confirming the match.
-5. Tell your AI “Approved”. It can run `status` and `hello`. The first hello appears in Wingman. Retries reuse the same message. With a viewer account the AI can confirm access in its own chat and cannot send Wingman replies.
+2. Choose **Copy prompt** and paste it into the AI chat. The AI downloads the dependency-free CLI from your Bluewing site and runs it with Node.js 22+. No registry package is required. You can leave setup or reload. Reopen **Terminal AI** on the same project to resume the request for up to one hour.
+3. Approve your computer in Bluewing. Check the device and, if shown by your AI, its code. Deny unexpected requests. Editors can opt into **Allow live edits to this project**. **Connection options** includes a switch to restrict rendering and calculations to devices and cached results.
+4. The command waits for approval, confirms access and sends one greeting. Send your question in Wingman. A viewer can confirm read access in the AI chat only.
 
-Ask the AI to check Wingman for new messages or to review a sheet. The CLI cannot start or wake the AI. If an AI chat ends, reopen the AI and tell it to use the saved Bluewing connection. You can close setup once approved.
+The prompt identifies a pending request. It does not grant access. If your AI host stops the command or five minutes pass before approval, it can repeat the same command from the same account. A retry reuses the connection and greeting. Another machine requires its own prompt. A terminal with a standalone build can run `bluewing-cloud connect <setup URL> --wait`. Without `--wait`, `connect` only registers the request and returns the matching code. Use `status` and `hello` after approval in that case.
+
+Bluewing cannot wake an idle AI. If a chat ends, reopen the AI and ask it to use the saved connection and check Wingman.
 
 ## What is shared
 
-A device can read the selected project, its plans, your Wingman conversation and the shared assembly library. Editors grant **Propose changes**. The AI can prepare drafts, send replies and create restricted workers. Review proposals in **Cloud → Agents** before applying them. Neither the terminal nor its workers can publish edits. Connections last up to 90 days. Reconnect after expiry. Revoke a lost device in **Cloud → Agents**. Revoking the lead also revokes its workers.
+A device can read the selected project, its plans, your Wingman conversation and the shared assembly library. Editors grant **Propose changes** by default. The AI can prepare drafts, send replies and create restricted workers. Review proposals in **Cloud → Agents** before applying them. With live editing enabled, the AI and its workers can edit the selected project directly. Connections last up to 90 days. Reconnect after expiry. Revoke a lost device in **Cloud → Agents**. Revoking the lead also revokes its workers.
 
 Connections are bearer credentials stored in your account’s `.bluewing-cloud` folder. Keep it out of shared directories and source control. POSIX uses private directory and file permissions. Windows relies on your user profile permissions. Treat a terminal with unrestricted access to these files as trusted. A process that can read the lead’s files can use its access. Use separate accounts or sandboxed credential directories for untrusted workers. Set `BLUEWING_CLOUD_HOME` to a private directory when isolation is needed. Remove local images when finished. Revoking a connection does not remove downloaded files.
 
@@ -68,3 +69,5 @@ bun run test:cloud terminal.cloud
 ```
 
 The last three commands need the local QA Worker, renderer, database and owner account from the runbook. They create synthetic projects and revoke temporary credentials. Use only a separate QA workspace.
+
+For an end-to-end check with a signed-in Codex installation, set `BLUEWING_TEST_CODEX=1` and run `bun run test:cloud wingman-codex.cloud --project=chromium` in a separate QA workspace. This optional test uses model quota, the clipboard and Codex automatic command review. It sends only the copied setup prompt to Codex. The test closes setup, reopens it, approves the terminal and asks a fresh question through Wingman. It verifies the AI’s reply contains the project name and a random code before revoking access. Set `BLUEWING_SLOW_APPROVAL=1` to delay approval by 75 seconds. The QA chat capture is saved under `output/`.
