@@ -682,8 +682,8 @@ Keep it running while I approve in Bluewing. ${after}`;
                 <details>
                   <summary>Connection options</summary>
                   <p>
-                    Access lasts 90 days. Revoke it in Cloud → Agents. Subagents
-                    can use the same project permissions.
+                    Access lasts 90 days. Revoke it in Settings → Agents.
+                    Subagents can use the same project permissions.
                   </p>
                   <label>
                     <input

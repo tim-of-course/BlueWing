@@ -13,7 +13,7 @@ Use an AI you already run on a computer with terminal access. That computer need
 
 Use **My AI chat** for long tasks and ongoing work in your usual thread. Project tools and editing permissions stay available. Switching to this mode ends pending Wingman waits for this project and stops new in-app messages. It does not cancel edits or move the transcript.
 
-Choose **In Wingman** for a conversation alongside plans or 3D views. **Listening** means a message wait is open. Between waits, your AI may be working, or its host may have ended the turn. After five idle minutes the terminal wait ends. If needed, use **Copy resume prompt** in the project and paste it into the original AI thread. There is no need to pair again. The choice is saved per member and project across devices.
+Choose **In Wingman** for a conversation alongside plans or 3D views. When a wait ends, Bluewing offers a resume prompt. Your AI may be working, or its host may have ended the turn. After five idle minutes the terminal wait ends. If needed, use **Copy resume prompt** in the project and paste it into the original AI thread. There is no need to pair again. The choice is saved per member and project across devices.
 
 The prompt identifies a pending request. It does not grant access. If your AI host stops the command or five minutes pass before approval, it can repeat the same command from the same account. A retry reuses the connection and greeting. Another machine requires its own prompt. A terminal with a standalone build can run `bluewing-cloud connect <setup URL> --wait`. Without `--wait`, `connect` only registers the request and returns the matching code. Use `status` and `hello` after approval in that case.
 
@@ -21,7 +21,7 @@ Bluewing cannot wake an idle AI. If a chat ends, reopen the AI and ask it to use
 
 ## What is shared
 
-A device can read the selected project, its plans, your Wingman conversation and the shared assembly library. Editors can choose **Propose changes** by clearing the live edits checkbox. The AI can prepare drafts, send replies and create restricted workers. Review proposals in **Cloud → Agents** before applying them. With live editing enabled, the AI and its workers can edit the selected project directly. Connections last up to 90 days. Reconnect after expiry. Revoke a lost device in **Cloud → Agents**. Revoking the lead also revokes its workers.
+A device can read the selected project, its plans, your Wingman conversation and the shared assembly library. Editors can choose **Propose changes** by clearing the live edits checkbox. The AI can prepare drafts, send replies and create restricted workers. Review proposals in **Settings → Agents** before applying them. With live editing enabled, the AI and its workers can edit the selected project directly. Connections last up to 90 days. Reconnect after expiry. Revoke a lost device in **Settings → Agents**. Revoking the lead also revokes its workers.
 
 Connections are bearer credentials stored in your account’s `.bluewing-cloud` folder. Keep it out of shared directories and source control. POSIX uses private directory and file permissions. Windows relies on your user profile permissions. Treat a terminal with unrestricted access to these files as trusted. A process that can read the lead’s files can use its access. Use separate accounts or sandboxed credential directories for untrusted workers. Set `BLUEWING_CLOUD_HOME` to a private directory when isolation is needed. Remove local images when finished. Revoking a connection does not remove downloaded files.
 

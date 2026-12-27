@@ -129,7 +129,10 @@ test('a real Codex client answers a new Wingman question using only the copied p
       if (!response.includes(name))
         throw new Error('No project confirmation in the regular chat');
       await button('Open Wingman').click();
-      await expect(page.locator('.wingman-status')).toHaveText('AI chat');
+      await expect(button('My AI chat')).toHaveAttribute(
+        'aria-pressed',
+        'true',
+      );
       await expect(page.locator('.wingman-message-agent')).toHaveCount(0);
       report('Confirmed project name in the AI chat with no Wingman greeting');
       return;
@@ -154,12 +157,14 @@ test('a real Codex client answers a new Wingman question using only the copied p
     await expect(answer).toContainText(name, { timeout: 120000 });
     await expect(answer).toContainText(nonce);
     report('Confirmed project name and new code in Wingman response');
-    const listening = page.locator('.wingman-status');
-    await expect(listening).toHaveText('Listening', { timeout: 45000 });
+    const listening = page.locator('.wingman');
+    await expect(listening).toHaveAttribute('data-listening', 'true', {
+      timeout: 45000,
+    });
     report('Listening again after first reply');
     // Wait through one server renewal to distinguish a durable conversation from a single read.
     await page.waitForTimeout(31000);
-    await expect(listening).toHaveText('Listening');
+    await expect(listening).toHaveAttribute('data-listening', 'true');
     const followup = randomUUID().slice(0, 6);
     await page
       .getByLabel('Message', { exact: true })
@@ -171,13 +176,17 @@ test('a real Codex client answers a new Wingman question using only the copied p
     await button('Send').click();
     await expect(answer).toContainText(followup, { timeout: 75000 });
     await expect(answer).toContainText(nonce);
-    await expect(listening).toHaveText('Listening', { timeout: 30000 });
+    await expect(listening).toHaveAttribute('data-listening', 'true', {
+      timeout: 30000,
+    });
     report(
       'Received second answer with both codes and verified listening continued',
     );
     await page.screenshot({ path: proof + '-followup.png' });
+    await expect(page.locator('.wingman-status')).toHaveCount(0);
+    await expect(page.locator('.wingman-route')).toHaveCount(0);
     await button('My AI chat').click();
-    await expect(listening).toHaveText('AI chat');
+    await expect(button('My AI chat')).toHaveAttribute('aria-pressed', 'true');
     await expect(page.getByLabel('Message', { exact: true })).toBeHidden();
     await log.screenshot({ path: proof + '.png' });
     await writeFile(proof + '.txt', await log.innerText());

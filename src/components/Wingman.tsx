@@ -198,6 +198,33 @@ export default function Wingman(props: Props) {
   const [sending, setSending] = createSignal(false);
   const [error, setError] = createSignal('');
   const [promptOpen, setPromptOpen] = createSignal(false);
+  const channels = () =>
+    props.cloud?.directory.user.role !== 'viewer' && props.cloud;
+  const [showResume, setShowResume] = createSignal(false);
+  // A reply and the next message wait are separate calls. Leave the header
+  // alone while an agent renews its wait or starts working on a question.
+  createEffect(
+    () =>
+      channels() &&
+      !conversation().waiting &&
+      !conversation().chatOnly &&
+      !conversation().paused &&
+      replyIds().length
+        ? messages().at(-1)
+        : undefined,
+    (last) => {
+      setShowResume(false);
+      if (!last) return;
+      const timer = setTimeout(
+        () => setShowResume(true),
+        last.sender === 'user' ? 15000 : 5000,
+      );
+      return () => {
+        clearTimeout(timer);
+      };
+    },
+    { name: 'wingman.resumeHint' },
+  );
   const [copyStatus, setCopyStatus] = createSignal('');
   const [fallbackPrompt, setFallbackPrompt] = createSignal('');
   const [now, setNow] = createSignal(Date.now(), { name: 'wingman.clock' });
@@ -240,10 +267,7 @@ export default function Wingman(props: Props) {
   const activity = createMemo(
     () => {
       if (conversation().paused) return 'Paused';
-      if (props.cloud && conversation().chatOnly) return 'AI chat';
-      if (conversation().waiting)
-        return props.cloud ? 'Listening' : 'Waiting for you';
-      if (props.cloud && !controller.cliExecuting()) return 'Not listening';
+      if (conversation().waiting) return 'Waiting for you';
       if (controller.cliExecuting() || turns().has(0)) return 'Working';
       const last = contact();
       if (last == null) return 'Not connected';
@@ -258,12 +282,6 @@ export default function Wingman(props: Props) {
   );
   function activityTitle() {
     switch (activity()) {
-      case 'Listening':
-        return 'Your AI is waiting for a Wingman message';
-      case 'Not listening':
-        return 'There is no active wait. Your AI may be working or offline.';
-      case 'AI chat':
-        return 'Continue in your regular AI chat';
       case 'Not connected':
         return 'No AI has connected to this project yet';
       case 'Working':
@@ -525,6 +543,13 @@ export default function Wingman(props: Props) {
           peekRequest={peek()}
         >
           <div
+            data-listening={
+              props.cloud
+                ? conversation().waiting
+                  ? 'true'
+                  : 'false'
+                : undefined
+            }
             class={[
               'wingman',
               glowing() && 'wingman-glowing',
@@ -532,15 +557,24 @@ export default function Wingman(props: Props) {
             ]}
           >
             <div class="wingman-header">
-              <strong>Wingman</strong>
-              <span
-                class="wingman-status"
-                role="status"
-                data-status={activity().split(' ')[0]}
-                title={activityTitle()}
-              >
-                {activity()}
-              </span>
+              <Show when={channels()} fallback={<strong>Wingman</strong>}>
+                {(cloud) => (
+                  <ChatMode
+                    cloud={cloud()}
+                    external={conversation().chatOnly}
+                  />
+                )}
+              </Show>
+              <Show when={!props.cloud}>
+                <span
+                  class="wingman-status"
+                  role="status"
+                  data-status={activity().split(' ')[0]}
+                  title={activityTitle()}
+                >
+                  {activity()}
+                </span>
+              </Show>
               <button
                 type="button"
                 class="wingman-icon"
@@ -594,58 +628,45 @@ export default function Wingman(props: Props) {
                 }}
               />
             </div>
-            <Show
-              when={
-                props.cloud?.directory.user.role !== 'viewer' && props.cloud
-              }
-            >
-              {(cloud) => (
-                <>
-                  <ChatMode
-                    cloud={cloud()}
-                    external={conversation().chatOnly}
-                  />
-                  <Show
-                    when={
-                      !conversation().waiting &&
-                      !conversation().paused &&
-                      (conversation().chatOnly || replyIds().length > 0)
-                    }
+            <Show when={channels()}>
+              <Show
+                when={
+                  !conversation().paused &&
+                  (conversation().chatOnly || showResume())
+                }
+              >
+                <div class="wingman-route">
+                  <span>
+                    {conversation().chatOnly
+                      ? 'Continue in your AI app.'
+                      : messages().at(-1)?.sender === 'user'
+                        ? 'Message saved. No reply yet?'
+                        : 'Resume in your AI chat.'}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      void copyPrompt(
+                        conversation().chatOnly ? 'chat' : 'wingman',
+                      );
+                    }}
                   >
-                    <div class="wingman-route">
-                      <span>
-                        {conversation().chatOnly
-                          ? 'Continue in your AI app.'
-                          : messages().at(-1)?.sender === 'user'
-                            ? 'Message saved. Your AI may be working.'
-                            : 'If your AI stopped, paste this in its chat.'}
-                      </span>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          void copyPrompt(
-                            conversation().chatOnly ? 'chat' : 'wingman',
-                          );
-                        }}
-                      >
-                        {conversation().chatOnly
-                          ? 'Copy project prompt'
-                          : 'Copy resume prompt'}
-                      </button>
-                    </div>
-                  </Show>
-                  <Show when={fallbackPrompt()}>
-                    <textarea
-                      aria-label="AI conversation prompt"
-                      readonly
-                      value={fallbackPrompt()}
-                      onFocus={(e) => {
-                        e.currentTarget.select();
-                      }}
-                    />
-                  </Show>
-                </>
-              )}
+                    {conversation().chatOnly
+                      ? 'Copy project prompt'
+                      : 'Copy resume prompt'}
+                  </button>
+                </div>
+              </Show>
+              <Show when={fallbackPrompt()}>
+                <textarea
+                  aria-label="AI conversation prompt"
+                  readonly
+                  value={fallbackPrompt()}
+                  onFocus={(e) => {
+                    e.currentTarget.select();
+                  }}
+                />
+              </Show>
             </Show>
             <Show when={conversation().paused}>
               <p class="wingman-pause-note">

@@ -46,8 +46,14 @@ test('review a shared plan and model, ask Wingman and open the MCP reply without
     await expect(button('Select (V)')).toBeHidden();
     await fits(page, '.workspace-header');
     await capture('plan');
-    await button('Cloud · Live').tap();
-    const cloud = page.getByRole('dialog', { name: 'Cloud workspace' });
+    await expect(page.locator('.sync-warning')).toHaveCount(0);
+    await button('More').tap();
+    await button('Project settings').tap();
+    const settings = page.getByRole('dialog', { name: 'Workspace settings' });
+    await expect(settings.getByLabel('Find a project')).toBeVisible();
+    await settings.getByRole('button', { name: 'Close', exact: true }).tap();
+    await button('Settings').tap();
+    const cloud = page.getByRole('dialog', { name: 'Workspace settings' });
     await fits(page, '.cloud-menu');
     await expect(cloud.getByLabel('Find a project')).toBeInViewport();
     await expect(button('Download open project')).toBeHidden();
@@ -288,7 +294,14 @@ test('review a shared plan and model, ask Wingman and open the MCP reply without
       page.locator('.wingman-message-view [role=status]'),
     ).toHaveCount(0);
     await capture('desktop');
-    await button('Cloud · Live').click();
+    await button('Project menu').click();
+    await page
+      .locator('.project-menu')
+      .getByText('Project settings', { exact: true })
+      .click();
+    await expect(cloud).toBeVisible();
+    await cloud.getByRole('button', { name: 'Close', exact: true }).click();
+    await button('Settings').click();
     await cloud.getByRole('button', { name: 'Close', exact: true }).focus();
     await page.keyboard.press('q');
     await cloud.getByRole('button', { name: 'Close', exact: true }).click();

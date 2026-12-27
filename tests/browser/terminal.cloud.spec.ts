@@ -129,14 +129,16 @@ test('an estimator approves a separate terminal and receives a real test greetin
       'Hello from your terminal AI',
     );
     const waiting = run('listen', '--after', '1', '--seconds', '20');
-    const status = page.locator('.wingman-status');
-    await expect(status).toHaveText('Listening');
+    const status = page.locator('.wingman');
+    await expect(status).toHaveAttribute('data-listening', 'true');
+    await expect(page.locator('.wingman-status')).toHaveCount(0);
+    await expect(page.locator('.wingman-route')).toHaveCount(0);
     await button('My AI chat').click();
     expect(await waiting).toMatchObject({ chatOnly: true });
-    await expect(status).toHaveText('AI chat');
+    await expect(button('My AI chat')).toHaveAttribute('aria-pressed', 'true');
     await expect(page.getByLabel('Message', { exact: true })).toBeHidden();
     await button('In Wingman').click();
-    await expect(status).toHaveText('Not listening');
+    await expect(status).toHaveAttribute('data-listening', 'false');
     await expect(button('Copy resume prompt')).toBeVisible();
   } finally {
     try {

@@ -4,7 +4,7 @@ Wingman gives a user and an external CLI participant a shared visual and a small
 
 ## Hosted conversation
 
-Choose **In Wingman** to talk next to your plans, or **My AI chat** to continue in your usual AI thread with the same project tools. **Listening** means a wait is open. An idle AI host cannot be woken by Bluewing. Use **Copy resume prompt** to restart listening in your original thread. See [terminal setup and conversation controls](terminal-ai.md#where-to-talk).
+Choose **In Wingman** to talk next to your plans, or **My AI chat** to continue in your usual AI thread with the same project tools. An idle AI host cannot be woken by Bluewing. Use **Copy resume prompt** to restart listening in your original thread. See [terminal setup and conversation controls](terminal-ai.md#where-to-talk).
 
 ## Desktop use
 
