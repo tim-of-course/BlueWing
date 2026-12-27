@@ -544,6 +544,14 @@ export class Application {
           : undefined;
       let branchTakeoffId = view?.takeoffId;
       const projectFor = (id?: string) => this.projectFor(id, view);
+      const sharedSession = () => {
+        const session = view?.session ?? this.session;
+        const id = view
+          ? (request.takeoffId ?? view.takeoffId)
+          : request.takeoffId || undefined;
+        if (session && id !== undefined) requireTakeoffIn(session, id);
+        return session;
+      };
       const calculationFor = (id: string) =>
         (view?.session ?? this.session)?.calculationFor(id);
       // Opening or creating a project chooses the project, so a guard left
@@ -653,19 +661,19 @@ export class Application {
           case 'sheet.naming.start':
           case 'sheet.naming.read':
           case 'sheet.naming.cancel': {
-            const project = projectFor(request.takeoffId);
-            if (!project) throw new Error('Open or create a project first');
+            const shared = sharedSession()?.sheets;
+            if (!shared) throw new Error('Open or create a project first');
             const ids = payload.sheetIds as string[] | undefined;
             if (ids && new Set(ids).size !== ids.length)
               throw new Error('Duplicate sheet IDs');
             const sheets = ids
               ? ids.map((id) => {
-                  const sheet = project.sheets[id];
-                  if (!sheet || !Object.hasOwn(project.sheets, id))
+                  const sheet = shared[id];
+                  if (!sheet || !Object.hasOwn(shared, id))
                     throw new Error(`Unknown sheet ${id}`);
                   return sheet;
                 })
-              : Object.values(project.sheets).sort(
+              : Object.values(shared).sort(
                   (a, b) => (a.order ?? a.pageIndex) - (b.order ?? b.pageIndex),
                 );
             if (request.name === 'sheet.naming.cancel') {
@@ -715,12 +723,12 @@ export class Application {
                   `Unknown command ${command}. Use bluewing help.`,
                 );
               data = found;
-            } else data = cliIntroduction(projectFor(request.takeoffId));
+            } else data = cliIntroduction(sharedSession()?.projectInfo ?? null);
             break;
           }
           case 'connect':
             data = cliIntroduction(
-              projectFor(request.takeoffId),
+              sharedSession()?.projectInfo ?? null,
               (payload.mode as ConversationMode | undefined) ?? 'chat',
             );
             break;
@@ -1386,7 +1394,7 @@ export class Application {
           native: this.native,
           development: import.meta.env.DEV,
           hardwareConcurrency: navigator.hardwareConcurrency,
-          sheetCount: Object.keys(this.project?.sheets ?? {}).length,
+          sheetCount: this.session?.sheetCount ?? 0,
           rendererVersion: PAGE_RENDERER_VERSION,
         });
         break;
