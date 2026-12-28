@@ -109,7 +109,7 @@ export function createWorkspace(
   }
   function rememberProject(path: string) {
     const paths = [
-      { path, name: app.project?.name ?? path },
+      { path, name: app.workspaceView()?.name ?? path },
       ...recentProjects().filter((item) => item.path !== path),
     ].slice(0, 10);
     setRecentProjects(paths);
@@ -214,7 +214,7 @@ export function createWorkspace(
     createSignal<CategoryFilter>(undefined);
   function setCategoryFilter(filter: CategoryFilter) {
     setCategoryFilterSignal(filter);
-    const current = app.project;
+    const current = app.workspaceView();
     const visible = visibleDrawingIds(current, visibility(), filter);
     setSelection((ids) => ids.filter((id) => visible.has(id)));
     if (current) {
@@ -232,7 +232,7 @@ export function createWorkspace(
     }
   }
   function revealCategory(id: string, view = visibility()) {
-    const current = app.project;
+    const current = app.workspaceView();
     if (
       current &&
       !geometryMatchesCategories(
@@ -273,7 +273,7 @@ export function createWorkspace(
   function changeVisibility(next: DrawingVisibility) {
     setVisibility(next);
     // A hidden selection must not reappear selected when its group is shown.
-    const current = app.project;
+    const current = app.workspaceView();
     const visible = visibleDrawingIds(current, next, categoryFilter());
     setSelection((ids) => ids.filter((id) => visible.has(id)));
     if (current) {
@@ -405,8 +405,7 @@ export function createWorkspace(
         (session ? app.activeTakeoffId : undefined) === publishedTakeoffId
       )
         return;
-      const current =
-        session?.workspaceView(app.activeTakeoffId ?? undefined) ?? null;
+      const current = app.workspaceView();
       publishedSession = session;
       publishedRevision = revision;
       const switchedTakeoff = publishedTakeoffId !== current?.takeoffId;
@@ -547,8 +546,8 @@ export function createWorkspace(
       }
     }
   }
-  function requireProject(): Project {
-    const current = app.project;
+  function requireProject(): Readonly<Project> {
+    const current = app.workspaceView();
     if (!current) throw new Error('Open or create a project first');
     return current;
   }
@@ -618,7 +617,7 @@ export function createWorkspace(
       });
     },
     restoreContext(context) {
-      const current = app.project;
+      const current = app.workspaceView();
       changeVisibility(context.visibility);
       setCategoryFilter(context.categories);
       setActiveSheetId(
@@ -682,20 +681,21 @@ export function createWorkspace(
       });
     },
     async exportConstruction(format, schedule) {
-      await run(() =>
-        writeOutput(
+      await run(() => {
+        const current = requireProject();
+        return writeOutput(
           app.native,
-          `${requireProject().name}-${requireProject().takeoffId ?? 'main'}-${schedule}.${format}`,
+          `${current.name}-${current.takeoffId ?? 'main'}-${schedule}.${format}`,
           new TextEncoder().encode(
             exportConstruction(
-              requireProject(),
+              current,
               format,
               schedule,
               app.calculate().model,
             ),
           ),
-        ),
-      );
+        );
+      });
     },
     native: app.native,
     library,
@@ -756,7 +756,7 @@ export function createWorkspace(
       !visibility().hiddenGroups[sheetId]?.includes(groupId),
     setGroupVisible,
     showGeometry(id, groupId) {
-      const geometry = app.project?.geometries[id];
+      const geometry = app.workspaceView()?.geometries[id];
       if (!geometry) return;
       const view = visibility();
       const revealedVisibility = {
@@ -777,7 +777,7 @@ export function createWorkspace(
       setSelection([id]);
     },
     showGeometries(ids, groupId) {
-      const current = app.project;
+      const current = app.workspaceView();
       if (!current) return null;
       const bySheet = new Map<string, string[]>();
       for (const id of new Set(ids)) {
@@ -927,13 +927,16 @@ export function createWorkspace(
       });
     },
     deleteSheet: (id) => command('sheet.delete', { id }),
-    reorderSheets: (ids) =>
-      batch(
+    reorderSheets(ids) {
+      if (!ids.length) return batch([]);
+      const { sheets } = requireProject();
+      return batch(
         ids.map((id, order) => ({
           name: 'sheet.put',
-          payload: { ...requireProject().sheets[id], order },
+          payload: { ...sheets[id], order },
         })),
-      ),
+      );
+    },
     redo: () => command('history.redo'),
     async addGeometry(kind, points, name, expected) {
       const sheetId = activeSheetId();

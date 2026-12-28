@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { createRoot } from 'solid-js';
 import { Application } from '../../src/app/application';
 import { dispatchCli } from '../../src/app/cli';
+import { createWorkspace } from '../../src/app/controller';
 import type { WingmanVisual } from '../../src/app/wingman-types';
 import { ProjectSession } from '../../src/core/session';
 import type { Project } from '../../src/core/types';
@@ -56,6 +58,32 @@ const nextTask = () =>
   new Promise<void>((resolve) => {
     setTimeout(resolve, 5);
   });
+
+void test('reordering 165 sheets reads no detached projects', async () => {
+  const project = importFixture();
+  const sheet = project.sheets.s;
+  assert.ok(sheet);
+  for (let i = 1; i < 165; i++) {
+    const id = `s${String(i)}`;
+    project.sheets[id] = { ...sheet, id, pageIndex: i };
+  }
+  const app = new Application(false);
+  const session = new ProjectSession(project);
+  app.session = session;
+  const { workspace, dispose } = createRoot((dispose) => ({
+    workspace: createWorkspace(app),
+    dispose,
+  }));
+  try {
+    const ids = Object.keys(project.sheets).reverse();
+    assert.equal(await copiesDuring(() => workspace.reorderSheets(ids)), 0);
+    const { sheets } = session.workspaceView();
+    for (const [order, id] of ids.entries())
+      assert.equal(sheets[id]?.order, order);
+  } finally {
+    dispose();
+  }
+});
 
 void test('scoped live CLI reads add no project copies and report the takeoff', async () => {
   const { session, cli } = fixture();
