@@ -780,7 +780,10 @@ test('the web uploader indexes only original bytes and reuses them across import
   ]);
   const uploads: string[] = [];
   page.on('request', (request) => {
-    if (request.method() === 'PUT' && request.url().includes('/assets/'))
+    if (
+      request.method() === 'PUT' &&
+      /\/assets\/[^/]+\/\d+$/.test(new URL(request.url()).pathname)
+    )
       uploads.push(request.url());
   });
   for (const attempt of [1, 2]) {
