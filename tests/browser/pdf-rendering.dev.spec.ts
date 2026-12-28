@@ -313,6 +313,8 @@ test('isolated PDFs seek, recover from failed reads and stop while blocked', asy
   page,
 }) => {
   const errors = await captureErrors(page);
+  // Chromium blocks Vite's reload socket on replayed pages.
+  await page.routeWebSocket('**', () => {});
   await page.route('**/*', async (route) => {
     const response = await route.fetch();
     await route.fulfill({
