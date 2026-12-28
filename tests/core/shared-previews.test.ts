@@ -46,7 +46,11 @@ class Decoder {
   }
   terminate() {}
 }
-const originals = { Worker: globalThis.Worker, fetch: globalThis.fetch };
+const originals = {
+  Worker: globalThis.Worker,
+  fetch: globalThis.fetch,
+  Image: globalThis.Image,
+};
 beforeEach(() => {
   globalThis.Worker = Decoder as unknown as typeof Worker;
 });
@@ -311,6 +315,60 @@ void test('switching projects drops waiting rows and protects the next first pag
   (await opening).release();
   await settle();
   assert.deepEqual(reads, [11]);
+});
+
+void test('a request left over from a closed project cannot hold the next one', async () => {
+  let settleOld!: () => void;
+  const images = new PageImages(
+    (sheet) =>
+      new Promise((_resolve, reject) => {
+        const fail = () => {
+          reject(new Error('Unreadable PDF'));
+        };
+        // The first project's worker ignores its cancellation for a while.
+        if (sheet.pageIndex === 3) settleOld = fail;
+        else setTimeout(fail, 5);
+      }),
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    { read: () => Promise.resolve(null), discard() {}, write: async () => {} },
+  );
+  const old = images.acquire(page);
+  await settle();
+  images.clear();
+  const opening = images.acquire({ ...page, pageIndex: 4 });
+  const turn = images.yieldToFirstPage(
+    { ...page, pageIndex: 11 },
+    new AbortController().signal,
+  );
+  await assert.rejects(opening);
+  await turn;
+  settleOld();
+  await assert.rejects(old);
+});
+
+void test('a row that leaves during its image decode does not stop later previews', async () => {
+  // Chromium leaves decode() pending after the source is removed.
+  const decodes = [new Promise<void>(() => undefined), Promise.resolve()];
+  globalThis.Image = class {
+    decode = () => decodes.shift();
+    removeAttribute() {}
+  } as unknown as typeof Image;
+  const [first, second] = [10, 11].map((pageIndex) => ({ ...page, pageIndex }));
+  assert.ok(first && second);
+  const thumbnails = new SheetThumbnails(
+    () => Promise.resolve(new Uint8Array([SHARED])),
+    () => undefined,
+  );
+  const wait = () => new Promise((resolve) => setTimeout(resolve, 80));
+  thumbnails.sync('project', [first]);
+  await wait();
+  thumbnails.sync('project', [second]);
+  await wait();
+  assert.ok(thumbnails.get(second)?.source);
+  thumbnails.clear();
 });
 
 void test('hovering any row loads it while the other rows wait', async () => {

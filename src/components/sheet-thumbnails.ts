@@ -133,7 +133,16 @@ export class SheetThumbnails {
       image = new Image();
       entry.image = image;
       image.src = source;
-      await image.decode();
+      // Chromium never settles a decode whose source is removed, and one
+      // abandoned row must not stop every later preview.
+      await Promise.race([
+        image.decode(),
+        new Promise((_resolve, reject) => {
+          abort.signal.addEventListener('abort', () => {
+            reject(new Error('Preview cancelled'));
+          });
+        }),
+      ]);
       abort.signal.throwIfAborted();
       if (!this.current(entry)) return;
       entry.source = source;

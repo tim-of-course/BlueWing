@@ -81,7 +81,7 @@ function firstPageLoad() {
   const ended = new Promise<void>((resolve) => {
     end = resolve;
   });
-  return { ended, end };
+  return { ended, end, users: 0 };
 }
 function waitFor<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
   signal?.throwIfAborted();
@@ -121,7 +121,7 @@ export class PageImages {
   private notBefore = 0;
   private epoch = 0;
   /** The project's first page is loading. Settles however that load ends. */
-  private firstPage: { ended: Promise<void>; end: () => void } | undefined;
+  private firstPage: ReturnType<typeof firstPageLoad> | undefined;
   private firstPageDone = false;
   private cancelScheduled: (() => void) | undefined;
   constructor(
@@ -314,11 +314,12 @@ export class PageImages {
         const value = use(cached);
         return value instanceof Promise ? await waitFor(value, signal) : value;
       }
-      const epoch = this.epoch;
       if (foreground) {
         this.foreground++;
         if (!this.firstPageDone) this.firstPage ??= firstPageLoad();
       }
+      const firstPage = foreground ? this.firstPage : undefined;
+      if (firstPage) firstPage.users++;
       const job = this.job(sheet, dimension, false);
       try {
         job.users++;
@@ -335,7 +336,8 @@ export class PageImages {
           job.foregroundUsers--;
           this.foreground--;
           // Opening another page before the first is sharp extends the wait.
-          if (epoch === this.epoch && !this.foreground) this.endFirstPage();
+          if (firstPage && !--firstPage.users && firstPage === this.firstPage)
+            this.endFirstPage();
         }
         if (!job.users && !job.background && !job.done) job.abort.abort();
         this.finish(key, job);
