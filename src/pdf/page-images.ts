@@ -8,16 +8,24 @@ import {
   displayDimension,
   pageImageDimension,
   PAGE_PREVIEW_DIMENSION,
+  PAGE_RENDERER_VERSION,
 } from './image-resolution';
 
-export { pageImageDimension, PAGE_PREVIEW_DIMENSION };
-export const PAGE_RENDERER_VERSION =
-  'pdfium-embedpdf-3.0.0-next.15-worker-v1-200dpi';
+export { pageImageDimension, PAGE_PREVIEW_DIMENSION, PAGE_RENDERER_VERSION };
 export interface PageImageStore {
   read(key: string): Promise<Uint8Array | null>;
   write(key: string, bytes: Uint8Array): Promise<void>;
   exists(key: string): Promise<boolean>;
 }
+/** Placeholders from a project's other editors. They may be absent, late or
+ * wrong, so only the 640-pixel preview uses them and a local render replaces it. */
+export interface SharedPreviews {
+  read(sheet: Sheet): Promise<Uint8Array | null>;
+  /** Unreadable bytes. Let the next local render replace them. */
+  discard(sheet: Sheet): void;
+  write(sheet: Sheet, bytes: Uint8Array): Promise<void>;
+}
+const SHARED_PREVIEW_WAIT = 5_000;
 type RenderPage = (
   sheet: Sheet,
   dimension: number,
@@ -112,6 +120,7 @@ export class PageImages {
     private readonly memoryBytes = 512 * 1024 * 1024,
     private readonly previewBytes = 32 * 1024 * 1024,
     private readonly recorder?: PerformanceRecorder,
+    private readonly shared?: SharedPreviews,
   ) {}
 
   subscribe(listener: () => void) {
@@ -461,6 +470,10 @@ export class PageImages {
         }
       }
       if (fullKey !== key) {
+        const shared =
+          this.shared &&
+          (await this.sharedPreview(this.shared, sheet, key, job));
+        if (shared) return { entry: shared };
         // Cold thumbnails use the master render too. They neither defer nor
         // block preparation, and a selected-page viewer can promote this work.
         const fullJob = this.job(sheet, pageImageDimension(sheet), true);
@@ -530,9 +543,62 @@ export class PageImages {
       job.resources.push(previewResource);
       this.put(previewKey, preview, job.background && !job.foregroundUsers);
       saves.push(preview.saved);
+      if (this.shared && dimension === pageImageDimension(sheet))
+        void previewResource.bytes
+          .then((bytes) => this.shared?.write(sheet, bytes))
+          .catch(() => {
+            /* Another editor can still render this page. */
+          });
     }
     job.saved = Promise.all(saves).then((results) => results.every(Boolean));
     return { entry, ...(preview ? { preview } : {}) };
+  }
+  private async sharedPreview(
+    shared: SharedPreviews,
+    sheet: Sheet,
+    key: string,
+    job: ImageJob,
+  ) {
+    const signal = job.abort.signal;
+    let received = false;
+    try {
+      const bytes = await waitFor(
+        shared.read(sheet),
+        AbortSignal.any([signal, AbortSignal.timeout(SHARED_PREVIEW_WAIT)]),
+      );
+      if (!bytes) return;
+      received = true;
+      const result = await this.previewDecoder.decode(
+        bytes,
+        size(sheet, PAGE_PREVIEW_DIMENSION),
+        signal,
+      );
+      const resource = new RasterResource(
+        result.bitmap,
+        Promise.resolve(result.bytes),
+      );
+      job.resources.push(resource);
+      signal.throwIfAborted();
+      // This device may have finished its own render in the meantime.
+      const local = this.images.get(key);
+      if (local) {
+        local.resource.retain();
+        job.resources.push(local.resource);
+        return local;
+      }
+      const entry = {
+        resource,
+        preview: true,
+        saved: this.save(key, resource),
+      };
+      this.put(key, entry, job.background && !job.foregroundUsers);
+      job.saved = entry.saved;
+      return entry;
+    } catch {
+      signal.throwIfAborted();
+      if (received) shared.discard(sheet);
+      return;
+    }
   }
   private async thumbnail(sheet: Sheet, job: ImageJob, bytes: Uint8Array) {
     const signal = job.abort.signal;

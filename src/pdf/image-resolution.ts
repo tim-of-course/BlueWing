@@ -1,3 +1,5 @@
+export const PAGE_RENDERER_VERSION =
+  'pdfium-embedpdf-3.0.0-next.15-worker-v1-200dpi';
 export const PAGE_IMAGE_DPI = 200;
 export const PAGE_PREVIEW_DIMENSION = 640;
 

@@ -240,6 +240,7 @@ export class Application {
       undefined,
       undefined,
       this.performance,
+      cloud?.previews,
     );
   }
   get project(): Project | null {
