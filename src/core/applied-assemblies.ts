@@ -89,9 +89,24 @@ export function materialSettings(
 export function resolveConstruction(
   project: Project,
   mode: 'detached' | 'read' = 'detached',
-  include?: (id: string, geometryId: string) => boolean,
 ): ConstructionData {
-  // Read mode borrows the context. Never mutate or return borrowed data.
+  return {
+    ...structuredClone(project.construction ?? emptyConstructionContext()),
+    ...resolveApplications(project, undefined, mode),
+  };
+}
+
+/**
+ * Results never refer to the project's own records, so writing to one cannot
+ * change the project. Validation only reads the applications, so read mode lets
+ * those of one assignment share a copy of its nested settings. Editing and
+ * export get independently mutable records.
+ */
+export function resolveApplications(
+  project: Project,
+  include?: (id: string, geometryId: string) => boolean,
+  mode: 'detached' | 'read' = 'read',
+): Required<Omit<ConstructionData, keyof ConstructionContext>> {
   // Even a selective lookup must reject duplicate IDs in draft order.
   const seen = include
     ? {
@@ -113,9 +128,7 @@ export function resolveConstruction(
     mode === 'read' && overrides === undefined
       ? defaults
       : mergeMaterialSettings(defaults, overrides);
-  const context = project.construction ?? emptyConstructionContext();
-  const result: Required<ConstructionData> = {
-    ...(mode === 'read' ? context : structuredClone(context)),
+  const result: ReturnType<typeof resolveApplications> = {
     walls: {},
     ceilings: {},
     materials: {},
@@ -200,7 +213,7 @@ export function readApplication(
   kind: 'wall' | 'ceiling',
   id: string,
 ) {
-  const data = resolveConstruction(project, 'read', (item) => item === id);
+  const data = resolveApplications(project, (item) => item === id);
   return kind === 'wall' ? data.walls[id] : data.ceilings[id];
 }
 
@@ -336,7 +349,7 @@ export function deleteAppliedMaterial(
 ): void {
   const walls =
     deleteOpenings && kind === 'wall'
-      ? resolveConstruction(project, 'read').walls
+      ? resolveApplications(project).walls
       : undefined;
   const item = walls ? walls[id] : readApplication(project, kind, id);
   if (!item?.assignmentId) throw new Error(`${kind} not found`);
