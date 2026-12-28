@@ -21,6 +21,27 @@ export function calculateSnapshot(project: Project): CalculationSnapshot {
   return freeze(calculateProject(project));
 }
 
+/** Equal values in the same key order, which decides the order of results. */
+function identical(a: unknown, b: unknown): boolean {
+  if (Object.is(a, b)) return true;
+  if (!a || !b || typeof a !== 'object' || typeof b !== 'object') return false;
+  if (Array.isArray(a) !== Array.isArray(b)) return false;
+  const left = Object.entries(a);
+  const right = Object.entries(b);
+  return (
+    left.length === right.length &&
+    left.every(([key, value], index) => {
+      const other = right[index];
+      return key === other?.[0] && identical(value, other[1]);
+    })
+  );
+}
+
+/** Whether two projects must calculate alike. Only the revision may differ. */
+export function sameCalculationInput(a: Project, b: Project): boolean {
+  return identical({ ...a, revision: 0 }, { ...b, revision: 0 });
+}
+
 function sameExcept(
   previous: object | undefined,
   next: object,
