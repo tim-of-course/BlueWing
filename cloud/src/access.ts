@@ -255,8 +255,9 @@ async function directory(env: Env, actor: Actor): Promise<Directory> {
     )
       .bind(actor.id)
       .all<Connection>(),
+    // Bind the organization in the view too, or SQLite totals every file.
     env.DIRECTORY.prepare(
-      `SELECT o.storage_limit AS "limit",(SELECT COALESCE(sum(bytes),0) FROM stored_bytes WHERE org_id=o.id) AS bytes FROM organizations o WHERE o.id=?`,
+      `SELECT o.storage_limit AS "limit",(SELECT COALESCE(sum(bytes),0) FROM stored_bytes WHERE org_id=?1) AS bytes FROM organizations o WHERE o.id=?1`,
     )
       .bind(actor.orgId)
       .first<Directory['storage']>(),

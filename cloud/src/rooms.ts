@@ -422,8 +422,9 @@ export class ProjectRoom extends DurableObject<Env> {
         ids.add(id(value.assetId, 'source ID'));
     }
     if (!ids.size) return;
+    // +ready keeps SQLite on the project key, not the index of all ready files.
     const rows = await this.env.DIRECTORY.prepare(
-      'SELECT id FROM assets WHERE project_id=? AND ready=1',
+      'SELECT id FROM assets WHERE project_id=? AND +ready=1',
     )
       .bind(projectId)
       .all<{ id: string }>();

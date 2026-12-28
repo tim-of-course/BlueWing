@@ -206,9 +206,10 @@ export async function sourceProjects(env: Env, projectId: string, jobs: Job[]) {
     if (task.kind !== 'calculate' && task.mode !== 'takeoff')
       ids.add(task.sheet.assetId);
   if (!ids.size) return;
+  // +ready keeps SQLite on the project key, not the index of all ready files.
   const files = await env.DIRECTORY.prepare(
     `SELECT id,COALESCE(source_project_id,project_id) AS project,COALESCE(source_asset_id,id) AS asset FROM assets
-     WHERE project_id=? AND ready=1 AND id IN (SELECT value FROM json_each(?))`,
+     WHERE project_id=? AND +ready=1 AND id IN (SELECT value FROM json_each(?))`,
   )
     .bind(projectId, JSON.stringify([...ids]))
     .all<{ id: string; project: string; asset: string }>();
