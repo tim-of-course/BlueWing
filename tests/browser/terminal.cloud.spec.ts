@@ -1,4 +1,5 @@
 import { expect, test } from '@playwright/test';
+import { accessKey } from './access-key';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
@@ -37,9 +38,7 @@ test('an estimator approves a separate terminal and receives a real test greetin
     const key = String(baseURL).startsWith('https:')
       ? 'output/test-owner.txt'
       : 'output/local-owner.txt';
-    await page
-      .getByLabel('Personal access key')
-      .fill((await readFile(key, 'utf8')).trim());
+    await (await accessKey(page)).fill((await readFile(key, 'utf8')).trim());
     await button('Sign in').click();
     await page.getByRole('button', { name: /Start with Wingman/ }).click();
     const dialog = page.getByRole('dialog', { name: 'Set up Wingman' });

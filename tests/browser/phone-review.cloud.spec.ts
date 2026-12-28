@@ -1,5 +1,6 @@
 import { readFile } from 'node:fs/promises';
 import { expect, test } from '@playwright/test';
+import { accessKey } from './access-key';
 import { withReviewProject } from '../../cloud/tests/review-project.mjs';
 import { workspaceTab } from './workspace-actions';
 import { camera, fits, tapPlan, touchInput } from './review-actions';
@@ -31,9 +32,7 @@ test('review a shared plan and model, ask Wingman and open the MCP reply without
       : 'output/local-owner.txt';
     await page.setViewportSize({ width: 390, height: 844 });
     await page.goto('/?project=' + projectId);
-    await page
-      .getByLabel('Personal access key')
-      .fill((await readFile(path, 'utf8')).trim());
+    await (await accessKey(page)).fill((await readFile(path, 'utf8')).trim());
     await button('Sign in').tap();
     const canvas = page.getByLabel('Drawing canvas', { exact: true });
     const picker = button('Choose sheet and takeoff');
