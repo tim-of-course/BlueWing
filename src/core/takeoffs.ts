@@ -217,11 +217,24 @@ const definitions: TakeoffExample[] = [
   ],
   [
     'takeoff.inspect',
-    'Read the selected takeoff’s records. Set envelope takeoffId to inspect a different takeoff.',
-    {},
+    'Read the selected takeoff’s records. Set envelope takeoffId to inspect a different takeoff. An empty payload returns every record in full.',
+    {
+      compact: {
+        type: 'boolean',
+        description:
+          'List sheets, groups, assemblies and assignments with geometryCount in place of drawings. Omits openings, levels, placements and review.',
+      },
+      sheetIds: {
+        type: 'array',
+        items: str,
+        minItems: 1,
+        description:
+          'Return only these sheets and their drawings, plus each group’s members on them as sheetGeometryIds.',
+      },
+    },
     [],
     false,
-    {},
+    { compact: true },
   ],
   [
     'takeoff.create',
@@ -295,6 +308,95 @@ export const takeoffCommands: CommandDefinition[] = definitions.map(
     examples: [{ name, payload }],
   }),
 );
+
+export function inspectTakeoff(
+  project: Project,
+  { compact, sheetIds }: { compact?: boolean; sheetIds?: string[] } = {},
+) {
+  const { id: projectId, revision } = project;
+  const takeoff = project.takeoffs[project.takeoffId ?? mainId(project)];
+  if (!compact && !sheetIds)
+    return {
+      projectId,
+      revision,
+      takeoff,
+      sheets: project.sheets,
+      geometries: project.geometries,
+      groups: project.groups,
+      recipes: project.recipes,
+      assignments: project.assignments,
+      construction: project.construction,
+      review: project.review,
+    };
+  const counts = new Map(
+    (sheetIds ?? Object.keys(project.sheets)).map((id) => {
+      if (!Object.hasOwn(project.sheets, id))
+        throw new Error(`Unknown sheet ${id}`);
+      return [id, 0];
+    }),
+  );
+  const geometries: Project['geometries'] = {};
+  for (const geometry of Object.values(project.geometries)) {
+    const count = counts.get(geometry.sheetId);
+    if (count === undefined) continue;
+    counts.set(geometry.sheetId, count + 1);
+    geometries[geometry.id] = geometry;
+  }
+  const groups = Object.values(project.groups).flatMap(
+    ({ geometryIds, ...group }) => {
+      const members = geometryIds.filter((id) => Object.hasOwn(geometries, id));
+      if (sheetIds && !members.length) return [];
+      return {
+        ...group,
+        geometryCount: geometryIds.length,
+        ...(sheetIds ? { sheetGeometryIds: members } : {}),
+      };
+    },
+  );
+  const identity = {
+    projectId,
+    revision,
+    takeoff: takeoff && {
+      id: takeoff.id,
+      name: takeoff.name,
+      kind: takeoff.kind,
+    },
+  };
+  if (!compact)
+    return {
+      ...identity,
+      sheets: [...counts.keys()].map((id) => project.sheets[id]),
+      geometries: Object.values(geometries),
+      groups,
+    };
+  return {
+    ...identity,
+    sheets: [...counts].map(([id, geometryCount]) => ({
+      id,
+      name: project.sheets[id]?.name,
+      calibration: project.sheets[id]?.calibration,
+      geometryCount,
+    })),
+    groups,
+    recipes: Object.values(project.recipes).map(
+      ({ id, name, category, geometryKinds }) => ({
+        id,
+        name,
+        category,
+        geometryKinds,
+      }),
+    ),
+    assignments: Object.values(project.assignments).map(
+      ({ geometryInputs, geometryDetails, ...assignment }) => ({
+        ...assignment,
+        geometryOverrideCount: new Set([
+          ...Object.keys(geometryInputs ?? {}),
+          ...Object.keys(geometryDetails ?? {}),
+        ]).size,
+      }),
+    ),
+  };
+}
 
 export function manageTakeoff(project: Project, call: CommandCall): unknown {
   const p = (call.payload ?? {}) as Record<string, unknown>;

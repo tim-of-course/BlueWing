@@ -53,6 +53,23 @@ Start with `bluewing quantities.inspect '{"payload":{"compact":true}}'`. Each ou
 
 For source contributions, run `bluewing quantities.inspect '{"payload":{"filter":{"outputId":"ID"}}}'` on the same takeoff and branch at the same revision. If an ID repeats, include the row’s `quantityKey` in `filter` to select one row. Only `outputs` is filtered. An empty payload returns all outputs with full sources.
 
+`takeoff.inspect`, `pieces.inspect` and `construction.inspect` follow the same rule: an empty payload returns everything, and options return less.
+
+```sh
+bluewing takeoff.inspect '{"payload":{"compact":true}}'
+bluewing takeoff.inspect '{"payload":{"sheetIds":["SHEET_ID"]}}'
+bluewing pieces.inspect '{"payload":{"compact":true}}'
+bluewing pieces.inspect '{"projectId":"PROJECT_ID","expectedRevision":12,"payload":{"filter":{"geometryId":"ID"},"offset":50}}'
+bluewing construction.inspect '{"payload":{"compact":true}}'
+bluewing construction.inspect '{"payload":{"geometryIds":["ID"]}}'
+```
+
+- `takeoff.inspect` compact lists sheets, groups, assemblies and assignments with drawing counts. `sheetIds` returns the drawings on those sheets.
+- `pieces.inspect` returns an array for an empty payload. With any option it returns `total`, `nextOffset` and `rows`, 50 rows at a time (`limit` up to 150). Compact rows total the pieces for each output, material and role. `filter` accepts `outputId`, `materialId`, `role`, `assignmentId` and `geometryId`. `diagnostic` covers only that drawing; use compact quantity inspection for problems with the whole order.
+- `construction.inspect` compact returns counts, purchases and diagnostics grouped by code. `geometryIds` returns the pieces, surfaces, diagnostics and applications for those drawings. Purchases stay takeoff-wide.
+
+When paging, send `projectId` and `expectedRevision` with each request. An edit between pages then returns `PROJECT_CONFLICT` instead of a mixed list.
+
 `quantities.export` returns CSV or JSON text in `data`; the UI export buttons save that same calculation. Invalid calculations mark affected totals incomplete.
 
 For the selected takeoff, inspection also returns `data.sourceCoverage` with five lists, each with a `count` and `items`. The four drawing lists are `ungroupedGeometry`, `geometryInUnassignedGroups`, `geometryWithIncompatibleRecipes`, and `geometryWithoutOutputOrDiagnostic`. Each item includes its geometry ID, current name, sheet ID, and kind. The separate `assignmentsWithEmptyGroups` list identifies each assignment, group, and recipe. These advisories are for inspection only and leave totals, completeness, and exports unchanged.
@@ -265,7 +282,7 @@ For example, after importing the `ceiling-grid-2x2` starter and drawing an area,
 
 ```sh
 bluewing ceiling.fromAssembly '{"projectId":"PROJECT_ID","expectedRevision":12,"payload":{"assemblyId":"PROJECT_CEILING_ID","geometryId":"ROOM_AREA_ID","id":"room-ceiling"}}'
-bluewing construction.inspect
+bluewing construction.inspect '{"payload":{"compact":true}}'
 bluewing quantities.inspect '{"payload":{"compact":true}}'
 ```
 

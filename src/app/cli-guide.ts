@@ -66,7 +66,8 @@ export function cliIntroduction(
       : 'Open or create a project in Bluewing to begin.',
     skill:
       'Before any takeoff or estimating work, run estimating.skill and follow it. It holds our scopes, takeoff standards, and handoff document.',
-    quantities: 'Start with quantities.inspect {"payload":{"compact":true}}.',
+    reads:
+      'Use {"payload":{"compact":true}} with takeoff, quantities, pieces and construction.inspect.',
     parallelAgents:
       'For parallel or sub-agent work, each agent runs branch.start {name} and adds "branch":"<name>" to every later request. Branch edits stay private until branch.merge.',
     workflows: {
