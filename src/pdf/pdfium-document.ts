@@ -16,6 +16,7 @@ import {
 } from './vector-lines';
 import {
   pdfTitleBlockBounds,
+  searchLetters,
   titleBlockRegion,
   TITLE_TEXT_LIMIT,
   toSheetBounds,
@@ -660,9 +661,33 @@ export class PdfiumDocument {
         region,
         characterCount: count,
         truncated: count > limit,
+        ...(count <= limit &&
+        region.x === 0 &&
+        region.y === 0 &&
+        region.width === sheet.width &&
+        region.height === sheet.height &&
+        searchLetters(value) === searchLetters(this.searchedText(text))
+          ? { searchable: true as const }
+          : {}),
       };
     } finally {
       if (memory) memoryAccess.free(memory);
+    }
+  }
+
+  // Bounded text omits characters outside the page or with an empty box.
+  // A search still reads them, so compare with the buffer it uses.
+  private searchedText(text: Ptr) {
+    const { fn, mem } = this.runtime;
+    const count = fn.FPDFText_CountChars(text);
+    const buffer = this.allocate((count + 1) * 4);
+    try {
+      const copied = fn.FPDFText_GetText(text, 0, count, buffer);
+      return new TextDecoder('utf-16le').decode(
+        mem.readBytes(buffer, copied * 2),
+      );
+    } finally {
+      mem.free(buffer);
     }
   }
 

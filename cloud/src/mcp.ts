@@ -49,6 +49,8 @@ import {
   type Computed,
   sourceProjects,
   wholePage,
+  savedPage,
+  fromPageText,
   type ExtractedPage,
   type PageLookup,
 } from './compute';
@@ -494,7 +496,7 @@ function createServer(
       const keys = new Map<Job, PageLookup>();
       if (args.compute !== 'device' && args.compute !== 'team') {
         for (const job of jobs) {
-          const key = wholePage(job.task);
+          const key = savedPage(job.task);
           if (key) keys.set(job, key);
         }
       }
@@ -508,7 +510,8 @@ function createServer(
         let i = 0;
         for (const job of keys.keys()) {
           const row = rows[i++];
-          if (row) hits.set(job, { source: 'cache', bytes: row });
+          const bytes = row && fromPageText(job.task, row);
+          if (bytes) hits.set(job, { source: 'cache', bytes });
         }
         if (tryBatch && batches) {
           const responses = await tryTextPages(
@@ -541,7 +544,7 @@ function createServer(
             sources,
           );
           routes.push(result.source);
-          const key = keys.get(job);
+          const key = wholePage(job.task) && keys.get(job);
           if (key && (result.source === 'cloud' || result.source === 'cache'))
             extracted.push({ ...key, bytes: result.bytes });
           return result;
