@@ -22,6 +22,30 @@ async function openPhone(page: Page) {
   ).toHaveAttribute('aria-busy', 'false');
 }
 
+test('review skips navigator rows and keeps a pending sheet rename in the editor', async ({
+  page,
+}) => {
+  const errors = await captureErrors(page);
+  await startWingmanProject(page, true);
+  const row = page.locator('.sheet-row');
+  await row.click({ button: 'right' });
+  await page.getByRole('menuitem', { name: /Rename sheet/ }).click();
+  const name = page.getByLabel('Sheet name', { exact: true });
+  await name.fill('A2 Floor plan');
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect(name).toBeVisible();
+  await expect(name).toHaveValue('A2 Floor plan');
+  await page.getByRole('button', { name: 'Save sheet' }).tap();
+  await expect(row).toContainText('A2 Floor plan');
+  await projectMenu(page).tap();
+  await page.getByRole('button', { name: 'Return to review' }).tap();
+  await expect(row).toHaveCount(0);
+  await page.getByRole('button', { name: 'More', exact: true }).tap();
+  await page.getByRole('button', { name: 'Open full editor' }).tap();
+  await expect(row).toContainText('A2 Floor plan');
+  expect(errors).toEqual([]);
+});
+
 test('mobile review keeps edits behind More and respects desktop panels and unfinished work', async ({
   page,
 }) => {

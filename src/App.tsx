@@ -903,30 +903,35 @@ export default function App(props: {
             pinPanel('sheets', value);
           }}
         >
-          <SheetNavigator
-            controller={controller}
-            disabled={
-              draft() ||
-              inspectorDraft() ||
-              selectionDraft() ||
-              controller.busy()
-            }
-            onError={setError}
-            onDraftChange={setSheetDraft}
-            onSetScale={openScale}
-            onAutoName={() => {
-              setSheetNamesDialog({
-                sheets: Object.values(controller.project()?.sheets ?? {}).sort(
-                  (a, b) => (a.order ?? a.pageIndex) - (b.order ?? b.pageIndex),
-                ),
-                expected: controller.observe(),
-              });
-            }}
-            onInspect={() => {
-              setTool('select');
-              requestInspector();
-            }}
-          />
+          <Show when={!reviewing()}>
+            <SheetNavigator
+              controller={controller}
+              disabled={
+                draft() ||
+                inspectorDraft() ||
+                selectionDraft() ||
+                controller.busy()
+              }
+              onError={setError}
+              onDraftChange={setSheetDraft}
+              onSetScale={openScale}
+              onAutoName={() => {
+                setSheetNamesDialog({
+                  sheets: Object.values(
+                    controller.project()?.sheets ?? {},
+                  ).sort(
+                    (a, b) =>
+                      (a.order ?? a.pageIndex) - (b.order ?? b.pageIndex),
+                  ),
+                  expected: controller.observe(),
+                });
+              }}
+              onInspect={() => {
+                setTool('select');
+                requestInspector();
+              }}
+            />
+          </Show>
         </WorkspacePanel>
         <main class="main-workspace" inert={chatOpen()}>
           <Show
