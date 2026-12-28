@@ -76,7 +76,7 @@ export default function ReviewPanel(props: {
   let corner: { x: number; y: number } | undefined;
   const construction = createMemo(() => {
     const project = props.controller.project();
-    return project ? resolveConstruction(project) : undefined;
+    return project ? resolveConstruction(project, 'read') : undefined;
   });
   const review = createMemo(() => {
     const project = props.controller.project();
