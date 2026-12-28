@@ -2,6 +2,7 @@ import { frame, type Job, type ModelUpdate } from './jobs';
 import { surveyMetadata } from './survey';
 import type { JobSource } from './protocol';
 import { readModelImage } from './model-packet';
+import type { PageText } from '../pdf/page-text';
 import { jpegSize, validJpeg } from './jpeg';
 
 export type OutputBlock =
@@ -255,7 +256,10 @@ export async function formatJobs<T extends Job | ModelUpdate>(
         } else if (task.kind === 'text' && task.needle) {
           const { hasText, more, matches } = data as Record<string, unknown>;
           hits.push({ sheetId: task.sheet.id, source, hasText, more, matches });
-        } else content.push(text({ ...meta, ...input.review, data }));
+        } else {
+          if (task.kind === 'text') delete (data as PageText).searchable;
+          content.push(text({ ...meta, ...input.review, data }));
+        }
       }
     }
   }

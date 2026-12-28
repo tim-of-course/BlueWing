@@ -34,6 +34,21 @@ export interface PageText {
   region: { x: number; y: number; width: number; height: number };
   characterCount: number;
   truncated: boolean;
+  /** This whole-page text holds every character a search would read. */
+  searchable?: true;
+}
+
+/** PDFium matches words exactly, ignoring case and the whitespace between
+ * them. Letters and digits survive its line-break hyphens and joined lines. */
+export function searchLetters(value: string) {
+  return value.toLowerCase().replace(/[^a-z0-9]/g, '');
+}
+/** True only if a PDFium search for this phrase cannot match the page. */
+export function rulesOut(page: PageText, needle: string) {
+  // PDFium lets a phrase with a leading space match words that are far apart.
+  if (!page.searchable || !page.text || /^\s/.test(needle)) return false;
+  const letters = searchLetters(needle);
+  return !!letters && !searchLetters(page.text).includes(letters);
 }
 
 /** Same visually bottom-right quarter used by the previous page-naming tool. */

@@ -123,6 +123,25 @@ try {
   assert.equal(last.next, null);
   assert.equal(last.matches[0].sheetId, 'notes');
   assert.deepEqual(last.sources, { cache: 1 });
+  // Complete page text can rule out a phrase. A scan or a page with more text
+  // than was kept still needs its own search.
+  const find = async (needle) => {
+    const { sheets } = await call(client, 'sheet_find', {
+      projectId,
+      sheetIds: [sheetId, 'photo', 'notes'],
+      needle,
+    });
+    return sheets.map((s) => [s.source, s.hasText, s.matches.length]);
+  };
+  assert.deepEqual(await find('kitchen'), [
+    ['cache', true, 0],
+    ['cloud', false, 0],
+    ['cloud', true, 0],
+  ]);
+  assert.deepEqual((await find('typical  PARTITION'))[0], ['cloud', true, 1]);
+  const whole = await call(client, 'sheet_text', { projectId, sheetId });
+  assert.equal(whole.source, 'cache');
+  assert.equal('searchable' in whole.data, false);
   const region = { sheetId, maxDimension: 1536 };
   const render = (regions) =>
     call(client, 'sheet_render', { projectId, compute: 'cloud', regions });

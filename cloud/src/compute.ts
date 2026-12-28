@@ -9,6 +9,11 @@ import { cacheable, renderIdentity } from '../../src/cloud/pdf-task';
 import { validJpeg } from '../../src/cloud/jpeg';
 import { readModelImage } from '../../src/cloud/model-packet';
 import {
+  rulesOut,
+  type PageMatches,
+  type PageText,
+} from '../../src/pdf/page-text';
+import {
   hash,
   objectKey,
   diagnostic,
@@ -23,12 +28,18 @@ import { attempt, unwrap, type Outcome } from './ledger';
 import { directoryKey } from './pdf-index';
 import { reserve } from './allowance';
 const engineVersion = 'pdfium-3';
+// Page text saved by earlier renderers does not say if a search can use it.
+const textVersion = engineVersion + '-searchable';
 export type PageLookup = { id: string; version: string };
 export type ExtractedPage = PageLookup & { bytes: ArrayBuffer };
 // These are the only PDF results worth keeping with the project. A search
 // over many sheets should be one local read batch, not one R2 request per page.
 export function wholePage(task: ComputeTask): PageLookup | undefined {
-  if (task.kind !== 'text' || task.needle || task.titleBlock) return;
+  if (task.kind === 'text' && !task.needle) return savedPage(task);
+}
+/** Where a page's text is kept, for its own readers and to skip a phrase. */
+export function savedPage(task: ComputeTask): PageLookup | undefined {
+  if (task.kind !== 'text' || task.titleBlock) return;
   const { sheet, bounds } = task;
   if (
     bounds.x !== 0 ||
@@ -40,7 +51,7 @@ export function wholePage(task: ComputeTask): PageLookup | undefined {
   return {
     id: sheet.id,
     version: JSON.stringify([
-      engineVersion,
+      textVersion,
       sheet.assetId,
       sheet.pageIndex,
       sheet.width,
@@ -49,6 +60,15 @@ export function wholePage(task: ComputeTask): PageLookup | undefined {
       sheet.pdfToPage,
     ]),
   };
+}
+/** Answer a job from saved page text. A phrase needs its own search unless
+ * the text proves that the search would find nothing. */
+export function fromPageText(task: ComputeTask, saved: ArrayBuffer) {
+  if (task.kind !== 'text' || !task.needle) return saved;
+  const page = JSON.parse(new TextDecoder().decode(saved)) as PageText;
+  if (!rulesOut(page, task.needle)) return;
+  const none: PageMatches = { hasText: true, more: false, matches: [] };
+  return new TextEncoder().encode(JSON.stringify(none)).buffer;
 }
 type Provenance = 'helper' | 'web' | 'cloud' | 'cache' | 'team';
 export interface Computed {
