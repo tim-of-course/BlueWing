@@ -453,9 +453,37 @@ function restore(
   return next;
 }
 
+/**
+ * Many commands copy the whole project. Point the records a branch did not
+ * change back at the frozen originals, so it keeps only its own edits.
+ */
+function shareRecords(
+  next: Project,
+  original: Project,
+  changes: Changes = changesBetween(original, next),
+) {
+  for (const collection of collections) {
+    const records: Record<string, Entity> = next[collection];
+    const originals: Record<string, Entity> = original[collection];
+    // Takeoffs list their construction and review changes separately.
+    if (collection === 'takeoffs' || records === originals) continue;
+    const changed = new Set(
+      changes.records
+        .filter((change) => change.collection === collection)
+        .map((change) => change.id),
+    );
+    for (const id of Object.keys(records)) {
+      const record = Object.hasOwn(originals, id) && originals[id];
+      if (record && !changed.has(id)) records[id] = record;
+    }
+  }
+}
+
 const branchNamePattern = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
-/** Branches beyond this many are written to their checkpoints and unloaded. */
+/** Branches beyond this many are unloaded. */
 const loadedBranchLimit = 16;
+/** Only this many recently used branches can hold edits not yet checkpointed. */
+const unsavedBranchLimit = 8;
 const branchHead = Symbol('branch head');
 const branchLimit = 50;
 const checkpointEdits = 10;
@@ -791,6 +819,7 @@ export class ProjectSession {
   #changeListeners = new Set<() => void>();
   readonly #persistence: PersistencePort;
   readonly #historyLimit: number;
+  readonly #isBranch: boolean;
 
   constructor(
     project: Project,
@@ -815,6 +844,7 @@ export class ProjectSession {
     if (validate) rememberGeometry(this.#project);
     this.#persistence = persistence;
     this.#historyLimit = historyLimit;
+    this.#isBranch = validation === branchHead;
   }
 
   /** Internal UI snapshot. Public readers receive detached projects. */
@@ -1508,6 +1538,7 @@ export class ProjectSession {
     branches?: BranchWrite[],
   ): Promise<void> {
     next.revision = this.#project.revision + 1;
+    if (this.#isBranch && changes) shareRecords(next, this.#project, changes);
     freeze(next);
     if (this.#persistence !== memory) {
       // Keep accepted state and history isolated from the adapter.
@@ -1667,13 +1698,12 @@ export class ProjectSession {
         head.#takeoffCalculations.clear();
       }
     }
-    if (except.loaded) return;
-    while (loaded.length >= loadedBranchLimit) {
-      const victim = loaded.pop();
-      if (!victim) break;
+    for (const [index, other] of loaded.entries()) {
+      if (index < unsavedBranchLimit - 1) continue;
       try {
-        if (!victim.stored || victim.unsaved) await this.#checkpoint(victim);
-        victim.loaded = undefined;
+        if (!other.stored || other.unsaved) await this.#checkpoint(other);
+        if (!except.loaded && index >= loadedBranchLimit - 1)
+          other.loaded = undefined;
       } catch {
         /* Keep it in memory; its edits are not saved anywhere else. */
       }
@@ -1705,6 +1735,7 @@ export class ProjectSession {
     } catch (error) {
       problem = `This branch does not fit the current project: ${error instanceof Error ? error.message : String(error)} Edit the branch to fix it, or discard it.`;
     }
+    shareRecords(head, live);
     branch.baseRevision = this.#project.revision;
     branch.loaded = {
       base,
@@ -1848,6 +1879,7 @@ export class ProjectSession {
             `Rebasing branch ${branch.name} onto revision ${String(live.revision)} would leave an invalid project: ${error instanceof Error ? error.message : String(error)} Edit the branch to fix it, or discard it.`,
           );
         }
+        shareRecords(rebased, live);
         await head.#adopt(rebased);
         loaded.base = live;
         loaded.baseMatchesLive = true;
