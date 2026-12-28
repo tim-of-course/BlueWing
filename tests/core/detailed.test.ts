@@ -4,7 +4,10 @@ import { createProject } from '../../src/core/geometry';
 import { ProjectSession } from '../../src/core/session';
 import { executeCommand } from '../../src/core/commands';
 import { generateConstruction } from '../../src/core/construction';
-import { resolveConstruction } from '../../src/core/applied-assemblies';
+import {
+  resolveApplications,
+  resolveConstruction,
+} from '../../src/core/applied-assemblies';
 import { createLibrary } from '../../src/core/assemblies';
 import { inspectReview, reviewFingerprint } from '../../src/core/review';
 import { exportConstruction } from '../../src/core/detailed-commands';
@@ -98,6 +101,116 @@ void test('read-only wall validation reuses defaults but editing isolates every 
     steel.wallTemplate.stud.materialId,
   );
   assert.deepEqual(resolveConstruction(project).walls, read);
+});
+
+void test('a selective lookup skips unrelated overrides but still checks their IDs', () => {
+  const { session, wall } = fixture();
+  const { project } = executeCommand(session.project, {
+    name: 'wall.put',
+    payload: wall,
+  });
+  const assignment = Object.values(project.assignments)[0];
+  assert.ok(assignment);
+  let reads = 0;
+  assignment.geometryDetails = {
+    g: {
+      id: 'custom',
+      get wall() {
+        reads++;
+        return { height: 9 };
+      },
+    },
+  };
+  const lookup = () => resolveApplications(project, (id) => id === 'other');
+  assert.deepEqual(lookup().walls, {});
+  assert.equal(reads, 0);
+  project.assignments.duplicate = { ...assignment, id: 'duplicate' };
+  assert.throws(lookup, { message: 'Duplicate applied wall id: custom' });
+});
+
+void test('resolved applications never share a record with the project', async () => {
+  const { session, call, wall } = fixture();
+  await call({ name: 'wall.put', payload: wall });
+  const draft = session.project;
+  const recipes = createLibrary().assemblies;
+  for (const recipe of Object.values(recipes)) {
+    if (
+      !recipe.wallTemplate &&
+      !recipe.ceilingTemplate &&
+      !recipe.materialTemplate
+    )
+      continue;
+    const kind = recipe.geometryKinds[0];
+    assert.ok(kind && draft.geometries.g);
+    draft.recipes[recipe.id] = recipe;
+    draft.geometries[kind] = { ...draft.geometries.g, id: kind, kind };
+    draft.groups[recipe.id] = {
+      id: recipe.id,
+      name: recipe.id,
+      geometryIds: [kind],
+    };
+    draft.assignments[recipe.id] = {
+      id: recipe.id,
+      groupId: recipe.id,
+      recipeId: recipe.id,
+      inputs: {},
+      allowances: {},
+      geometryDetails: {
+        [kind]: {
+          wall: {
+            conditions: [{ id: 'c', distance: 1, kind: 'end', count: 1 }],
+          },
+        },
+      },
+    };
+  }
+  const owned = new Set<object>();
+  const visit = (value: unknown, seen: (item: object) => void) => {
+    if (!value || typeof value !== 'object') return;
+    seen(value);
+    for (const child of Object.values(value)) visit(child, seen);
+  };
+  visit(draft, (item) => owned.add(item));
+  let checked = 0;
+  for (const result of [
+    resolveApplications(draft),
+    resolveApplications(draft, () => true),
+    resolveConstruction(draft, 'read'),
+    resolveConstruction(draft),
+  ]) {
+    assert.ok(Object.keys(result.walls).length);
+    assert.ok(Object.keys(result.ceilings).length);
+    assert.ok(Object.keys(result.materials ?? {}).length);
+    visit(result, (item) => {
+      checked++;
+      assert.ok(!owned.has(item));
+    });
+  }
+  assert.ok(checked > 100);
+});
+
+void test('copy avoids an application ID already authored on a different trace', async () => {
+  const { session, call, wall } = fixture();
+  await call({ name: 'wall.put', payload: wall });
+  const assignment = Object.values(session.project.assignments)[0];
+  assert.ok(assignment);
+  const occupied = `${assignment.id}/new/path`;
+  const line = session.project.geometries.g;
+  assert.ok(line);
+  await call({ name: 'geometry.put', payload: { ...line, id: 'other' } });
+  await call({
+    name: 'wall.put',
+    payload: { ...wall, id: occupied, geometryId: 'other' },
+  });
+  await call({
+    name: 'geometry.copy',
+    payload: { id: 'g', newId: 'new/path', dx: 1 },
+  });
+  const { walls } = resolveConstruction(session.project);
+  assert.equal(walls[occupied]?.geometryId, 'other');
+  assert.ok(
+    Object.values(walls).some((item) => item.geometryId === 'new/path'),
+  );
 });
 
 void test('construction commands save, preview, undo and redo without changing authored plan coordinates', async () => {
