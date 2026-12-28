@@ -2,6 +2,7 @@ import {
   type Box,
   type Job,
   type ModelBase,
+  type ModelReference,
   type ModelUpdate,
   type ConstructionOptions,
   frame,
@@ -507,6 +508,23 @@ export function initialPlan(ledger: Ledger, work: Work, args: Fields) {
   return jobs;
 }
 
+/** Page through an estimate the renderer may still have open. */
+export async function estimateReference(
+  ledger: Ledger,
+  args: Fields,
+): Promise<ModelReference | undefined> {
+  if (
+    args.kind !== 'calculate' ||
+    args.compute !== 'cloud' ||
+    args.name === 'preview' ||
+    args.name === 'construction.render'
+  )
+    return;
+  const job = modelRequest(ledger.session, args);
+  const model = await ledger.estimateModel(job.revision, job.takeoffId);
+  return model ? { ...job, model } : undefined;
+}
+
 /** Resolve the whole batch against one observation. Renders can outlive a later commit. */
 export function prepare(
   ledger: Ledger,
@@ -582,6 +600,8 @@ export function prepare(
         if (changes) return { ...job, from, changes };
       }
     }
+    if (args.compute === 'cloud')
+      ledger.sentEstimate(job.revision, job.takeoffId);
     return [{ ...job, task: { ...job.task, project: session.project } }];
   }
   if (args.kind === 'search') {

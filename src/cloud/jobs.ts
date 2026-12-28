@@ -176,6 +176,9 @@ export interface ReuseRequest {
   fingerprint: string;
   job: Omit<ModelUpdate, 'from' | 'changes'>;
 }
+/** A later page of an estimate the renderer was already sent. The model is a
+ * hash of the exact takeoff and project, so it can only match that content. */
+export type ModelReference = ReuseRequest['job'] & { model: string };
 export function reuseModel(
   request: ReuseRequest,
   project: Project,

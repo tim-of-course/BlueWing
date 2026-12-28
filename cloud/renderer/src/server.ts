@@ -1,13 +1,27 @@
 import { createServer } from 'node:http';
+import { json } from 'node:stream/consumers';
 import { WebSocketServer } from 'ws';
 import type { ComputeTask } from '../../../src/cloud/jobs';
-import { Pool, RendererBusy } from './pool';
+import { Pool, RendererBusy, type Reference } from './pool';
 
 // This port is private to the render object. It has no bucket credentials,
 // project API token, public route, arbitrary file path or Internet access.
 const pool = new Pool(2);
-const server = createServer((_request, response) => {
-  response.end('ready');
+const server = createServer((request, response) => {
+  if (request.url !== '/model') {
+    response.end('ready');
+    return;
+  }
+  // A page of a calculation that is still open. The host sends the project
+  // over a socket as usual after any other answer.
+  void json(request)
+    .then(async (body) => {
+      const task = body as Reference;
+      const bytes = await pool.reuse(task);
+      if (bytes.length > 8_000_000) throw new Error('Result is too large');
+      response.setHeader('x-bluewing-model', task.model).end(bytes);
+    })
+    .catch(() => response.writeHead(404).end());
 });
 const sockets = new WebSocketServer({
   server,

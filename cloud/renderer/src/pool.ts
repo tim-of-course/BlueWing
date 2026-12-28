@@ -10,8 +10,12 @@ import type {
 } from '../../../src/cloud/jobs';
 
 export type Read = (begin: number, end: number) => Promise<Uint8Array>;
-export type Work =
-  SheetTask | (Omit<ModelTask, 'project'> & { project: string; model: string });
+type NamedTask = Omit<ModelTask, 'project'> & {
+  project: string;
+  model: string;
+};
+export type Work = SheetTask | NamedTask;
+export type Reference = Omit<NamedTask, 'project'>;
 interface Item {
   key: string;
   size: number;
@@ -47,6 +51,9 @@ const opened = (slot: Slot, { task, key }: Item) =>
     ? slot.models.includes(task.model)
     : slot.key === key;
 
+const isReference = ({ task }: Item) =>
+  task.kind === 'calculate' && !task.project;
+
 export class Pool {
   private readonly reads = new SourceReads();
   private slots: Slot[] = [];
@@ -63,21 +70,42 @@ export class Pool {
       return Promise.reject<Uint8Array>(
         new RendererBusy('Renderer is busy. Retry shortly.'),
       );
+    // Hash the exact snapshot sent to the thread. Equal revisions can be different drafts.
+    let work: Work;
+    if (task.kind === 'calculate') {
+      const project = JSON.stringify(task.project);
+      const model = createHash('sha256')
+        .update(JSON.stringify(task.takeoffId))
+        .update(project)
+        .digest('hex');
+      work = { ...task, project, model };
+    } else work = task;
+    return this.submit(key, size, work, read, directory);
+  }
+  /** Answer from a calculation a thread still has, or fail. */
+  reuse(task: Reference) {
+    const work = { ...task, kind: 'calculate' as const, project: '' };
+    if (
+      this.queue.length >= 48 ||
+      !this.slots.some((s) => s.models.includes(task.model))
+    )
+      return Promise.reject<Uint8Array>(new Error('Calculation is not open'));
+    return this.submit('model', 0, work, () =>
+      Promise.reject(new Error('Expected no PDF')),
+    );
+  }
+  private submit(
+    key: string,
+    size: number,
+    task: Work,
+    read: Read,
+    directory?: () => Promise<Uint8Array>,
+  ) {
     return new Promise<Uint8Array>((resolve, reject) => {
-      // Hash the exact snapshot sent to the thread. Equal revisions can be different drafts.
-      let work: Work;
-      if (task.kind === 'calculate') {
-        const project = JSON.stringify(task.project);
-        const model = createHash('sha256')
-          .update(JSON.stringify(task.takeoffId))
-          .update(project)
-          .digest('hex');
-        work = { ...task, project, model };
-      } else work = task;
       this.queue.push({
         key,
         size,
-        task: work,
+        task,
         read,
         directory,
         resolve,
@@ -95,7 +123,12 @@ export class Pool {
   private pump() {
     while (this.queue.length) {
       const blocked = this.slots.some((s) => s.busy && s.size > largeFile);
-      const ready = this.queue.filter((q) => !blocked || q.size <= largeFile);
+      const ready = this.queue.filter(
+        (q) =>
+          (!blocked || q.size <= largeFile) &&
+          // Without its project, a page can only wait for its own thread.
+          (!isReference(q) || !this.slots.some((s) => s.busy && opened(s, q))),
+      );
       const oldest = ready[0];
       if (!oldest) return;
       if (Date.now() - oldest.queuedAt > 45_000) {
@@ -118,6 +151,11 @@ export class Pool {
       for (const older of ready.slice(0, next))
         older.passed += this.slots.some((s) => opened(s, older)) ? 0.5 : 1;
       let slot = warm(item);
+      if (!slot && isReference(item)) {
+        this.queue.splice(this.queue.indexOf(item), 1);
+        item.reject(new Error('Calculation is not open'));
+        continue;
+      }
       // PDFium keeps a bounded range cache even on very large plans.
       // Zero-byte jobs never open a source. They can borrow any idle thread
       // without disturbing its current page, ranges or vector index.

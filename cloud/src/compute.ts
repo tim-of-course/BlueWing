@@ -3,6 +3,7 @@ import {
   frame,
   type ComputeTask,
   type Job,
+  type ModelReference,
   type ModelUpdate,
 } from '../../src/cloud/jobs';
 import { cacheable, renderIdentity } from '../../src/cloud/pdf-task';
@@ -197,6 +198,18 @@ export async function tryUpdate(
     })
     .catch(() => null);
   if (reply && valid(reply.bytes, update.task)) return reply;
+}
+/** Ask only a running renderer that still has this calculation. Every other
+ * outcome returns nothing, and the caller sends the project as usual. */
+export async function tryReference(
+  env: Env,
+  actor: Actor,
+  job: ModelReference,
+) {
+  if (actor.noCloudJobs !== 0) return;
+  const { host } = await preferred(env, actor.orgId);
+  const reply = await host.reuse(actor.orgId, job).catch(() => undefined);
+  return reply?.ok ? reply.value : undefined;
 }
 /** Resolve only server-selected sources. These locations are never returned
  * to MCP clients or included in a helper's job. */
@@ -552,6 +565,51 @@ export class RenderHost extends DurableObject<Env> {
     if (hot.until > Date.now()) return { source: 'cache', bytes: hot.bytes };
     this.recent.delete(key);
     this.recentBytes -= hot.bytes.byteLength;
+  }
+  private async ask(orgId: string, { task, model }: ModelReference) {
+    const container = this.ctx.container;
+    const local = this.env.LOCAL_RENDERER;
+    requireThat(local || container?.running, 503, 'Renderer is not running');
+    const request = {
+      method: 'POST',
+      body: JSON.stringify({ ...task, model }),
+      signal: AbortSignal.timeout(10_000),
+    };
+    if (!local) await container?.setInactivityTimeout(60000);
+    const response = local
+      ? await fetch(local + '/model', request)
+      : await container
+          ?.getTcpPort(8080)
+          .fetch('http://renderer/model', request);
+    const bytes = await response?.arrayBuffer();
+    // An older renderer answers any request, without this header.
+    requireThat(
+      bytes &&
+        response?.headers.get('x-bluewing-model') === model &&
+        valid(bytes, task),
+      404,
+      'Calculation is not available',
+    );
+    requireThat(
+      (await this.env.CLOUD_LIMIT.limit({ key: orgId })).success,
+      429,
+      'Organization cloud render limit reached.',
+    );
+    await reserve(this.env, orgId);
+    return { source: 'cloud' as const, bytes };
+  }
+  reuse(orgId: string, job: ModelReference): Promise<Outcome<Computed>> {
+    return attempt(() => {
+      const key = job.model + JSON.stringify(job.task);
+      const prior = this.inflight.get(key);
+      if (prior) return prior;
+      requireThat(this.inflight.size < 16, 429, 'Renderer is busy');
+      const result = this.ask(orgId, job).finally(() => {
+        this.inflight.delete(key);
+      });
+      this.inflight.set(key, result);
+      return result;
+    });
   }
   render(input: RenderInput, spare?: number): Promise<Outcome<Computed>> {
     return attempt(() => {
