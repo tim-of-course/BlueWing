@@ -42,22 +42,31 @@ export async function execute(
     }
   }
   const { sheet, bounds, dimension } = task;
+  const read = <T>(id: string, job: () => Promise<T>) => {
+    signal.throwIfAborted();
+    return pdf.outlast(id, job);
+  };
   if (task.kind === 'lines') {
-    if (!task.probe) throw new Error('Missing vector query');
+    const { probe } = task;
+    if (!probe) throw new Error('Missing vector query');
     return bytes(
-      await pdf.lines(
-        sheet,
-        { ...task.probe, ...(task.includeText ? { includeText: true } : {}) },
-        signal,
+      await read(sheet.assetId, () =>
+        pdf.lines(
+          sheet,
+          { ...probe, ...(task.includeText ? { includeText: true } : {}) },
+          signal,
+        ),
       ),
     );
   }
   if (task.kind === 'text') {
-    if (task.needle) return bytes(await pdf.find(sheet, task.needle, signal));
-    const text = await pdf.text(
-      sheet,
-      signal,
-      task.titleBlock ? undefined : bounds,
+    const { needle } = task;
+    if (needle)
+      return bytes(
+        await read(sheet.assetId, () => pdf.find(sheet, needle, signal)),
+      );
+    const text = await read(sheet.assetId, () =>
+      pdf.text(sheet, signal, task.titleBlock ? undefined : bounds),
     );
     return bytes({ ...text, status: text.text ? 'text' : 'no-text' });
   }
@@ -75,11 +84,8 @@ export async function execute(
       { sheet, bounds, dimension, left: 0, top: 0 },
     ];
     for (const tile of tiles) {
-      const image = await pdf.renderPixels(
-        tile.sheet,
-        tile.bounds,
-        tile.dimension,
-        signal,
+      const image = await read(tile.sheet.assetId, () =>
+        pdf.renderPixels(tile.sheet, tile.bounds, tile.dimension, signal),
       );
       try {
         ctx.drawImage(image.bitmap, tile.left, tile.top);

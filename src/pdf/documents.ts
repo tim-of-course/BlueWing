@@ -103,6 +103,14 @@ export class PdfDocuments {
     }
   }
 
+  /** Unlike navigation in the editor, an agent job that gives up will be
+   * followed by another for the same plan. Keep what its PDF already loaded. */
+  outlast<T>(id: string, job: () => Promise<T>): Promise<T> {
+    const result = job();
+    void this.useDocument(id, () => result).catch(() => undefined);
+    return result;
+  }
+
   private trim() {
     const idle = [...this.documents].filter(
       ([, value]) => !value.users && !value.worker?.busy,
