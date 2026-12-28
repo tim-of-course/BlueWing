@@ -573,7 +573,9 @@ export class RenderHost extends DurableObject<Env> {
     const request = {
       method: 'POST',
       body: JSON.stringify({ ...task, model }),
-      signal: AbortSignal.timeout(10_000),
+      // A hit takes milliseconds, or up to about two seconds behind another
+      // calculation. Giving up sooner repeats work on a busy renderer.
+      signal: AbortSignal.timeout(2000),
     };
     if (!local) await container?.setInactivityTimeout(60000);
     const response = local
