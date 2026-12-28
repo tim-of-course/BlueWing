@@ -6,7 +6,7 @@ import { createProject } from '../../src/core/geometry.ts';
 import { accountApi } from '../src/access.ts';
 import { copyProject, importProject } from '../src/transfers.ts';
 
-// Bun keeps one mock for all test files, so match what other files construct.
+// Bun shares this mock with every test file in the process, and other files construct rooms.
 mock.module('cloudflare:workers', () => ({
   DurableObject: class {
     constructor(ctx, env) {
