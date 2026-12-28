@@ -102,7 +102,7 @@ Put this exact element in the document head:
 <script type="application/json" id="bluewing-handoff">{"draft": true}</script>
 
 - Use {"draft": true} while you are still working or are waiting on blocking items.
-- Change it to {"draft": false} when you have finished and are satisfied the takeoff and document are ready for human review. Before you do, check that quantities.inspect with {"payload":{"compact":true}} and construction.inspect report complete, that every item in sourceCoverage is accounted for, and that the EstiMaker export (below) reports no missing-quantity rows.
+- Change it to {"draft": false} when you have finished and are satisfied the takeoff and document are ready for human review. Before you do, check that quantities.inspect and construction.inspect, each with {"payload":{"compact":true}}, report complete, that every item in sourceCoverage is accounted for, and that the EstiMaker export (below) reports no missing-quantity rows.
 - Complete ({"draft": false}) means only that you finished and are satisfied it is ready for human review. It does not mean a human approved it or that quantities are verified. Never describe it that way. Do not track whether a human has reviewed it.
 - Also show the status as visible text near the top of the document, "Status: Draft" or "Status: Complete", so it reads correctly in any browser. Keep the visible text and the JSON in agreement.
 - The Bluewing viewer only reads this flag to show Draft or Complete. It does not store or link the document to the project.
