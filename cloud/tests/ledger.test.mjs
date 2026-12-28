@@ -122,6 +122,47 @@ test('drafts retain legacy full snapshots independently of the new pin setting',
   wrong.seedWorkspace(JSON.stringify(project), 34, true);
   assert.throws(() => wrong.snapshot(0), /Incorrect parent revision/);
 });
+test('one page of changes covers many small edits and stays short', async () => {
+  const catchUp = async (count, name, limit) => {
+    const ledger = new Ledger(store(), true);
+    ledger.initialize(createProject('start'));
+    for (let i = 0; i < count; i++)
+      unwrap(
+        await ledger.run(() =>
+          ledger.edit(actor, {
+            operationId: 'put-' + String(i),
+            expectedRevision: i,
+            name: 'group.put',
+            payload: { id: name(i), name: 'Item', geometryIds: [] },
+          }),
+        ),
+      );
+    const pages = [];
+    for (let next = { after: 0, offset: 0 }; next; next = pages.at(-1).next)
+      pages.push(ledger.changedRecords(next.after, next.offset, limit));
+    assert.deepEqual(
+      pages.flatMap((page) =>
+        page.changes.flatMap((change) =>
+          change.records.map((row) => [change.revision, row.id, row.action]),
+        ),
+      ),
+      Array.from({ length: count }, (_, i) => [i + 1, name(i), 'add']),
+    );
+    return pages;
+  };
+  const sizes = (pages) => pages.map((page) => page.changes.length);
+  const short = (i) => 'item-' + String(i);
+  assert.deepEqual(sizes(await catchUp(200, short, 150)), [150, 50]);
+  assert.deepEqual(sizes(await catchUp(130, short, 60)), [60, 60, 10]);
+  assert.deepEqual(sizes(await catchUp(20, short, 5)), [5, 5, 5, 5]);
+  // Long IDs from an import end the page early, never before 12 revisions.
+  const long = await catchUp(100, (i) => short(i) + 'x'.repeat(1000), 150);
+  for (const page of long)
+    assert.ok(JSON.stringify(page.changes).length <= 40_000 + 100);
+  assert.equal(long.length, 3);
+  const longest = await catchUp(30, (i) => short(i) + 'x'.repeat(6000), 150);
+  assert.deepEqual(sizes(longest), [12, 12, 6]);
+});
 test('live readers, regions and overlays stay on one takeoff and revision', async () => {
   const ledger = new Ledger(store(), true);
   const source = createProject('Views');
