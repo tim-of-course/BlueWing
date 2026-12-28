@@ -13,6 +13,8 @@ interface LoadedDocument {
   promise: Promise<PdfWorkerClient>;
   worker: PdfWorkerClient | undefined;
   users: number;
+  unused?: boolean;
+  reader?: AssetRange;
 }
 
 /** PDF work is isolated from the UI; imported coordinates remain top-left viewports. */
@@ -49,7 +51,15 @@ export class PdfDocuments {
         throw new Error('PDF loading was cancelled');
       }
       if (this.keepSnapshots && !(data instanceof Uint8Array)) {
-        if (!source) this.snapshots.set(id, data);
+        if (!source) {
+          this.keepSnapshot(id, data);
+          entry.reader = data;
+          // A cancelled visitor can leave an uninterruptible copy in flight.
+          if (!entry.users) {
+            this.evict(id);
+            throw new Error('PDF loading was cancelled');
+          }
+        }
         data = {
           ...data,
           // Eviction detaches the worker first. A fatal error invalidates its file.
@@ -114,25 +124,39 @@ export class PdfDocuments {
     } finally {
       if (cancel) signal?.removeEventListener('abort', cancel);
       entry.users--;
-      if (signal?.aborted && !entry.users && this.documents.get(id) === entry)
-        await this.release(id);
+      if (signal?.aborted && !entry.users && this.documents.get(id) === entry) {
+        if (!this.keepSnapshots || entry.unused) await this.release(id);
+        else if (entry.worker) this.evict(id);
+      }
       this.trim();
     }
   }
 
   private trim() {
-    const idle = [...this.documents].filter(
-      ([, value]) => !value.users && !value.worker?.busy,
-    );
-    for (const [key] of idle.slice(0, Math.max(0, idle.length - 2))) {
-      this.dropWorker(key);
-      const snapshot = this.snapshots.get(key);
-      if (snapshot) this.keepSnapshot(key, snapshot);
+    const idle: string[] = [];
+    for (const [id, entry] of this.documents) {
+      if (entry.users || entry.worker?.busy) continue;
+      if (entry.unused) void this.release(id);
+      else if (entry.worker && !entry.worker.disposed) idle.push(id);
     }
+    for (const id of idle.slice(0, -2)) this.evict(id);
+  }
+
+  private evict(id: string) {
+    this.dropWorker(id);
+    const snapshot = this.snapshots.get(id);
+    if (snapshot) this.keepSnapshot(id, snapshot);
   }
 
   // Desktop files outlive PDFium workers. A worker only borrows the reader.
   keepSnapshot(id: string, snapshot: AssetRange) {
+    const previous = this.snapshots.get(id);
+    const entry = this.documents.get(id);
+    // A borrowed file stays alive until its worker is detached.
+    if (previous && previous !== snapshot && previous !== entry?.reader)
+      void previous.close?.().catch(() => undefined);
+    // Imports transfer ownership only after the project save succeeds.
+    if (entry?.worker && !entry.reader) entry.reader = snapshot;
     this.snapshots.delete(id);
     this.snapshots.set(id, snapshot);
     this.trimSnapshots();
@@ -149,11 +173,10 @@ export class PdfDocuments {
 
   retainAssets(sheets: Record<string, Sheet>) {
     const used = new Set(Object.values(sheets).map((sheet) => sheet.assetId));
-    for (const id of new Set([
-      ...this.documents.keys(),
-      ...this.snapshots.keys(),
-    ]))
-      if (!used.has(id)) void this.release(id);
+    for (const [id, entry] of this.documents) entry.unused = !used.has(id);
+    this.trim();
+    for (const id of this.snapshots.keys())
+      if (!used.has(id) && !this.documents.has(id)) void this.release(id);
   }
 
   import(
@@ -304,6 +327,8 @@ export class PdfDocuments {
     if (entry) {
       this.documents.delete(id);
       entry.worker?.destroy();
+      if (entry.reader && entry.reader !== this.snapshots.get(id))
+        void entry.reader.close?.().catch(() => undefined);
     }
   }
   async release(id: string): Promise<void> {

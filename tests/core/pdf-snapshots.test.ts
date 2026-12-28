@@ -3,6 +3,7 @@ import { test } from 'node:test';
 import { Application } from '../../src/app/application';
 import { createProject } from '../../src/core/geometry';
 import { ProjectSession } from '../../src/core/session';
+import { PdfDocuments } from '../../src/pdf/documents';
 import type { Sheet } from '../../src/core/types';
 import type {
   PdfWorkerRequest,
@@ -136,5 +137,95 @@ void test('desktop copies survive worker eviction, share opens and close with th
     globalThis.Worker = original;
     if (previous) Object.defineProperty(globalThis, 'window', previous);
     else Reflect.deleteProperty(globalThis, 'window');
+  }
+});
+
+void test('cancelled visits share pending desktop copies and reuse completed ones', async () => {
+  const original = globalThis.Worker;
+  globalThis.Worker = Reader as unknown as typeof Worker;
+  let copies = 0;
+  const closed: number[] = [];
+  let finish!: () => void;
+  const copying = new Promise<void>((resolve) => {
+    finish = resolve;
+  });
+  let abort: AbortController | undefined;
+  const pdf = new PdfDocuments(
+    async () => {
+      const file = ++copies;
+      await copying;
+      return {
+        length: 350_000_000,
+        read() {
+          abort?.abort();
+          return Promise.resolve(Uint8Array.of(file));
+        },
+        close() {
+          closed.push(file);
+          return Promise.resolve();
+        },
+      };
+    },
+    undefined,
+    true,
+  );
+  try {
+    const first = new AbortController();
+    const pending = pdf.text(sheet, first.signal);
+    await Promise.resolve();
+    first.abort();
+    await assert.rejects(pending, /abort/i);
+    const next = pdf.text(sheet);
+    finish();
+    assert.equal((await next).text, '1');
+    for (let i = 0; i < 24; i++) {
+      abort = new AbortController();
+      await assert.rejects(
+        pdf.text({ ...sheet, assetId: String(i % 3) }, abort.signal),
+        /abort/i,
+      );
+    }
+    assert.equal(copies, 4);
+    assert.deepEqual(closed, []);
+    await pdf.clear();
+    assert.deepEqual(closed.sort(), [1, 2, 3, 4]);
+  } finally {
+    globalThis.Worker = original;
+  }
+});
+
+void test('sheet changes release unused documents only after the last user finishes', async () => {
+  const original = globalThis.Worker;
+  globalThis.Worker = Reader as unknown as typeof Worker;
+  const closed: number[] = [];
+  const file = (id: number) => ({
+    length: 1,
+    read: () => Promise.resolve(Uint8Array.of(id)),
+    close() {
+      closed.push(id);
+      return Promise.resolve();
+    },
+  });
+  const pdf = new PdfDocuments(() => Promise.resolve(file(1)), undefined, true);
+  try {
+    const importing = pdf.import(sheet.assetId, 'plan.pdf', new Uint8Array());
+    pdf.retainAssets({});
+    assert.deepEqual(await importing, [sheet]);
+    const reading = pdf.text(sheet);
+    pdf.retainAssets({});
+    assert.equal((await reading).text, '1');
+    assert.deepEqual(closed, [1]);
+
+    const saved = file(2);
+    pdf.keepSnapshot(sheet.assetId, saved);
+    await pdf.text(sheet);
+    pdf.keepSnapshot(sheet.assetId, saved);
+    pdf.keepSnapshot(sheet.assetId, file(3));
+    assert.equal((await pdf.text(sheet)).text, '2');
+    assert.deepEqual(closed, [1]);
+    await pdf.clear();
+    assert.deepEqual(closed, [1, 2, 3]);
+  } finally {
+    globalThis.Worker = original;
   }
 });
