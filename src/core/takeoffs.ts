@@ -74,7 +74,18 @@ export function takeoffProject(
     return view;
   const fallbackOwner = mainId(project);
   for (const collection of ownedCollections) {
-    const owners = collectionOwners(project, collection);
+    // Only Main can contain unlisted records. Skip the project scan for
+    // empty phases, and copy Main directly when nobody lists any records.
+    const owners =
+      id === fallbackOwner || takeoff.owned[collection]?.length
+        ? collectionOwners(project, collection)
+        : undefined;
+    if (!owners?.size) {
+      Object.assign(view, {
+        [collection]: id === fallbackOwner ? { ...project[collection] } : {},
+      });
+      continue;
+    }
     Object.assign(view, {
       [collection]: Object.fromEntries(
         Object.entries(project[collection]).filter(
