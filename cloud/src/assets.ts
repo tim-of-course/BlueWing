@@ -1,8 +1,10 @@
 import { partSize } from '../../src/cloud/protocol';
+import { pagesPerPart } from '../../src/pdf/seek-index';
 import {
   directoryKey,
   finishIndex,
   indexedPart,
+  pagesKey,
   selectBlocks,
 } from './pdf-index';
 import { previewApi } from './previews';
@@ -240,10 +242,14 @@ export async function assetApi(
   }
   if (path === 'directory' && request.method === 'GET') {
     requireThat(row.ready, 404, 'PDF not found');
-    const directory = await env.FILES.get(directoryKey(original));
+    // A range addresses the page entries stored apart from the head.
+    const ranged = request.headers.has('range');
+    const directory = await (ranged
+      ? env.FILES.get(pagesKey(original), { range: request.headers })
+      : env.FILES.get(directoryKey(original)));
     if (directory?.size === 0) await directory.body.cancel();
     return new Response(directory?.size ? directory.body : null, {
-      status: directory?.size ? 200 : 204,
+      status: !directory?.size ? 204 : ranged ? 206 : 200,
       headers: {
         'content-type': 'application/octet-stream',
         'cache-control': 'no-store, private',
@@ -272,12 +278,19 @@ export async function assetApi(
       400,
       'Incorrect part length',
     );
+    const start = (part - 1) * partSize;
     const blocks = selectBlocks(
       request.headers.get('x-bluewing-blocks'),
-      (part - 1) * partSize,
+      start,
       length,
     );
-    if (part === 1 || blocks.length) {
+    const pages = selectBlocks(
+      request.headers.get('x-bluewing-pages'),
+      start,
+      length,
+      pagesPerPart,
+    );
+    if (part === 1 || blocks.length || pages.length) {
       const buffer = await request.arrayBuffer();
       if (part === 1)
         requireThat(
@@ -285,9 +298,11 @@ export async function assetApi(
           400,
           'Only PDF files can be imported',
         );
-      return json(await indexedPart(env, upload, part, buffer, blocks));
+      return json(await indexedPart(env, upload, part, buffer, blocks, pages));
     }
-    return json(await indexedPart(env, upload, part, request.body, blocks));
+    return json(
+      await indexedPart(env, upload, part, request.body, blocks, pages),
+    );
   }
   if (path === 'complete' && request.method === 'POST') {
     const { parts } = await body(request, 131072);
@@ -336,7 +351,8 @@ export async function assetApi(
       )
         .bind(project, actor.orgId)
         .first();
-      if (cancelled) await env.FILES.delete([key, directoryKey(key)]);
+      if (cancelled)
+        await env.FILES.delete([key, directoryKey(key), pagesKey(key)]);
       requireThat(
         !cancelled && (await findAsset(env, project, asset))?.ready,
         409,

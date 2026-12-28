@@ -233,6 +233,7 @@ async function importSheets(
   message: Extract<PdfWorkerRequest, { type: 'import' }>,
   check: () => void,
 ): Promise<void> {
+  capture?.pages();
   const sheets = await usePdf(check, (pdf) =>
     pdf.import(message.assetId, message.name, check),
   );

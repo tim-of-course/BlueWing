@@ -71,9 +71,11 @@ sockets.on('connection', (socket) => {
       return;
     }
     const { key, size, task } = message;
-    const read = (
-      range: { begin: number; end: number } | { directory: true },
-    ) =>
+    const read = (range: {
+      begin?: number | undefined;
+      end?: number | undefined;
+      directory?: true;
+    }) =>
       new Promise<Uint8Array>((resolve, reject) => {
         if (socket.readyState !== 1) {
           reject(new Error('Disconnected'));
@@ -88,7 +90,9 @@ sockets.on('connection', (socket) => {
         size,
         task,
         (begin, end) => read({ begin, end }),
-        message.indexed ? () => read({ directory: true }) : undefined,
+        message.indexed
+          ? (begin, end) => read({ directory: true, begin, end })
+          : undefined,
       )
       .then(
         (bytes) => {

@@ -40,6 +40,7 @@ async function directory(
     const map = observeDirectory(read);
     const doc = customFile(runtime, length, map.read);
     if (!doc) return [];
+    map.pages();
     const box = runtime.mem.alloc(48);
     try {
       if (box)
