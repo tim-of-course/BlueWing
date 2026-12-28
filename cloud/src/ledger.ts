@@ -8,6 +8,7 @@ import {
 } from '../../src/core/membership-delta';
 import {
   applyChanges,
+  historyStacks,
   ProjectConflictError,
   ProjectSession,
   type RevisionChange,
@@ -130,6 +131,12 @@ function raw(kv: SyncKvStorage, key: string) {
     }
   return text;
 }
+function storedLength(kv: SyncKvStorage, key: string) {
+  const value = kv.get<number | string>(key);
+  if (typeof value !== 'number') return value?.length ?? 0;
+  const last = kv.get<string>(key + ':' + String(value - 1));
+  return (value - 1) * chunk + (last?.length ?? 0);
+}
 function read(kv: SyncKvStorage, key: string): unknown {
   return JSON.parse(raw(kv, key)) as unknown;
 }
@@ -207,7 +214,10 @@ export class Ledger {
   // Only a draft may borrow revision zero. Its parent journal is immutable.
   // Retain the base as text between reads, without a second live object graph.
   private pinned?: { revision: number; text: string };
-  private exported: { revision: number; text: string } | undefined;
+  private exported:
+    | { revision: number; text: string }
+    | { revision: number; project: Project }
+    | undefined;
   private viewed: Readonly<Project> | undefined;
   private sizes: number[] = [];
   private sizeBound = 0;
@@ -233,6 +243,12 @@ export class Ledger {
   get revision() {
     return this.kv.get<number>('revision') ?? (this.pinned ? 0 : undefined);
   }
+  /** The accepted revision, without loading the project to read it. */
+  get head() {
+    const revision = this.active?.observation.expectedRevision ?? this.revision;
+    requireThat(revision !== undefined, 404, 'Project not initialized');
+    return revision;
+  }
   get needsBase() {
     return (
       !this.active &&
@@ -243,13 +259,23 @@ export class Ledger {
   /** A coordinator often launches every worker at one revision. Send the same
    * immutable string to each, without cloning or replaying the journal again. */
   exportBase(revision: number) {
-    if (this.exported?.revision === revision) return this.exported.text;
-    const text =
+    if (this.exported?.revision === revision)
+      return 'text' in this.exported
+        ? this.exported.text
+        : JSON.stringify(this.exported.project);
+    const project =
       revision === this.active?.observation.expectedRevision
-        ? this.active.serializeProject()
-        : JSON.stringify(this.snapshot(revision));
+        ? undefined
+        : this.snapshot(revision);
+    const text = project
+      ? JSON.stringify(project)
+      : this.session.serializeProject();
     if (text.length <= 2_000_000) this.exported = { revision, text };
-    else this.exported = undefined;
+    // Too large to keep as text. Until a session is loaded, keep the parsed
+    // project so the next worker does not replay the journal again.
+    else
+      this.exported =
+        project && !this.active ? { revision, project } : undefined;
     return text;
   }
   seedWorkspace(base: Project | string, revision: number, link: boolean) {
@@ -294,7 +320,16 @@ export class Ledger {
     return compact ? updates.map((entry) => packRevision(entry)) : updates;
   }
   get canShareView() {
-    return !!this.active && !this.pinned && this.sizeBound <= 1_000_000;
+    if (this.pinned) return false;
+    if (!this.active) {
+      // One load here replaces a load in every untouched draft. Check the
+      // stored checkpoint first so a large project is not loaded for nothing.
+      const start = this.head - (this.head % checkpointInterval);
+      if (storedLength(this.kv, 'snapshot:' + String(start)) > 1_000_000)
+        return false;
+      this.load();
+    }
+    return this.sizeBound <= 1_000_000;
   }
   /** Immutable input for queries within this room. RPC copies only the
    * selected rows across the room boundary. */
@@ -358,48 +393,90 @@ export class Ledger {
     return project;
   }
   get session() {
-    if (!this.active) {
-      const revision = this.revision;
-      requireThat(revision !== undefined, 404, 'Project not initialized');
-      const current = this.snapshot(revision);
-      const session = new ProjectSession(current);
-      const groups = { ...current.groups };
-      this.sizeBound =
-        !revision && this.pinned
-          ? this.pinned.text.length
-          : session.serializeProject().length;
-      this.sizes = [];
-      const recent: RevisionChange[] = [];
-      let budget = historyBudget;
-      for (let i = revision; i > 0 && recent.length < historyLength; i--) {
-        const text = raw(this.kv, 'edit:' + String(i));
-        if (text.length > budget) break;
-        const stored = JSON.parse(text) as JournalChange;
-        const size = 'format' in stored ? stored.expandedLength : text.length;
-        if (size > budget) break;
-        recent.unshift(previousRevision(stored, groups));
-        this.sizes.unshift(size);
-        budget -= size;
-      }
-      session.restoreHistory(recent);
-      this.active = session;
+    return this.active ?? this.load();
+  }
+  private load(history = this.retained(this.head)) {
+    const revision = this.head;
+    const current =
+      this.exported?.revision === revision && 'project' in this.exported
+        ? this.exported.project
+        : this.snapshot(revision);
+    const session = new ProjectSession(current);
+    const groups = { ...current.groups };
+    this.sizeBound =
+      !revision && this.pinned
+        ? this.pinned.text.length
+        : session.serializeProject().length;
+    this.sizes = history.sizes;
+    session.restoreHistory(
+      history.entries
+        .reverse()
+        .map((stored) => previousRevision(stored, groups))
+        .reverse(),
+    );
+    if (this.exported && 'project' in this.exported) this.exported = undefined;
+    this.active = session;
+    return session;
+  }
+  /** The stored suffix of the journal which undo and stale edits can use. */
+  private retained(revision: number) {
+    const entries: JournalChange[] = [];
+    const sizes: number[] = [];
+    let budget = historyBudget;
+    for (let i = revision; i > 0 && entries.length < historyLength; i--) {
+      const text = raw(this.kv, 'edit:' + String(i));
+      if (text.length > budget) break;
+      const stored = JSON.parse(text) as JournalChange;
+      const size = 'format' in stored ? stored.expandedLength : text.length;
+      if (size > budget) break;
+      entries.unshift(stored);
+      sizes.unshift(size);
+      budget -= size;
     }
-    return this.active;
+    return { entries, sizes };
   }
   sync(actor: Actor, after: number, compact = false): ProjectSync {
-    const session = this.session;
-    const revision = session.observation.expectedRevision;
-    const { undo, redo } = session.history;
-    const history = {
+    const revision = this.head;
+    const own = ({ undo, redo }: ProjectSession['history']) => ({
       undo: undo.at(-1)?.origin === actor.id ? undo : [],
       redo: redo.at(-1)?.origin === actor.id ? redo : [],
-    };
+    });
+    const count = revision - after;
+    const stored =
+      !this.active && after >= 0 && count >= 0 && count <= historyLength
+        ? this.retained(revision)
+        : undefined;
+    if (stored && count <= stored.entries.length) {
+      const recent = stored.entries.slice(stored.entries.length - count);
+      // Only the project can expand a compact entry for an older client.
+      if (compact || !recent.some((entry) => 'format' in entry))
+        return {
+          revision,
+          changes: compact
+            ? recent.map((entry) =>
+                'format' in entry ? entry : packRevision(entry),
+              )
+            : recent,
+          history: own(
+            historyStacks(
+              stored.entries.map((stored) => {
+                const { action, changes } =
+                  'format' in stored ? stored.entry : stored;
+                const { label, origin } = changes;
+                return { action, changes: { label, origin } };
+              }),
+            ),
+          ),
+        };
+    }
+    const session = this.active ?? this.load(stored);
+    const history = own(session.history);
     return after < 0 || after > revision || revision - after > this.sizes.length
       ? { revision, snapshot: session.project, history }
       : { revision, changes: this.changes(after, compact), history };
   }
   recent(after: number) {
-    const end = this.session.observation.expectedRevision;
+    const end = this.head;
     const result: Audit[] = [];
     for (let i = Math.max(1, after + 1, end - 99); i <= end; i++) {
       const event = this.kv.get<Audit>('audit:' + String(i));
@@ -408,7 +485,7 @@ export class Ledger {
     return result;
   }
   changedRecords(after: number, offset: number, limit: number) {
-    const revision = this.session.observation.expectedRevision;
+    const revision = this.head;
     requireThat(after <= revision, 409, 'Start at an existing revision', {
       revision,
     });
@@ -458,11 +535,11 @@ export class Ledger {
     return receipt.value;
   }
   commit<T>(actor: Actor, op: Operation, value: T, extra?: () => void): T {
-    const session = this.session;
-    const revision = session.observation.expectedRevision;
+    const revision = this.head;
     const saved = this.revision;
     this.storage.transactionSync(() => {
       if (saved !== revision) {
+        const session = this.session;
         this.viewed = undefined;
         const entry = session.lastChange;
         requireThat(
@@ -546,15 +623,15 @@ export class Ledger {
       boundOperation ?? (await operation(actor, edit.operationId, edit));
     const prior = this.replay(op) as EditResult | undefined;
     if (prior) return { ...prior, replayed: true };
-    const session = this.session;
+    const revision = this.head;
     if (actor.kind !== 'session')
       requireThat(
-        edit.expectedRevision === session.observation.expectedRevision,
+        edit.expectedRevision === revision,
         409,
         'Stale revision. Read the latest state and check scale and dependencies before retrying.',
-        { revision: session.observation.expectedRevision },
+        { revision },
       );
-    const revision = session.observation.expectedRevision;
+    const session = this.session;
     if (
       edit.expectedRevision < revision &&
       revision - edit.expectedRevision <= this.sizes.length

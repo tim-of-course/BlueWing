@@ -489,10 +489,10 @@ function imageEncoding(args: Fields) {
  * exact base. No mutable session or full project crosses the room boundary. */
 export function initialPlan(ledger: Ledger, work: Work, args: Fields) {
   if (
-    !ledger.canShareView ||
     ledger.revision !== work.baseRevision ||
     args.kind === 'calculate' ||
-    (args.revision !== undefined && args.revision !== 0)
+    (args.revision !== undefined && args.revision !== 0) ||
+    !ledger.canShareView
   )
     return;
   const jobs = prepare(ledger, {

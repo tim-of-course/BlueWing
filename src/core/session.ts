@@ -103,6 +103,23 @@ export interface HistoryItem {
   label: string;
   origin: string;
 }
+/** The undo and redo stacks left by a run of journal entries. */
+export function historyStacks<T>(
+  entries: { action: RevisionChange['action']; changes: T }[],
+) {
+  const undo: T[] = [];
+  let redo: T[] = [];
+  for (const { action, changes } of entries) {
+    if (action === 'edit') {
+      undo.push(changes);
+      redo = [];
+    } else {
+      (action === 'undo' ? undo : redo).pop();
+      (action === 'undo' ? redo : undo).push(changes);
+    }
+  }
+  return { undo, redo };
+}
 
 function previewStatus(after: CalculationSnapshot) {
   return {
@@ -864,18 +881,9 @@ export class ProjectSession {
     if (!Number.isSafeInteger(count) || count < 0)
       throw new Error('Invalid history size');
     this.#changes = count ? this.#changes.slice(-count) : [];
-    this.#undo = [];
-    this.#redo = [];
-    for (const { action, changes: entry } of this.#changes) {
-      if (action === 'edit') {
-        this.#undo.push(entry);
-        this.#redo = [];
-      } else {
-        const undo = action === 'undo';
-        (undo ? this.#undo : this.#redo).pop();
-        (undo ? this.#redo : this.#undo).push(entry);
-      }
-    }
+    const { undo, redo } = historyStacks(this.#changes);
+    this.#undo = undo;
+    this.#redo = redo;
   }
 
   /** Apply authoritative commits in order. An older tab can catch up with a snapshot. */

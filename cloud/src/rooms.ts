@@ -119,6 +119,14 @@ export class ProjectRoom extends DurableObject<Env> {
     this.ctx.storage,
     this.env.MEMBERSHIP_JOURNAL === 'compact',
   );
+  /** Rooms are named by organization and project. */
+  private get projectId() {
+    const project = this.ctx.id.name?.split(':')[1];
+    // The session also rejects a room where nothing has been saved.
+    return project && this.ledger.revision !== undefined
+      ? project
+      : this.ledger.session.observation.projectId;
+  }
   private devices = new Devices(this.ctx, this.env);
   private lastContact = new Map<string, number>();
   private watchers = new Set<{
@@ -198,7 +206,7 @@ export class ProjectRoom extends DurableObject<Env> {
   }
   send(actor: Actor, operationId: string, input: Fields) {
     return this.ledger.run(async () => {
-      const projectId = this.ledger.session.observation.projectId;
+      const projectId = this.projectId;
       if (actor.kind !== 'session')
         await checkWriter(this.env, actor, projectId, 'draft');
       const message = await append(
@@ -237,12 +245,7 @@ export class ProjectRoom extends DurableObject<Env> {
         403,
         'Only owners can recover earlier revisions.',
       );
-      integer(
-        revision,
-        'revision',
-        0,
-        this.ledger.session.observation.expectedRevision,
-      );
+      integer(revision, 'revision', 0, this.ledger.head);
       return { snapshot: this.ledger.snapshot(revision) };
     });
   }
@@ -345,15 +348,11 @@ export class ProjectRoom extends DurableObject<Env> {
         if (!waitForBatch || reason !== 'work') break;
       }
       if (waited) {
-        await checkReader(
-          this.env,
-          actor,
-          this.ledger.session.observation.projectId,
-        );
+        await checkReader(this.env, actor, this.projectId);
       }
       return unwrap(
         await this.ledger.run(() => ({
-          revision: this.ledger.session.observation.expectedRevision,
+          revision: this.ledger.head,
           ...(queueView && queue
             ? queuePage(this.ledger, actor, queue, queueView, filter.workOffset)
             : {
@@ -436,8 +435,7 @@ export class ProjectRoom extends DurableObject<Env> {
   }
   private notify(actor: Actor, type: 'revision' | 'work', label: string) {
     this.wake(type);
-    const session = this.ledger.session;
-    const { projectId, expectedRevision: revision } = session.observation;
+    const revision = this.ledger.head;
     if (type === 'revision') {
       this.estimates.clear();
       this.estimateChars = 0;
@@ -445,7 +443,12 @@ export class ProjectRoom extends DurableObject<Env> {
         this.env.DIRECTORY.prepare(
           'UPDATE projects SET revision=?,updated=unixepoch(),name=? WHERE id=? AND revision<?',
         )
-          .bind(revision, session.projectName, projectId, revision)
+          .bind(
+            revision,
+            this.ledger.session.projectName,
+            this.projectId,
+            revision,
+          )
           .run(),
       );
     }
@@ -462,7 +465,7 @@ export class ProjectRoom extends DurableObject<Env> {
   edit(actor: Actor, edit: Edit) {
     return this.ledger.run(async () => {
       this.checkPause(actor);
-      const projectId = this.ledger.session.observation.projectId;
+      const projectId = this.projectId;
       await checkWriter(this.env, actor, projectId);
       const reply = await this.ledger.edit(actor, edit, (entry) =>
         this.assetCheck(projectId, entry),
@@ -481,7 +484,7 @@ export class ProjectRoom extends DurableObject<Env> {
   ) {
     return this.ledger.run(async () => {
       this.checkPause(actor);
-      const projectId = this.ledger.session.observation.projectId;
+      const projectId = this.projectId;
       await checkWriter(this.env, actor, projectId, 'draft');
       const op = await operation(actor, operationId, {
         start: plan,
@@ -490,7 +493,7 @@ export class ProjectRoom extends DurableObject<Env> {
       });
       const existing = this.ledger.replay(op) as Work[] | undefined;
       if (existing) return existing;
-      const revision = this.ledger.session.observation.expectedRevision;
+      const revision = this.ledger.head;
       requireThat(
         expectedRevision === undefined || expectedRevision === revision,
         409,
@@ -556,12 +559,7 @@ export class ProjectRoom extends DurableObject<Env> {
   ) {
     return this.ledger.run(async () => {
       this.checkPause(actor);
-      await checkWriter(
-        this.env,
-        actor,
-        this.ledger.session.observation.projectId,
-        'draft',
-      );
+      await checkWriter(this.env, actor, this.projectId, 'draft');
       const op =
         finish?.op ?? (await operation(actor, operationId, { next: input }));
       const { value, changed } = pull(
@@ -734,7 +732,7 @@ export class ProjectRoom extends DurableObject<Env> {
   ) {
     return this.ledger.run(async () => {
       this.checkPause(actor);
-      const projectId = this.ledger.session.observation.projectId;
+      const projectId = this.projectId;
       await checkWriter(this.env, actor, projectId);
       const op = await operation(actor, operationId, {
         discard: workId,
@@ -867,7 +865,17 @@ export class WorkRoom extends DurableObject<Env> {
     limit: number,
   ) {
     return this.ledger.run(async () => {
-      await this.ensure(actor, address);
+      // A saved draft lists its own journal. Only an untouched one has no
+      // revision until its base is loaded.
+      if (this.ledger.revision === undefined) await this.ensure(actor, address);
+      else
+        unwrap(
+          await room(this.env, actor, address.projectId).base(
+            actor,
+            address.workId,
+            false,
+          ),
+        );
       return this.ledger.changedRecords(after, offset, limit);
     });
   }
@@ -1054,8 +1062,7 @@ export class WorkRoom extends DurableObject<Env> {
       'Only the current queue assignment can edit. Pass the attempt from work_next.',
     );
     requireThat(
-      this.ledger.session.observation.expectedRevision ===
-        edit.expectedRevision ||
+      this.ledger.head === edit.expectedRevision ||
         !!this.ledger.kv.get('op:' + actor.id + ':' + edit.operationId),
       409,
       'Workspace revision changed. Read the workspace before editing.',
