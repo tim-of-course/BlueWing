@@ -6,7 +6,15 @@ import { createProject } from '../../src/core/geometry.ts';
 import { accountApi } from '../src/access.ts';
 import { copyProject, importProject } from '../src/transfers.ts';
 
-mock.module('cloudflare:workers', () => ({ DurableObject: class {} }));
+// Bun keeps one mock for all test files, so match what other files construct.
+mock.module('cloudflare:workers', () => ({
+  DurableObject: class {
+    constructor(ctx, env) {
+      this.ctx = ctx;
+      this.env = env;
+    }
+  },
+}));
 const { sourceProjects } = await import('../src/compute.ts');
 const { ProjectRoom } = await import('../src/rooms.ts');
 
