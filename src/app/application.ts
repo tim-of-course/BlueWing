@@ -248,6 +248,12 @@ export class Application {
     const id = this.activeTakeoffId ?? mainId(project);
     return takeoffProject(project, project.takeoffs[id] ? id : mainId(project));
   }
+  /** Frozen accepted state for internal readers, even before UI signals flush. */
+  workspaceView(
+    id = this.activeTakeoffId ?? undefined,
+  ): Readonly<Project> | null {
+    return this.session?.workspaceView(id) ?? null;
+  }
   private projectFor(id?: string, branch?: BranchView): Project | null {
     if (branch)
       return takeoffProject(branch.session.project, id ?? branch.takeoffId);
@@ -458,7 +464,7 @@ export class Application {
       const project =
         category === 'Changed' &&
         (!request.takeoffId || this.session?.takeoffName(request.takeoffId))
-          ? this.projectFor(request.takeoffId)
+          ? this.workspaceView(request.takeoffId)
           : null;
       const targets = project
         ? changedTargets(request, result.data, project)
