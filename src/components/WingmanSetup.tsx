@@ -3,6 +3,7 @@ import {
   Show,
   createMemo,
   createSignal,
+  onCleanup,
   onSettled,
   untrack,
 } from 'solid-js';
@@ -139,6 +140,17 @@ export default function WingmanSetup(props: {
       setGrants([]);
     }
   };
+  const lastSaved = () =>
+    c.messaging
+      .delivery()
+      .messages.filter((m) => m.sender === 'agent')
+      .at(-1)?.id ?? 0;
+  // Replies that load after the project opens are not new ones.
+  onCleanup(
+    c.messaging.subscribe((change) => {
+      if (change === 'load') setBaseline(lastSaved());
+    }),
+  );
   onSettled(() => {
     if (!cloud) return;
     const check = () => {
@@ -158,12 +170,7 @@ export default function WingmanSetup(props: {
       if (browse) await c.openProject();
       else if (path()) await c.openRecentProject(path());
       else if (!viewer && name().trim()) await c.createProject(name().trim());
-      setBaseline(
-        c.messaging
-          .delivery()
-          .messages.filter((m) => m.sender === 'agent')
-          .at(-1)?.id ?? 0,
-      );
+      setBaseline(lastSaved());
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause));
     } finally {

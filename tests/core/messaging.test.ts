@@ -990,3 +990,152 @@ void test('scrolling skips queued screenshots and switching projects discards la
   storage.readImage = () => Promise.resolve('new');
   assert.equal(await messaging.loadImage(image), image.dataUrl + 'new');
 });
+
+const text = (id: number, sender: Message['sender'], value: string) => ({
+  id,
+  sender,
+  text: value,
+  createdAt: '2026-12-01',
+  attachments: [],
+});
+function slowFixture() {
+  const { storage, messaging } = fixture();
+  const reads: {
+    projectId: string;
+    answer(messages: Message[]): void;
+    fail(error: Error): void;
+  }[] = [];
+  const activity: string[] = [];
+  storage.read = (projectId) =>
+    new Promise((answer, fail) => {
+      reads.push({ projectId, answer, fail });
+    });
+  storage.readActivity = (projectId) => {
+    activity.push(projectId);
+    return Promise.resolve([]);
+  };
+  return { storage, messaging, reads, activity };
+}
+const turn = () => new Promise((resolve) => setImmediate(resolve));
+
+void test('an early bind reads messages and activity together and sends behind them', async () => {
+  const { messaging, reads, activity } = slowFixture();
+  const changes: string[] = [];
+  messaging.subscribe((change) => changes.push(change));
+  const loaded = messaging.bindEarly('a');
+  await turn();
+  assert.deepEqual(changes, ['bind']);
+  assert.equal(messaging.status().projectId, 'a');
+  assert.equal(messaging.status().loading, true);
+  assert.deepEqual(activity, ['a']);
+  const sent = messaging.send('Next', [], 'user');
+  messaging.startActivity({
+    id: 'live',
+    startedAt: 1,
+    afterMessageId: 0,
+    command: 'sheet.render',
+    category: 'Rendered',
+    description: 'Plan',
+    outcome: 'succeeded',
+  });
+  reads[0]?.answer([text(1, 'user', 'Hi'), text(2, 'agent', 'Hello')]);
+  await loaded;
+  assert.equal(messaging.status().loading, false);
+  assert.equal((await sent).id, 3);
+  assert.deepEqual(
+    messaging.delivery().messages.map((message) => message.id),
+    [1, 2, 3],
+  );
+  // A view shared while loading belongs to the turn after the saved reply.
+  assert.deepEqual(
+    messaging.activity.map((entry) => [entry.id, entry.afterMessageId]),
+    [['live', 2]],
+  );
+  assert.deepEqual(
+    changes.filter((change) => change !== 'activity'),
+    ['bind', 'load', 'message'],
+  );
+});
+
+void test('switching abandons a slow load without mixing projects or waiting', async () => {
+  const { messaging, reads } = slowFixture();
+  const first = messaging.bindEarly('a');
+  await turn();
+  const lost = assert.rejects(messaging.send('For A', [], 'user'), /Open a/);
+  await messaging.bind(null);
+  await first;
+  await lost;
+  const second = messaging.bindEarly('b');
+  await turn();
+  reads[0]?.answer([text(1, 'agent', 'Private to A')]);
+  await turn();
+  assert.deepEqual(messaging.snapshot().messages, []);
+  assert.equal(messaging.status().loading, true);
+  reads[1]?.answer([text(1, 'agent', 'For B')]);
+  await second;
+  assert.deepEqual(
+    messaging.snapshot().messages.map((message) => message.text),
+    ['For B'],
+  );
+  // Reopening A while B loads keeps only the newest answer.
+  const third = messaging.bindEarly('b');
+  const fourth = messaging.bindEarly('a');
+  await third;
+  await turn();
+  const last = reads.at(-1);
+  assert.equal(last?.projectId, 'a');
+  last.answer([]);
+  await fourth;
+  assert.equal(messaging.status().projectId, 'a');
+  assert.deepEqual(messaging.snapshot().messages, []);
+});
+
+void test('a failed early load reports its error and blocks sends like a normal bind', async () => {
+  const { messaging, storage, reads } = slowFixture();
+  storage.readActivity = () => Promise.reject(new Error('No history'));
+  const loaded = messaging.bindEarly('a');
+  await turn();
+  reads[0]?.fail(new Error('Offline'));
+  await loaded;
+  const early = messaging.status();
+  storage.read = () => Promise.reject(new Error('Offline'));
+  await messaging.bind('a');
+  assert.deepEqual(early, messaging.status());
+  assert.match(early.loadError ?? '', /load Wingman conversation: Offline/);
+  await assert.rejects(messaging.send('Hi', [], 'user'), /Offline/);
+});
+
+void test('a hosted project opens before its chat, and a refused project leaves none', async () => {
+  const { storage, reads } = slowFixture();
+  const id = '00000000-0000-4000-8000-000000000001';
+  let refuse = false;
+  const cloud = {
+    chat: Object.assign(storage, { bind: () => undefined }),
+    library: { read: () => Promise.resolve('{}') },
+    namespace: '',
+    subscribe: () => () => undefined,
+    open: () => Promise.resolve(),
+    close: () => Promise.resolve(),
+    loadBranches: () => Promise.resolve([]),
+    load: () =>
+      refuse
+        ? Promise.reject(new Error('Project not found'))
+        : Promise.resolve({ ...createProject('Clinic'), id }),
+    attach: (project: ReturnType<typeof createProject>) =>
+      new ProjectSession(project),
+  } as unknown as NonNullable<ConstructorParameters<typeof Application>[1]>;
+  const app = new Application(false, cloud);
+  await app.dispatch({ name: 'project.open', payload: { path: id } });
+  assert.equal(app.project?.id, id);
+  assert.equal(app.messaging.status().loading, true);
+  await app.dispatch({ name: 'project.close', ...app.observe() });
+  assert.equal(app.messaging.status().projectId, null);
+  refuse = true;
+  await assert.rejects(
+    app.dispatch({ name: 'project.open', payload: { path: id } }),
+    /not found/,
+  );
+  assert.equal(app.project, null);
+  assert.equal(app.messaging.status().projectId, null);
+  assert.equal(reads.length, 2);
+});
