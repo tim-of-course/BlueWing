@@ -513,9 +513,142 @@ void test('checkpoints save every ten edits and restore onto the reopened projec
   assert.equal(reopened.session.project.name, 'After crash');
 });
 
-void test('branches beyond eight unload to checkpoints and reload on use', async () => {
+void test('new branches share only deeply frozen live records', async () => {
+  const { live, session, on } = harness();
+  const original = session.workspaceView().geometries.g;
+  assert.ok(original);
+  for (const name of ['a', 'b']) {
+    await live({ name: 'branch.start', payload: { name } });
+    const head = (await session.branchView(name)).session;
+    assert.ok(head instanceof ProjectSession);
+    assert.equal(head.workspaceView().geometries.g, original);
+  }
+  assert.throws(() => original.points.push({ x: 1, y: 2 }), TypeError);
+  await on('a', { name: 'geometry.put', payload: trace('g') });
+  assert.deepEqual(session.project.geometries.g, original);
+  assert.deepEqual(
+    (await session.branchView('b')).session.project.geometries.g,
+    original,
+  );
+});
+
+void test('rotating twelve branches drops calculations but keeps revisions and undo', async () => {
+  const { session, live, on, writes } = harness();
+  const names = Array.from({ length: 12 }, (_, i) => String(i));
+  const calculate = async (name: string) => {
+    const view = await session.branchView(name);
+    return view.session.calculationFor(view.session.mainTakeoffId);
+  };
+  await live({ name: 'branch.start', payload: { name: '0' } });
+  await on('0', { name: 'geometry.put', payload: trace('private') });
+  const before = await calculate('0');
+  const observed = (await session.branchView('0')).session.observation;
+  for (const name of names.slice(1)) {
+    await live({ name: 'branch.start', payload: { name } });
+    await calculate(name);
+  }
+  await live({ name: 'notes.write', payload: { markdown: 'Live edit' } });
+  const after = await calculate('0');
+  assert.notEqual(after, before);
+  assert.deepEqual(after, before);
+  await session.dispatch({ ...observed, branch: '0', name: 'history.undo' });
+  // One more write saved the edit when eight newer branches were in use.
+  assert.equal(writes.length, names.length + 1);
+  assert.equal(session.project.geometries.private, undefined);
+  assert.equal(
+    (await session.branchView('1')).session.project.geometries.private,
+    undefined,
+  );
+});
+
+void test('a crash loses edits from at most the eight branches used last', async () => {
+  const { session, live, on, checkpoints, persistence } = harness();
+  const names = Array.from({ length: 16 }, (_, i) => `b${String(i)}`);
+  for (const name of names)
+    await live({ name: 'branch.start', payload: { name } });
+  for (const name of names)
+    await on(name, { name: 'geometry.put', payload: trace(name) });
+  const saved = () =>
+    names.filter(
+      (name) => (checkpoints.get(name) as { edits: number }).edits === 1,
+    );
+  assert.deepEqual(saved(), names.slice(0, 8));
+  // They stay loaded, so undo still works and the revision has not moved.
+  assert.equal(session.branches[0]?.revision, 1);
+  await on('b0', { name: 'history.undo' });
+
+  // A crash during a save, or a failed one, keeps the previous checkpoint.
+  const before = structuredClone([...checkpoints]);
+  const save = persistence.saveBranches?.bind(persistence);
+  assert.ok(save);
+  persistence.saveBranches = () => Promise.reject(new Error('disk full'));
+  await on('b1', { name: 'geometry.put', payload: trace('again') });
+  await assert.rejects(session.flushBranches(), /disk full/);
+  assert.deepEqual([...checkpoints], before);
+  persistence.saveBranches = save;
+  await session.flushBranches();
+  assert.ok(session.branches.every((branch) => branch.unsavedEdits === 0));
+  assert.deepEqual(
+    names.map((name) => (checkpoints.get(name) as { edits: number }).edits),
+    [2, 2, ...names.slice(2).map(() => 1)],
+  );
+});
+
+void test('a branch keeps copies of only the records it changed', async () => {
+  const { session, live, on } = harness();
+  await live({ name: 'geometry.put', payload: trace('h') });
+  await live({ name: 'branch.start', payload: { name: 'a' } });
+  const records = async () => {
+    const { session: head } = await session.branchView('a');
+    assert.ok(head instanceof ProjectSession);
+    return head.workspaceView().geometries;
+  };
+  const shared = session.workspaceView().geometries;
+  // This command edits a private copy of the whole project.
+  await on('a', {
+    name: 'batch',
+    payload: {
+      commands: [
+        {
+          name: 'level.put',
+          payload: { id: 'l', name: 'Level', elevation: 1 },
+        },
+        { name: 'geometry.move', payload: { ids: ['h'], dx: 1, dy: 0 } },
+      ],
+    },
+  });
+  assert.equal((await records()).g, shared.g);
+  assert.equal((await records()).h?.points[0]?.x, 2);
+  assert.equal(shared.h?.points[0]?.x, 1);
+  await on('a', { name: 'branch.rebase' });
+  assert.equal((await records()).g, shared.g);
+  assert.equal((await records()).h?.points[0]?.x, 2);
+});
+
+void test('failed eviction checkpoint keeps the unsaved branch and its history', async () => {
+  const { live, on, persistence, session } = harness();
+  const save = persistence.saveBranches?.bind(persistence);
+  assert.ok(save);
+  await live({ name: 'branch.start', payload: { name: 'dirty' } });
+  await on('dirty', { name: 'geometry.put', payload: trace('private') });
+  let failed = false;
+  persistence.saveBranches = (writes) => {
+    if (writes[0]?.name !== 'dirty') return save(writes);
+    failed = true;
+    return Promise.reject(new Error('disk full'));
+  };
+  for (let i = 0; i < 16; i++)
+    await live({ name: 'branch.start', payload: { name: String(i) } });
+  assert.ok(failed);
+  assert.ok(
+    (await session.branchView('dirty')).session.project.geometries.private,
+  );
+  await on('dirty', { name: 'history.undo' });
+});
+
+void test('branches beyond sixteen unload to checkpoints and reload on use', async () => {
   const { live, on, checkpoints } = harness();
-  for (let index = 0; index < 9; index++) {
+  for (let index = 0; index < 17; index++) {
     const name = `u${String(index)}`;
     await live({ name: 'branch.start', payload: { name } });
     await on(name, { name: 'geometry.put', payload: trace(name) });
@@ -539,19 +672,19 @@ void test('clean eviction skips writes but a reload onto a later live revision m
   const { live, on, writes, session, checkpoints } = harness();
   const start = (name: string) =>
     live({ name: 'branch.start', payload: { name } });
-  for (let index = 0; index < 9; index++) await start(String(index));
+  for (let index = 0; index < 17; index++) await start(String(index));
   assert.deepEqual(
     writes.map((w) => w.name),
-    Array.from({ length: 9 }, (_, i) => String(i)),
+    Array.from({ length: 17 }, (_, i) => String(i)),
   );
   await on('0', { name: 'project.inspect' });
-  assert.equal(writes.length, 9);
+  assert.equal(writes.length, 17);
   await live({ name: 'notes.write', payload: { markdown: 'Live edit' } });
   await on('1', { name: 'project.inspect' });
   const advanced = session.branches.find((b) => b.name === '1');
   assert.equal(advanced?.revision, 1);
   assert.equal(advanced.unsavedEdits, 0);
-  for (let index = 0; index < 8; index++) await start('new' + String(index));
+  for (let index = 0; index < 16; index++) await start('new' + String(index));
   const saved = checkpoints.get('1') as {
     revision: number;
     baseRevision: number;
