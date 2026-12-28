@@ -25,8 +25,9 @@ const WINDOWS_WEBVIEW2_BROWSER_ARGS: &str = concat!(
 
 #[derive(Default)]
 struct Native {
-    database: Option<storage::Database>,
+    // Dropped first: closing the database waits for the snapshots reading it.
     snapshots: storage::Snapshots,
+    database: Option<storage::Database>,
 }
 type Shared = Mutex<Native>;
 type WebCache = Mutex<cache::Cache>;

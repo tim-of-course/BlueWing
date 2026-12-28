@@ -15,11 +15,10 @@ use std::{
     io::{Read, Seek, SeekFrom, Write},
     path::Path,
     sync::{
-        Arc,
+        Arc, RwLock,
         atomic::{AtomicBool, Ordering},
         mpsc::{Receiver, Sender, TryRecvError, channel},
     },
-    thread::JoinHandle,
     time::Duration,
 };
 
@@ -48,30 +47,42 @@ enum Request {
         length: usize,
         reply: Sender<Result<Vec<u8>, String>>,
     },
-    /// Continue from a temporary copy, so the write-ahead log can be reused.
-    Detach,
+    /// Continue from a temporary copy, so the write-ahead log can be reused. The sender
+    /// is dropped once the project file is released and the log is checkpointed.
+    Detach(Sender<()>),
 }
 
 /// Reads one saved BLOB on its own thread and connection. The open BLOB holds a
 /// SQLite read transaction: its bytes stay as they were when opened, whatever the
 /// project's connection writes, and neither side waits for the other. Keeping it
 /// open also lets SQLite remember the overflow pages it has already passed.
+///
+/// Dropping it does not wait: the thread may be in a long checkpoint, and edits must not
+/// queue behind that. Closing the database waits for the thread instead.
 struct BlobReader {
-    requests: Option<Sender<Request>>,
+    requests: Sender<Request>,
     stop: Arc<AtomicBool>,
-    thread: Option<JoinHandle<()>>,
 }
 
 impl BlobReader {
-    /// Returns once the snapshot is taken, before any overflow page is read.
-    fn start(path: &str, table: &str, column: &str, row_id: i64) -> Result<(Self, u64), String> {
+    /// Returns once the snapshot is taken, before any overflow page is read. The thread
+    /// holds `readers` for reading as long as it runs.
+    fn start(
+        path: &str,
+        table: &str,
+        column: &str,
+        row_id: i64,
+        readers: Arc<RwLock<()>>,
+    ) -> Result<(Self, u64), String> {
         let (requests, receiver) = channel();
         let (ready, opened) = channel();
         let stop = Arc::new(AtomicBool::new(false));
         let (path, table, column) = (path.to_owned(), table.to_owned(), column.to_owned());
         let stopped = stop.clone();
-        let thread = std::thread::Builder::new()
+        std::thread::Builder::new()
             .spawn(move || {
+                // Declared first, so it is released after the connection has closed.
+                let _running = readers.read();
                 let connection =
                     match Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE) {
                         Ok(connection) => connection,
@@ -88,18 +99,20 @@ impl BlobReader {
                     Err(error) => return drop(ready.send(Err(error.to_string()))),
                 };
                 let _ = ready.send(Ok(blob.len() as u64));
-                let Some(file) = serve_blob(blob, &receiver, &stopped) else {
-                    return;
-                };
+                let detached = serve_blob(blob, &receiver, &stopped);
                 // Writes made while the snapshot was held can now reach the main file.
-                // Do that here, or the next edit would. Another checkpoint may be running.
-                while !stopped.load(Ordering::Relaxed)
-                    && connection.query_row("PRAGMA wal_checkpoint(PASSIVE)", [], |row| row.get(0))
-                        == Ok(1)
+                // Do that here, even when closing, or the next edit would. Another
+                // checkpoint may be running.
+                while connection.query_row("PRAGMA wal_checkpoint(PASSIVE)", [], |row| row.get(0))
+                    == Ok(1)
                 {
-                    std::thread::sleep(Duration::from_millis(20));
+                    std::thread::sleep(Duration::from_millis(1));
                 }
                 drop(connection);
+                let Some((file, released)) = detached else {
+                    return;
+                };
+                drop(released);
                 for request in receiver {
                     if let Request::Read {
                         offset,
@@ -112,35 +125,23 @@ impl BlobReader {
                 }
             })
             .map_err(|e| e.to_string())?;
-        let reader = Self {
-            requests: Some(requests),
-            stop,
-            thread: Some(thread),
-        };
         let length = opened.recv().map_err(|e| e.to_string())??;
-        Ok((reader, length))
-    }
-
-    fn send(&self, request: Request) {
-        if let Some(requests) = &self.requests {
-            let _ = requests.send(request);
-        }
+        Ok((Self { requests, stop }, length))
     }
 }
 
 impl Drop for BlobReader {
-    /// Waits for the thread, so the project file has no reader left afterwards.
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Relaxed);
-        self.requests = None;
-        if let Some(thread) = self.thread.take() {
-            let _ = thread.join();
-        }
     }
 }
 
 /// Answers reads until the reader closes, or returns the copy that replaces the BLOB.
-fn serve_blob(blob: Blob<'_>, requests: &Receiver<Request>, stop: &AtomicBool) -> Option<File> {
+fn serve_blob(
+    blob: Blob<'_>,
+    requests: &Receiver<Request>,
+    stop: &AtomicBool,
+) -> Option<(File, Sender<()>)> {
     let total = blob.len() as u64;
     // SQLite finds a far offset by reading every earlier overflow page once. Do that
     // ahead of the first far read, in steps short enough to close promptly.
@@ -184,12 +185,12 @@ fn serve_blob(blob: Blob<'_>, requests: &Receiver<Request>, stop: &AtomicBool) -
                         .map_err(|e| e.to_string()),
                 );
             }
-            Request::Detach if detachable => match copy_blob(&blob, stop) {
-                Ok(file) => return Some(file),
+            Request::Detach(released) if detachable => match copy_blob(&blob, stop) {
+                Ok(file) => return Some((file, released)),
                 // The snapshot is still valid. Keep it rather than fail reads.
                 Err(_) => detachable = false,
             },
-            Request::Detach => (),
+            Request::Detach(_) => (),
         }
     }
     None
@@ -282,23 +283,28 @@ pub fn snapshot_request(
         Source::File(file) => {
             let _ = reply.send(read_file_range(file, offset, length));
         }
-        Source::Blob(reader) => reader.send(Request::Read {
-            offset,
-            length,
-            reply,
-        }),
+        Source::Blob(reader) => {
+            let _ = reader.requests.send(Request::Read {
+                offset,
+                length,
+                reply,
+            });
+        }
     }
     Ok(response)
 }
 
 /// Open BLOB snapshots stop SQLite from reusing the write-ahead log. Before it grows
-/// large, have them continue from copies, which they make on their own threads.
-fn detach_blobs(snapshots: &Snapshots) {
+/// large, have them continue from copies, which they make on their own threads. The
+/// result disconnects once every one of them has let go, or could not make its copy.
+fn detach_blobs(snapshots: &Snapshots) -> Receiver<()> {
+    let (released, all_released) = channel();
     for snapshot in snapshots.values() {
         if let Source::Blob(reader) = &snapshot.source {
-            reader.send(Request::Detach);
+            let _ = reader.requests.send(Request::Detach(released.clone()));
         }
     }
+    all_released
 }
 
 pub fn snapshot_reply(reply: Reply) -> Result<Vec<u8>, String> {
@@ -320,8 +326,10 @@ pub struct Database {
     // Drop SQLite before releasing the application's exclusive writer lock.
     connection: Connection,
     /// Saved PDFs can be read in place: WAL lets readers and the writer overlap, and
-    /// the file is on a local disk.
+    /// the file is on a local disk. Only Windows can tell the latter.
     direct: bool,
+    /// Held for reading by every thread that may have the project file open.
+    readers: Arc<RwLock<()>>,
     _lock: File,
 }
 
@@ -345,7 +353,10 @@ impl Drop for Database {
     /// project is one portable file. SQLite's own close checkpoint is skipped when
     /// another process has the file open; this checkpoint still backfills the frames.
     /// Runs before the fields drop, so the writer lock outlives the connection.
+    /// Waits for BLOB readers, so the project file is closed afterwards. They run until
+    /// their snapshots are released, which must happen first.
     fn drop(&mut self) {
+        let _all_finished = self.readers.write();
         let _ = self
             .connection
             .execute_batch("PRAGMA wal_checkpoint(TRUNCATE);");
@@ -445,7 +456,8 @@ impl Database {
             .map_err(|error| error.to_string())?;
         Ok(Self {
             connection,
-            direct: wal && local,
+            direct: cfg!(windows) && wal && local,
+            readers: Arc::default(),
             _lock: lock,
         })
     }
@@ -511,7 +523,9 @@ impl Database {
             .connection
             .path()
             .filter(|_| self.direct)
-            .and_then(|path| BlobReader::start(path, table, column, row_id).ok());
+            .and_then(|path| {
+                BlobReader::start(path, table, column, row_id, self.readers.clone()).ok()
+            });
         let (source, length) = match direct {
             Some((reader, length)) => (Source::Blob(reader), length),
             None => {
@@ -563,8 +577,11 @@ impl Database {
             .filter_map(|statement| snapshots.get(&statement.blob.as_ref()?.token))
             .map(|snapshot| snapshot.length)
             .sum();
-        if imported > WAL_LIMIT {
-            detach_blobs(snapshots);
+        let large = imported > 0 && self.wal_length() + imported > WAL_LIMIT;
+        if large {
+            // Wait, so that this commit can checkpoint its own log. Otherwise a later edit
+            // may have to, or may wait for a reader that does.
+            let _ = detach_blobs(snapshots).recv();
         }
         let transaction = self
             .connection
@@ -608,11 +625,21 @@ impl Database {
         transaction.authorizer(None::<fn(AuthContext<'_>) -> Authorization>);
         result?;
         transaction.commit().map_err(|error| error.to_string())?;
-        let wal = format!("{}-wal", self.connection.path().unwrap_or_default());
-        if std::fs::metadata(wal).is_ok_and(|file| file.len() > WAL_LIMIT) {
+        if large {
+            // The next edit would otherwise shrink the log, which takes time too.
+            let _ = self
+                .connection
+                .execute_batch("PRAGMA wal_checkpoint(TRUNCATE);");
+        }
+        if self.wal_length() > WAL_LIMIT {
             detach_blobs(snapshots);
         }
         Ok(())
+    }
+
+    fn wal_length(&self) -> u64 {
+        let wal = format!("{}-wal", self.connection.path().unwrap_or_default());
+        std::fs::metadata(wal).map_or(0, |file| file.len())
     }
 }
 
@@ -799,7 +826,7 @@ mod tests {
                 .snapshot_blob(&mut snapshots, "assets", "data", 1)
                 .unwrap();
             assert_eq!(info.length, bytes.len() as u64);
-            assert_eq!(is_blob(&snapshots, &info.token), direct);
+            assert_eq!(is_blob(&snapshots, &info.token), direct && cfg!(windows));
             let check = |snapshots: &Snapshots| {
                 // The end comes first, as PDFium reads it.
                 for (offset, length) in [
@@ -879,6 +906,86 @@ mod tests {
         })
         .collect();
         assert_eq!(read, bytes);
+    }
+
+    #[test]
+    fn large_imports_leave_no_checkpoint_to_later_edits() {
+        // Megabytes logged behind the open PDF, then imported.
+        for (logged, imported) in [(0, 33), (20, 15)] {
+            let directory = tempfile::tempdir().unwrap();
+            let path = directory.path().join("project.db");
+            let bytes = pattern(MAX_CHUNK_LENGTH as usize * 2 + 7);
+            let mut database = with_asset(&path, &bytes);
+            let mut snapshots = Snapshots::new();
+            let open = database
+                .snapshot_blob(&mut snapshots, "assets", "data", 1)
+                .unwrap();
+            let sql = "INSERT INTO assets VALUES('logged', zeroblob(? * 1048576))";
+            let log = statement(sql, vec![json!(logged)]);
+            database
+                .transaction_with_snapshots(vec![log], &snapshots)
+                .unwrap();
+            let source = directory.path().join("source.pdf");
+            std::fs::write(&source, vec![7; imported << 20]).unwrap();
+            let source = snapshot_open(&mut snapshots, &source).unwrap();
+            let mut import = statement(
+                "INSERT INTO assets VALUES('import', zeroblob(?))",
+                vec![json!(source.length)],
+            );
+            import.blob = Some(BlobSource {
+                token: source.token,
+                table: "assets".into(),
+                column: "data".into(),
+            });
+            database
+                .transaction_with_snapshots(vec![import], &snapshots)
+                .unwrap();
+            // SQLite empties the log only after copying all of it to the main file.
+            assert_eq!(std::fs::metadata(wal_path(&path)).unwrap().len(), 0);
+            assert_eq!(
+                snapshot_read(&snapshots, &open.token, 65530, 20).unwrap(),
+                bytes[65530..65550]
+            );
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn releasing_a_blob_snapshot_does_not_wait_but_closing_does() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("project.db");
+        let mut database = with_asset(&path, &pattern(9000));
+        let mut snapshots = Snapshots::new();
+        let info = database
+            .snapshot_blob(&mut snapshots, "assets", "data", 1)
+            .unwrap();
+        database
+            .transaction_with_snapshots(
+                vec![statement("PRAGMA user_version=2", vec![])],
+                &snapshots,
+            )
+            .unwrap();
+        // A full checkpoint waits for this writer and keeps the reader's own waiting.
+        let writer = Connection::open(&path).unwrap();
+        writer.execute_batch("BEGIN IMMEDIATE").unwrap();
+        let other = Connection::open(&path).unwrap();
+        other
+            .busy_timeout(std::time::Duration::from_secs(60))
+            .unwrap();
+        let checkpoint =
+            std::thread::spawn(move || other.execute_batch("PRAGMA wal_checkpoint(FULL)"));
+        let probe = Connection::open(&path).unwrap();
+        while probe.query_row("PRAGMA wal_checkpoint(PASSIVE)", [], |row| row.get(0)) != Ok(1) {
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        snapshots.remove(&info.token);
+        assert!(database.readers.try_write().is_err());
+        writer.execute_batch("ROLLBACK").unwrap();
+        checkpoint.join().unwrap().unwrap();
+        drop((writer, probe));
+        drop(database);
+        assert!(!wal_path(&path).exists());
+        std::fs::rename(&path, directory.path().join("moved.db")).unwrap();
     }
 
     #[test]
