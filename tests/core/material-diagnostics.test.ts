@@ -10,7 +10,7 @@ import type {
   ConstructionSource,
 } from '../../src/core/construction-types';
 
-void test('quantity diagnostics keep the most specific source scope and preserve unresolved problems', () => {
+void test('quantity diagnostics show each scoped message once and preserve unresolved problems', () => {
   const member = (id: string, source: ConstructionSource) => ({
     ...source,
     id,
@@ -86,6 +86,7 @@ void test('quantity diagnostics keep the most specific source scope and preserve
         geometryId: 'trace-a',
       },
       { code: 'geometry', message: 'Geometry issue', geometryId: 'trace-b' },
+      { code: 'wall', message: 'Wall issue', wallId: 'wall-b' },
       {
         code: 'missing-wall',
         message: 'Unresolved wall issue',
@@ -99,6 +100,10 @@ void test('quantity diagnostics keep the most specific source scope and preserve
   const project = createProject('Diagnostics');
   summarizeMaterials(project, model);
   const rows = modeledOutputs(project, model);
+  assert.deepEqual(
+    model.diagnostics.filter((d) => d.code === 'wall').map((d) => d.wallId),
+    ['wall-a', 'wall-b'],
+  );
   const modeled = rows.filter((row) => row.modeling === 'modeled');
   assert.deepEqual(
     Object.fromEntries(modeled.map((row) => [row.materialId, row.diagnostics])),

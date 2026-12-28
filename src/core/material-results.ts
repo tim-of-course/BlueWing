@@ -255,8 +255,12 @@ export function modeledOutputs(
       if (d.geometryId) return geometries.has(d.geometryId);
       return true;
     });
-    for (const diagnostic of matches) represented.add(diagnostic);
-    return matches.map((d) => d.message);
+    const distinct = new Set<string>();
+    for (const diagnostic of matches) {
+      represented.add(diagnostic);
+      distinct.add(diagnostic.message);
+    }
+    return [...distinct];
   };
   const pieces = new Map(result.pieces.map((p) => [p.id, p]));
   const surfaces = new Map(result.surfaces.map((s) => [s.id, s]));
