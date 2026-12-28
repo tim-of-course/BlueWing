@@ -1,5 +1,3 @@
-import { partSize } from '../cloud/protocol';
-
 // Immutable 4 KiB ranges observed during page discovery. The uploader proposes
 // only offsets. The server copies bytes from the actual multipart upload.
 export const indexBlock = 4096;
@@ -10,6 +8,8 @@ export const indexPerPart = 32;
 export const indexHead = 128;
 export const pageLimit = 2048;
 export const pagesPerPart = 224;
+// Blocks in one 8 MiB upload part.
+const partLength = 2048;
 export const smallFile = 4 * 1024 * 1024;
 
 export function observeDirectory(
@@ -22,7 +22,7 @@ export function observeDirectory(
     pages() {
       const used: number[] = [];
       const opening = Array.from(observed ?? []).filter((block) => {
-        const part = Math.floor((block * indexBlock) / partSize);
+        const part = Math.floor(block / partLength);
         used[part] = (used[part] ?? 0) + 1;
         return used[part] <= indexPerPart;
       });
