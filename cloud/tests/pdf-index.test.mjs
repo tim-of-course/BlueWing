@@ -16,8 +16,8 @@ import {
   indexEntry,
   indexHead,
   indexLimit,
-  indexPerPart,
   observeDirectory,
+  partBlocks,
   unpackIndex,
 } from '../../src/pdf/seek-index.ts';
 import { pdfFile } from './studio-plan.mjs';
@@ -63,21 +63,24 @@ async function store(blocks, legacy) {
     uploadPart: (partNumber) =>
       Promise.resolve({ partNumber, etag: String(partNumber) }),
   };
-  const head = new Set(blocks.slice(0, indexHead));
   const parts = [];
   for (let start = 0; start < pdf.length; start += partSize) {
-    const selected = blocks.filter(
-      (b) => b * indexBlock >= start && b * indexBlock < start + partSize,
-    );
-    assert.ok(selected.length <= indexPerPart);
+    const { head, pages } = partBlocks(blocks, start, partSize);
     const data = Uint8Array.from(pdf.subarray(start, start + partSize)).buffer;
-    const n = legacy
-      ? selected.length
-      : selected.filter((b) => head.has(b)).length;
-    parts.push(
-      await indexedPart(env, upload, parts.length + 1, data, selected, n),
+    const part = await indexedPart(
+      env,
+      upload,
+      parts.length + 1,
+      data,
+      legacy ? [...head, ...pages] : head,
+      legacy ? [] : pages,
     );
+    parts.push(part);
   }
+  // Main's server stored no page count with a part.
+  if (legacy)
+    for (const { customMetadata } of files.values())
+      delete customMetadata.pages;
   const sums = await finishIndex(env, 'plan', 'upload', parts);
   assert.equal(sums.length, parts.length * 64);
   return {
@@ -100,8 +103,8 @@ test('a long PDF opens from a small head, loads later pages on demand and surviv
 
   const { head, pages } = await store(blocks);
   // Older readers accept at most 384 entries and ignore the page list.
-  assert.equal(head.length, (indexHead + 2) * indexEntry);
-  assert.equal(pages.length, (blocks.length - indexHead) * indexEntry);
+  assert.ok(head.length <= (indexHead + 2) * indexEntry);
+  assert.equal(head.length + pages.length, (blocks.length + 2) * indexEntry);
   for (const [block, bytes] of unpackIndex(head)) {
     const original = pdf.subarray(block * indexBlock, (block + 1) * indexBlock);
     assert.deepEqual(
@@ -147,16 +150,27 @@ test('a long PDF opens from a small head, loads later pages on demand and surviv
   const normal = await read(head, [count - 2], chunk);
   assert.equal(normal.chunks, Math.ceil(pages.length / indexEntry / 384));
   assert.ok(normal.ranges <= 2);
-  // A failed chunk is tried once, then the original supplies those blocks.
+  // After one failed, short or mislabeled chunk, only the original is read.
   const lost = await read(head, late, () => undefined);
-  assert.equal(lost.chunks, normal.chunks);
+  assert.equal(lost.chunks, 1);
   assert.ok(lost.ranges > normal.ranges);
-  await read(head, late, (n, begin, end) =>
-    n === 2 ? pages.subarray(begin, end - 1) : pages.subarray(begin, end),
-  );
+  const damaged = pages.slice();
+  damaged[384 * indexEntry] ^= 1;
+  for (const second of [
+    (begin, end) => pages.subarray(begin, end - 1),
+    (begin, end) => damaged.subarray(begin, end),
+  ])
+    assert.equal(
+      (
+        await read(head, late, (n, begin, end) =>
+          n === 2 ? second(begin, end) : chunk(n, begin, end),
+        )
+      ).chunks,
+      2,
+    );
   await read(head.subarray(0, head.length - 9), late, chunk);
 
-  // An earlier client sends no head count. Its blocks all stay in the head.
+  // Parts from an earlier client or server have only head blocks.
   const old = await store(blocks.slice(0, 200), true);
   assert.equal(old.pages, undefined);
   assert.equal(old.head.length, 200 * indexEntry);

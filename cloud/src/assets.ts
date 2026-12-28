@@ -1,4 +1,5 @@
 import { partSize } from '../../src/cloud/protocol';
+import { pagesPerPart } from '../../src/pdf/seek-index';
 import {
   directoryKey,
   finishIndex,
@@ -266,19 +267,19 @@ export async function assetApi(
       400,
       'Incorrect part length',
     );
+    const start = (part - 1) * partSize;
     const blocks = selectBlocks(
       request.headers.get('x-bluewing-blocks'),
-      (part - 1) * partSize,
+      start,
       length,
     );
-    // Earlier clients send only blocks that belong in the head.
-    const head = integer(
-      Number(request.headers.get('x-bluewing-head') ?? blocks.length),
-      'PDF directory head',
-      0,
-      blocks.length,
+    const pages = selectBlocks(
+      request.headers.get('x-bluewing-pages'),
+      start,
+      length,
+      pagesPerPart,
     );
-    if (part === 1 || blocks.length) {
+    if (part === 1 || blocks.length || pages.length) {
       const buffer = await request.arrayBuffer();
       if (part === 1)
         requireThat(
@@ -286,10 +287,10 @@ export async function assetApi(
           400,
           'Only PDF files can be imported',
         );
-      return json(await indexedPart(env, upload, part, buffer, blocks, head));
+      return json(await indexedPart(env, upload, part, buffer, blocks, pages));
     }
     return json(
-      await indexedPart(env, upload, part, request.body, blocks, head),
+      await indexedPart(env, upload, part, request.body, blocks, pages),
     );
   }
   if (path === 'complete' && request.method === 'POST') {

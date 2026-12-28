@@ -1,6 +1,6 @@
 import { api, retry } from './api';
 import { partSize } from './protocol';
-import { indexBlock, indexHead, indexPerPart } from '../pdf/seek-index';
+import { partBlocks } from '../pdf/seek-index';
 
 export interface Source {
   id: string;
@@ -57,7 +57,6 @@ export async function uploadSource(
     }),
   );
   if (info.ready) return;
-  const head = new Set(file.blocks?.slice(0, indexHead));
   const pieces = Math.ceil(file.length / info.partSize);
   const parts: { partNumber: number; etag: string }[] = [];
   let cursor = 0,
@@ -71,26 +70,17 @@ export async function uploadSource(
           start,
           Math.min(info.partSize, file.length - start),
         );
-        const blocks = file.blocks
-          ?.filter(
-            (b) =>
-              b * indexBlock >= start && b * indexBlock < start + data.length,
-          )
-          .slice(0, indexPerPart);
+        const { head, pages } = partBlocks(
+          file.blocks ?? [],
+          start,
+          data.length,
+        );
         parts[index] = await retry(() =>
-          api(
-            base + '/' + String(index + 1),
-            'PUT',
-            data,
-            blocks?.length
-              ? {
-                  'x-bluewing-blocks': blocks.join(','),
-                  'x-bluewing-head': String(
-                    blocks.filter((b) => head.has(b)).length,
-                  ),
-                }
-              : undefined,
-          ),
+          api(base + '/' + String(index + 1), 'PUT', data, {
+            // Earlier servers accept 32 blocks here and ignore the other header.
+            ...(head.length ? { 'x-bluewing-blocks': head.join(',') } : {}),
+            ...(pages.length ? { 'x-bluewing-pages': pages.join(',') } : {}),
+          }),
         );
         done++;
         progress(

@@ -1,12 +1,15 @@
+import { partSize } from '../cloud/protocol';
+
 // Immutable 4 KiB ranges observed during page discovery. The uploader proposes
 // only offsets. The server copies bytes from the actual multipart upload.
 export const indexBlock = 4096;
 export const indexEntry = indexBlock + 4;
 export const indexLimit = 384;
+export const indexPerPart = 32;
 // Readers fetch the head before opening a file, and other pages on demand.
 export const indexHead = 128;
 export const pageLimit = 2048;
-export const indexPerPart = 256;
+export const pagesPerPart = 224;
 export const smallFile = 4 * 1024 * 1024;
 
 export function observeDirectory(
@@ -17,7 +20,13 @@ export function observeDirectory(
     // The head holds opening blocks, then the first pages. Long xref reads
     // are sequential, which range lookahead already handles well.
     pages() {
-      observed = new Set(Array.from(observed ?? []).slice(0, indexHead - 32));
+      const used: number[] = [];
+      const opening = Array.from(observed ?? []).filter((block) => {
+        const part = Math.floor((block * indexBlock) / partSize);
+        used[part] = (used[part] ?? 0) + 1;
+        return used[part] <= indexPerPart;
+      });
+      observed = new Set(opening.slice(0, indexHead - 32));
     },
     read: (offset: number, length: number) => {
       if (observed && length <= 128 * 1024) {
@@ -36,6 +45,17 @@ export function observeDirectory(
       return blocks;
     },
   };
+}
+
+/** Split one upload part's blocks between the head and the later pages. */
+export function partBlocks(blocks: number[], start: number, length: number) {
+  const inside = (b: number) =>
+    b * indexBlock >= start && b * indexBlock < start + length;
+  const head = blocks.slice(0, indexHead).filter(inside).slice(0, indexPerPart);
+  const pages = blocks
+    .filter((b) => inside(b) && !head.includes(b))
+    .slice(0, pagesPerPart);
+  return { head, pages };
 }
 
 export function packIndex(part: Uint8Array, start: number, blocks: number[]) {

@@ -47,11 +47,12 @@ export function openFile(
     const ready = new Int32Array(buffer, 0, 1);
     const range: Range = { begin, end, buffer, ...(pages ? { pages } : {}) };
     request(range);
-    Atomics.wait(ready, 0, 0, 25000);
+    Atomics.wait(ready, 0, 0, pages ? 12000 : 25000);
     return Atomics.load(ready, 0) === 1 ? range : undefined;
   };
-  // Later pages need most page entries, so fetch them in large chunks. Try each
-  // chunk once: the PDF itself still holds every byte if one is unavailable.
+  // Later pages need most page entries, so fetch them in large chunks. After
+  // any failure use only the PDF, which holds every byte, so a broken or slow
+  // page file can delay a reader once.
   const indexed = (offset: number) => {
     const block = Math.floor(offset / indexBlock);
     const entry = missing.get(block);
@@ -61,12 +62,16 @@ export function openFile(
     ) {
       const first = entry - (entry % indexLimit);
       const chunk = pages.slice(first, first + indexLimit);
-      for (const block of chunk) missing.delete(block);
       const begin = first * indexEntry;
       const range = load(begin, begin + chunk.length * indexEntry, true);
-      if (range)
-        for (const [key, bytes] of unpackIndex(new Uint8Array(range.buffer, 4)))
-          fast.set(key, bytes);
+      const found = unpackIndex(range && new Uint8Array(range.buffer, 4));
+      if (chunk.every((block) => found.has(block)))
+        for (const block of chunk) {
+          const bytes = found.get(block);
+          if (bytes) fast.set(block, bytes);
+          missing.delete(block);
+        }
+      else missing.clear();
     }
     return fast.get(block);
   };

@@ -41,7 +41,7 @@ async function upload(pilot, pdf, directory, pages, state) {
     201,
   );
   const head = unpackIndex(directory);
-  const indices = [...head.keys(), ...unpackIndex(pages).keys()];
+  const later = unpackIndex(pages);
   const parts = [];
   let next = 0;
   const start = Date.now();
@@ -50,31 +50,24 @@ async function upload(pilot, pdf, directory, pages, state) {
       const i = next++;
       const begin = i * partSize,
         end = Math.min(pdf.length, begin + partSize);
-      const selected = indices.filter(
-        (i) => i * indexBlock >= begin && i * indexBlock < end,
-      );
+      const inside = (i) => i * indexBlock >= begin && i * indexBlock < end;
+      const selected = [...head.keys()].filter(inside);
+      const rest = [...later.keys()].filter(inside);
       const bytes = pdf.read(begin, end);
       const upload = () =>
-        pilot.api(
-          base + '/' + (i + 1),
-          'PUT',
-          bytes,
-          200,
-          selected.length
-            ? {
-                'x-bluewing-blocks': selected.join(','),
-                'x-bluewing-head': String(
-                  selected.filter((b) => head.has(b)).length,
-                ),
-              }
-            : {},
-        );
+        pilot.api(base + '/' + (i + 1), 'PUT', bytes, 200, {
+          ...(selected.length
+            ? { 'x-bluewing-blocks': selected.join(',') }
+            : {}),
+          ...(rest.length ? { 'x-bluewing-pages': rest.join(',') } : {}),
+        });
       try {
         parts[i] = await upload();
       } catch {
         parts[i] = await upload();
       }
-      if (selected.length) assert.ok(parts[i].indexed, 'Index staging failed');
+      if (selected.length || rest.length)
+        assert.ok(parts[i].indexed, 'Index staging failed');
       if (i % 10 === 0)
         console.log('Uploaded part', i + 1, 'ms', Date.now() - start);
     }

@@ -1,14 +1,34 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { partSize } from '../../src/cloud/protocol';
 import {
   indexBlock,
-  indexHead,
   listedPages,
   listPages,
+  indexPerPart,
   observeDirectory,
+  partBlocks,
   pageLimit,
   unpackIndex,
 } from '../../src/pdf/seek-index';
+
+void test('no part sends more head blocks than earlier servers accept', () => {
+  const part = partSize / indexBlock;
+  const capture = observeDirectory(() => new Uint8Array());
+  // A long xref in the second part, then page entries packed closely together.
+  for (let i = 0; i < 200; i++) capture.read((part + i) * indexBlock, 1);
+  capture.pages();
+  for (let i = 0; i < 500; i++) capture.read(i * indexBlock, 1);
+  const blocks = capture.finish();
+  const first = partBlocks(blocks, 0, partSize);
+  const second = partBlocks(blocks, partSize, partSize);
+  assert.equal(first.head.length, indexPerPart);
+  assert.equal(second.head.length, indexPerPart);
+  // Page entries beyond the limit are stored with the later pages. Long xref
+  // reads are left to range lookahead.
+  assert.deepEqual(first.pages.slice(0, 2), [indexPerPart, indexPerPart + 1]);
+  assert.deepEqual(second.pages, []);
+});
 
 void test('the head keeps room for the first pages after a large xref', () => {
   const capture = observeDirectory(() => new Uint8Array());
@@ -20,7 +40,8 @@ void test('the head keeps room for the first pages after a large xref', () => {
   const blocks = capture.finish();
   assert.equal(new Set(blocks).size, blocks.length);
   assert.equal(blocks[0], 0);
-  assert.deepEqual(blocks.slice(indexHead - 32), pages);
+  // The xref run covers one part, which keeps its first 32 blocks.
+  assert.deepEqual(blocks.slice(indexPerPart), pages);
 });
 
 void test('the page list survives storage in order, at any buffer alignment', () => {

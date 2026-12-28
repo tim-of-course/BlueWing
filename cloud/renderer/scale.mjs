@@ -3,13 +3,11 @@ import { createPdfRuntime } from '@embedpdf/engine-runtime';
 import { partSize } from '../../src/cloud/protocol.ts';
 import { customFile } from '../../src/pdf/file-access.ts';
 import {
-  indexBlock,
-  indexHead,
-  indexPerPart,
   listPages,
   observeDirectory,
   packIndex,
   pageLimit,
+  partBlocks,
 } from '../../src/pdf/seek-index.ts';
 import { Buffer } from 'node:buffer';
 import { URL } from 'node:url';
@@ -37,26 +35,16 @@ function record(runtime) {
   const blocks = capture.finish();
   runtime.mem.free(buffer);
   runtime.fn.FPDF_CloseDocument(doc);
-  const head = new Set(blocks.slice(0, indexHead));
   const first = [],
     later = [],
     listed = [];
   for (let offset = 0; offset < pdf.length; offset += partSize) {
     const end = Math.min(pdf.length, offset + partSize);
-    const requested = blocks
-      .filter((b) => b * indexBlock >= offset && b * indexBlock < end)
-      .slice(0, indexPerPart);
     const part = pdf.read(offset, end);
-    const rest = requested.filter((b) => !head.has(b));
-    first.push(
-      packIndex(
-        part,
-        offset,
-        requested.filter((b) => head.has(b)),
-      ),
-    );
-    later.push(packIndex(part, offset, rest));
-    listed.push(...rest);
+    const requested = partBlocks(blocks, offset, end - offset);
+    first.push(packIndex(part, offset, requested.head));
+    later.push(packIndex(part, offset, requested.pages));
+    listed.push(...requested.pages);
   }
   assert.ok(blocks.length <= pageLimit);
   if (listed.length) first.push(listPages(listed));
