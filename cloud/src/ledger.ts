@@ -252,6 +252,16 @@ export class Ledger {
     else this.exported = undefined;
     return text;
   }
+  private estimate?: { revision: number; digest: string; characters: number };
+  async estimateSnapshot(revision: number) {
+    if (this.estimate?.revision === revision) return this.estimate;
+    const text = this.exportBase(revision);
+    return (this.estimate = {
+      revision,
+      digest: await hash(text),
+      characters: text.length,
+    });
+  }
   seedWorkspace(base: Project | string, revision: number, link: boolean) {
     const fresh = this.revision === undefined;
     if (!link && fresh) {

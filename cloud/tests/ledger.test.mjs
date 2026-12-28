@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { createProject } from '../../src/core/geometry.ts';
 import { Problem } from '../src/common.ts';
 import { Ledger, unwrap } from '../src/ledger.ts';
-import { query, prepare, initialPlan } from '../src/queries.ts';
+import { query, prepare, initialPlan, modelId } from '../src/queries.ts';
 
 // Count the actual KV writes. The integration test in wake.mjs also checks
 // the same handoff through Wrangler, across restart and draft cleanup.
@@ -241,4 +241,55 @@ test('live readers, regions and overlays stay on one takeoff and revision', asyn
     draft.readTakeoff('main').geometries.wall,
   );
   assert.equal(Object.isFrozen(draftView.geometries.wall.points), true);
+});
+test('hosted pages reuse only the exact authorized model and previews keep the project', async () => {
+  const ledger = new Ledger(store(), true);
+  const project = createProject('Original');
+  ledger.initialize(project);
+  const args = { kind: 'calculate', name: 'pieces', compute: 'cloud' };
+  const first = await prepare(ledger, args);
+  assert.equal('project' in first.task, false);
+  const key = await modelId('org', first);
+  const serialize = ledger.session.serializeProject.bind(ledger.session);
+  ledger.session.serializeProject = () =>
+    assert.fail('serialized a warm revision');
+  ledger.exported = undefined;
+  const next = await prepare(ledger, {
+    ...args,
+    name: 'diagnostics',
+    offset: 5,
+  });
+  assert.equal(await modelId('org', next), key);
+  ledger.session.serializeProject = serialize;
+  const replacement = new Ledger(store(), true);
+  replacement.initialize({ ...project, name: 'Recreated' });
+  const reset = await prepare(replacement, args);
+  assert.equal(reset.revision, first.revision);
+  const draft = { ...first, workId: 'one' };
+  const ids = await Promise.all([
+    modelId('org', first),
+    modelId('other', first),
+    modelId('org', { ...first, projectId: 'other' }),
+    modelId('org', draft),
+    modelId('org', { ...draft, workId: 'two' }),
+    modelId('org', { ...draft, revision: 1 }),
+    modelId('org', { ...draft, takeoffId: 'other' }),
+    modelId('org', { ...reset, workId: 'one' }),
+    modelId('org', reset),
+  ]);
+  assert.equal(new Set(ids).size, ids.length);
+  unwrap(await rename(ledger, 0, 'Changed'));
+  const changed = await prepare(ledger, args);
+  assert.notEqual(changed.snapshot.digest, first.snapshot.digest);
+  assert.equal(JSON.parse(ledger.exportBase(0)).name, 'Original');
+  for (const fields of [
+    { compute: 'device' },
+    {
+      name: 'preview',
+      commands: [{ name: 'project.rename', payload: { name: 'Preview' } }],
+    },
+  ]) {
+    const [full] = await prepare(ledger, { ...args, ...fields });
+    assert.equal(full.task.project.name, 'Changed');
+  }
 });

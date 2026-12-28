@@ -1,4 +1,4 @@
-import { frame, type Job, type ModelUpdate } from './jobs';
+import { frame, type Job, type ReuseRequest } from './jobs';
 import { surveyMetadata } from './survey';
 import type { JobSource } from './protocol';
 import { readModelImage } from './model-packet';
@@ -89,7 +89,7 @@ function summarizeSearch(query: NonNullable<Prepared['search']>) {
       });
     },
     finish(
-      first: Job | ModelUpdate,
+      first: Job | ReuseRequest['job'],
       workId: string | undefined,
       checked: number,
     ) {
@@ -113,7 +113,7 @@ function summarizeSearch(query: NonNullable<Prepared['search']>) {
 
 /** Keep MCP output, including pixel transforms, identical across transports.
  * The loopback transport can supply pixels entirely on the caller's computer. */
-export async function formatJobs<T extends Job | ModelUpdate>(
+export async function formatJobs<T extends Job | ReuseRequest['job']>(
   input: Omit<Prepared, 'jobs'> & { jobs: T[] },
   execute: (job: T) => Promise<Output>,
   cloud = false,

@@ -249,12 +249,15 @@ export class ProjectRoom extends DurableObject<Env> {
   query(args: Fields) {
     return this.ledger.run(() => query(this.ledger, args));
   }
+  estimateProject(revision: number) {
+    return this.ledger.run(() => this.ledger.exportBase(revision));
+  }
   prepare(actor: Actor, args: Fields, from?: ModelBase, local = false) {
-    return this.ledger.run(() => {
+    return this.ledger.run(async () => {
       const key = !local && estimateKey(args, this.ledger.revision);
       const cached = key && this.estimates.get(key);
       if (cached) return { cached };
-      const jobs = prepare(this.ledger, args, from);
+      const jobs = await prepare(this.ledger, args, from);
       if (args.showInWingman && Array.isArray(args.regions)) {
         const visual = planView(this.ledger.session, {
           ...args,
@@ -869,6 +872,12 @@ export class WorkRoom extends DurableObject<Env> {
     return this.ledger.run(async () => {
       await this.ensure(actor, address);
       return this.ledger.changedRecords(after, offset, limit);
+    });
+  }
+  estimateProject(actor: Actor, address: Address, revision: number) {
+    return this.ledger.run(async () => {
+      if (this.ledger.needsBase) await this.ensure(actor, address);
+      return this.ledger.exportBase(revision);
     });
   }
   prepare(actor: Actor, address: Address, args: Fields, from?: ModelBase) {

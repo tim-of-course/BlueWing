@@ -2,6 +2,7 @@ import {
   type Box,
   type Job,
   type ModelBase,
+  type ReuseRequest,
   type ModelUpdate,
   type ConstructionOptions,
   frame,
@@ -14,7 +15,7 @@ import { measureGeometry } from '../../src/core/geometry';
 import { titleBlockRegion } from '../../src/pdf/page-text';
 import { required } from '../../src/core/takeoffs';
 import type { Sheet, Project, Point, CommandCall } from '../../src/core/types';
-import { fields, integer, requireThat, str, type Fields } from './common';
+import { fields, hash, integer, requireThat, str, type Fields } from './common';
 import { command, type Ledger } from './ledger';
 import type { Work } from './work';
 
@@ -507,13 +508,33 @@ export function initialPlan(ledger: Ledger, work: Work, args: Fields) {
   return jobs;
 }
 
+export type HostedEstimate = ReuseRequest['job'] & {
+  snapshot: Awaited<ReturnType<Ledger['estimateSnapshot']>>;
+};
+// Revision numbers restart in drafts and reused project names. Bind
+// residency to the authorized head and the exact immutable snapshot.
+export function modelId(
+  orgId: string,
+  { projectId, workId, revision, takeoffId, snapshot }: HostedEstimate,
+) {
+  return hash(
+    JSON.stringify([
+      orgId,
+      projectId,
+      workId,
+      revision,
+      takeoffId,
+      snapshot.digest,
+    ]),
+  );
+}
 /** Resolve the whole batch against one observation. Renders can outlive a later commit. */
 export function prepare(
   ledger: Ledger,
   args: Fields,
   from?: ModelBase,
   work?: Work,
-): Job[] | ModelUpdate {
+): Job[] | ModelUpdate | Promise<HostedEstimate> {
   const session = ledger.session;
   if (args.kind === 'inspect') return inspectRegion(ledger, args);
   if (args.kind === 'survey') {
@@ -570,6 +591,10 @@ export function prepare(
   }
   if (args.kind === 'calculate') {
     const job = modelRequest(session, args);
+    if (args.compute === 'cloud' && !job.task.render && args.name !== 'preview')
+      return ledger
+        .estimateSnapshot(job.revision)
+        .then((snapshot) => ({ ...job, snapshot }));
     if (from) {
       const after =
         from.workId === (work?.id ?? '')

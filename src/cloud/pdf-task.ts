@@ -1,9 +1,9 @@
-import type { ComputeTask, SheetTask } from './jobs';
+import type { ComputeTask, ModelUpdate, SheetTask } from './jobs';
 
 // The caller scopes this descriptor to a single immutable source PDF.
 // A rename or a new scale changes the accompanying metadata, never the
 // underlying page. Keep every transform, probe, crop and encoder setting.
-export function cacheable(task: ComputeTask) {
+export function cacheable(task: ComputeTask | ModelUpdate['task']) {
   return (
     task.kind === 'lines' ||
     task.kind === 'text' ||

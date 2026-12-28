@@ -15,19 +15,23 @@ import {
   Problem,
   requireThat,
   room,
+  workspace,
   type Actor,
   type Env,
 } from './common';
 import { attempt, unwrap, type Outcome } from './ledger';
 
 import { directoryKey } from './pdf-index';
+import { modelId, type HostedEstimate } from './queries';
 import { reserve } from './allowance';
 const engineVersion = 'pdfium-3';
 export type PageLookup = { id: string; version: string };
 export type ExtractedPage = PageLookup & { bytes: ArrayBuffer };
 // These are the only PDF results worth keeping with the project. A search
 // over many sheets should be one local read batch, not one R2 request per page.
-export function wholePage(task: ComputeTask): PageLookup | undefined {
+export function wholePage(
+  task: ComputeTask | ModelUpdate['task'],
+): PageLookup | undefined {
   if (task.kind !== 'text' || task.needle || task.titleBlock) return;
   const { sheet, bounds } = task;
   if (
@@ -60,7 +64,8 @@ interface RenderInput {
   characters: number;
   key: string;
   source: string | null;
-  task: ComputeTask;
+  task: ComputeTask | ModelUpdate['task'];
+  model?: { id: string; actor: Actor; job: HostedEstimate };
 }
 function valid(bytes: ArrayBuffer, task: ComputeTask | ModelUpdate['task']) {
   if (bytes.byteLength > 8_000_000) return false;
@@ -299,6 +304,36 @@ export async function compute(
     const hot = await host.cached(key).catch(() => undefined);
     if (hot) return hot;
   }
+  return hosted(env, actor, {
+    key,
+    source,
+    task,
+    orgId: actor.orgId,
+    characters: serialized.length,
+  });
+}
+
+export async function hostedEstimate(
+  env: Env,
+  actor: Actor,
+  job: HostedEstimate,
+) {
+  const { projectId, task, snapshot } = job;
+  const id = await modelId(actor.orgId, job);
+  const serialized = JSON.stringify(task);
+  const fingerprint = await hash(
+    engineVersion + ':' + snapshot.digest + ':' + serialized,
+  );
+  return hosted(env, actor, {
+    key: `derived/${actor.orgId}/${projectId}/${fingerprint}`,
+    source: null,
+    task,
+    orgId: actor.orgId,
+    characters: serialized.length,
+    model: { id, actor, job },
+  });
+}
+async function hosted(env: Env, actor: Actor, input: RenderInput) {
   requireThat(
     actor.noCloudJobs === 0,
     403,
@@ -315,18 +350,7 @@ export async function compute(
   // Keep the organization's PDFs and quantity jobs on one warm instance.
   // Document identity is still part of the render and PDFium cache keys.
   const { host, spare } = await preferred(env, actor.orgId);
-  return unwrap(
-    await host.render(
-      {
-        key,
-        source,
-        task,
-        orgId: actor.orgId,
-        characters: serialized.length,
-      },
-      spare,
-    ),
-  );
+  return unwrap(await host.render(input, spare));
 }
 
 /** Keep an expensive source open for a burst. The object coalesces duplicate
@@ -374,7 +398,7 @@ export class RenderHost extends DurableObject<Env> {
         this.sizes.delete(source);
     }
   }
-  private async openRenderer() {
+  private async openRenderer(model?: string) {
     const container = this.ctx.container;
     const local = this.env.LOCAL_RENDERER;
     if (!local) {
@@ -393,13 +417,22 @@ export class RenderHost extends DurableObject<Env> {
       await container.setInactivityTimeout(60000);
     }
     const port = local ? null : container?.getTcpPort(8080);
-    const request = { headers: { upgrade: 'websocket' } };
+    const request = {
+      headers: {
+        upgrade: 'websocket',
+        ...(model ? { 'x-bluewing-model': model } : {}),
+      },
+    };
     for (let i = 0; i < 35; i++) {
       try {
         const result = port
           ? await port.fetch('http://renderer/compute', request)
           : await fetch(String(local) + '/compute', request);
-        if (result.webSocket) return result.webSocket;
+        if (result.webSocket)
+          return {
+            socket: result.webSocket,
+            state: result.headers.get('x-bluewing-model'),
+          };
         await result.body?.cancel();
       } catch (error) {
         if (i === 34) console.warn('Renderer unavailable', diagnostic(error));
@@ -410,11 +443,13 @@ export class RenderHost extends DurableObject<Env> {
     }
     throw new Problem(503, 'Renderer is starting. Retry shortly.');
   }
+  private loading = new Map<string, Promise<Computed>>();
   private async run({
     key,
     source,
     task,
     orgId,
+    model,
   }: RenderInput): Promise<Computed> {
     const [size, assetKey] = await Promise.all([
       source ? this.sizeOf(source) : 0,
@@ -422,13 +457,15 @@ export class RenderHost extends DurableObject<Env> {
       reserve(this.env, orgId),
     ]);
     requireThat(size !== undefined, 404, 'PDF no longer available');
-    const socket = await this.openRenderer();
+    const { socket, state } = await this.openRenderer(model?.id);
+    let release: (() => void) | undefined;
     const bytes = await new Promise<ArrayBuffer>((resolve, reject) => {
       let ended = false;
       let pending = false;
       const finish = (error?: unknown, value?: ArrayBuffer) => {
         if (ended) return;
         ended = true;
+        release?.();
         clearTimeout(timer);
         try {
           socket.close(1000, 'Done');
@@ -463,12 +500,17 @@ export class RenderHost extends DurableObject<Env> {
         pending = true;
         const sendRange = async () => {
           const message = JSON.parse(String(event.data)) as {
+            kind?: string;
             begin: number;
             end: number;
             directory?: boolean;
             error?: string;
             retryable?: boolean;
           };
+          if (message.kind === 'miss' && model && !release) {
+            await fill(model);
+            return;
+          }
           if (message.error)
             throw new Problem(
               message.retryable === true ? 503 : 422,
@@ -515,7 +557,82 @@ export class RenderHost extends DurableObject<Env> {
       });
       socket.binaryType = 'arraybuffer';
       socket.accept();
-      socket.send(JSON.stringify({ key: assetKey, size, task, indexed: true }));
+      const packet = { key: assetKey, size, task, indexed: true };
+      const reference = () => {
+        socket.send(
+          JSON.stringify({
+            ...packet,
+            kind: 'model',
+            task: { ...task, model: model?.id, project: '' },
+          }),
+        );
+      };
+      const fill = async ({
+        id,
+        actor,
+        job,
+      }: NonNullable<RenderInput['model']>) => {
+        const { projectId, workId, revision, snapshot } = job;
+        // A miss has already reserved its daily job. Wait for space before
+        // fetching the project. Only jobs holding bytes can wake this wait.
+        while (
+          this.queuedCharacters + snapshot.characters > 12_000_000 &&
+          this.loading.size &&
+          !(state && this.loading.has(id))
+        ) {
+          await Promise.race(this.loading.values()).catch(() => undefined);
+          if (ended) return;
+        }
+        const prior = this.loading.get(id);
+        if (prior && state) {
+          await prior.catch(() => undefined);
+          pending = false;
+          if (!ended) reference();
+          return;
+        }
+        requireThat(
+          this.queuedCharacters + snapshot.characters <= 12_000_000,
+          429,
+          'Renderer queue is full. Retry shortly.',
+        );
+        this.queuedCharacters += snapshot.characters;
+        // The render is already in flight. Other pages can wait for this
+        // upload, then try a reference even if this particular query failed.
+        const rendering = this.inflight.get(key);
+        if (rendering) this.loading.set(state ? id : key, rendering);
+        release = () => {
+          this.queuedCharacters -= snapshot.characters;
+          this.loading.delete(state ? id : key);
+        };
+        const project = unwrap(
+          workId
+            ? await workspace(
+                this.env,
+                actor,
+                projectId,
+                workId,
+              ).estimateProject(actor, { projectId, workId }, revision)
+            : await room(this.env, actor, projectId).estimateProject(revision),
+        );
+        requireThat(
+          (await hash(project)) === snapshot.digest,
+          409,
+          'Estimate snapshot changed. Retry shortly.',
+        );
+        pending = false;
+        if (!ended)
+          socket.send(
+            JSON.stringify({
+              ...packet,
+              task: state
+                ? { ...task, model: id, project }
+                : { ...task, project: JSON.parse(project) as unknown },
+            }),
+          );
+      };
+      if (!model) socket.send(JSON.stringify(packet));
+      else if (state === 'hit') reference();
+      else void fill(model).catch(finish);
     });
     requireThat(valid(bytes, task), 502, 'Renderer returned invalid output');
     if (cacheable(task)) {
@@ -576,8 +693,10 @@ export class RenderHost extends DurableObject<Env> {
         if (spill) this.forwarded--;
         this.queuedCharacters -= input.characters;
         this.inflight.delete(input.key);
+        this.loading.delete(input.key);
       });
       this.inflight.set(input.key, result);
+      if (!input.model) this.loading.set(input.key, result);
       return result;
     });
   }

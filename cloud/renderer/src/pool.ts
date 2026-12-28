@@ -34,6 +34,8 @@ export type Reply =
   | { bytes: Uint8Array; models: string[] }
   | { error: string };
 
+export class ModelMiss extends Error {}
+
 // A saturated pool can recover without changing the drawing or the crop.
 export class RendererBusy extends Error {}
 
@@ -42,10 +44,13 @@ export class Pool {
   private slots: Slot[] = [];
   private queue: Item[] = [];
   constructor(private readonly capacity: number) {}
+  has(model: string) {
+    return this.slots.some((s) => s.models.includes(model));
+  }
   run(
     key: string,
     size: number,
-    task: ComputeTask,
+    task: ComputeTask | Work,
     read: Read,
     directory?: () => Promise<Uint8Array>,
   ) {
@@ -56,7 +61,7 @@ export class Pool {
     return new Promise<Uint8Array>((resolve, reject) => {
       // Hash the exact snapshot sent to the thread. Equal revisions can be different drafts.
       let work: Work;
-      if (task.kind === 'calculate') {
+      if (task.kind === 'calculate' && !('model' in task)) {
         const project = JSON.stringify(task.project);
         const model = createHash('sha256')
           .update(JSON.stringify(task.takeoffId))
@@ -102,8 +107,22 @@ export class Pool {
             : s.key === key,
         );
       // Give the next free thread to the oldest request after ten seconds.
-      const item = (age < 10_000 && this.queue.find(warm)) || oldest;
+      // A reference can only run on its owner. Let unrelated work use
+      // idle slots while that thread is busy. Recheck after every eviction.
+      const runnable = ({ task }: Item) =>
+        task.kind !== 'calculate' ||
+        task.project ||
+        !this.has(task.model) ||
+        idle.some((s) => s.models.includes(task.model));
+      const item =
+        (age < 10_000 && this.queue.find(warm)) || this.queue.find(runnable);
+      if (!item) return;
       let slot = warm(item);
+      if (!slot && item.task.kind === 'calculate' && !item.task.project) {
+        this.queue.splice(this.queue.indexOf(item), 1);
+        item.reject(new ModelMiss());
+        continue;
+      }
       // PDFium keeps a bounded range cache even on very large plans.
       // Zero-byte jobs never open a source. They can borrow any idle thread
       // without disturbing its current page, ranges or vector index.

@@ -38,6 +38,7 @@ import {
 } from './common';
 import {
   compute,
+  hostedEstimate,
   tryUpdate,
   tryTextPages,
   type Computed,
@@ -386,10 +387,13 @@ function createServer(
         );
         return { content: [{ type: 'text', text: jobs.cached }] };
       }
-      if (!local) {
+      if ('snapshot' in jobs || !local) {
         const started = Date.now();
         const update = workId ? { ...jobs, workId } : jobs;
-        const reply = await tryUpdate(env, actor, update, args.compute);
+        const reply =
+          'snapshot' in update
+            ? await hostedEstimate(env, actor, update)
+            : await tryUpdate(env, actor, update, args.compute);
         if (Date.now() - started >= 1000)
           await checkReader(env, actor, address.projectId);
         // A disconnect, eviction or lost race must never advance the model
@@ -400,7 +404,7 @@ function createServer(
             console.warn('Compute usage unavailable');
           }),
         );
-        return formatJobs(
+        const output = await formatJobs(
           {
             version: 1,
             jobs: [update],
@@ -408,7 +412,16 @@ function createServer(
             ...(workId ? { workId } : {}),
           },
           () => Promise.resolve(reply),
+          'snapshot' in update,
         );
+        const block = output.content[0];
+        if ('snapshot' in update && !workId && block?.type === 'text')
+          ctx.waitUntil(
+            live.rememberEstimate(args, jobs.revision, block.text).catch(() => {
+              console.warn('Estimate cache unavailable');
+            }),
+          );
+        return output;
       }
       requireThat(from, 500, 'Expected a local snapshot');
       ctx.waitUntil(

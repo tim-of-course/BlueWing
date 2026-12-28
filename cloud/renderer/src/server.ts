@@ -1,7 +1,7 @@
 import { createServer } from 'node:http';
 import { WebSocketServer } from 'ws';
 import type { ComputeTask } from '../../../src/cloud/jobs';
-import { Pool, RendererBusy } from './pool';
+import { ModelMiss, Pool, RendererBusy, type Work } from './pool';
 
 // This port is private to the render object. It has no bucket credentials,
 // project API token, public route, arbitrary file path or Internet access.
@@ -14,6 +14,13 @@ const sockets = new WebSocketServer({
   path: '/compute',
   maxPayload: 16 * 1024 * 1024,
   perMessageDeflate: false,
+});
+// Piggyback capability and residency on the upgrade. Older hosts ignore
+// this header and older containers receive an ordinary full job.
+sockets.on('headers', (headers, request) => {
+  const model = request.headers['x-bluewing-model'];
+  if (typeof model === 'string')
+    headers.push('X-Bluewing-Model: ' + (pool.has(model) ? 'hit' : 'miss'));
 });
 sockets.on('connection', (socket) => {
   let pending: ((bytes: Uint8Array) => void) | undefined;
@@ -47,7 +54,7 @@ sockets.on('connection', (socket) => {
     let message: {
       key: string;
       size: number;
-      task: ComputeTask;
+      task: ComputeTask | Work;
       indexed?: boolean;
     };
     try {
@@ -88,6 +95,11 @@ sockets.on('connection', (socket) => {
           else socket.send(bytes);
         },
         (error: unknown) => {
+          if (error instanceof ModelMiss && socket.readyState === 1) {
+            started = false;
+            socket.send(JSON.stringify({ kind: 'miss' }));
+            return;
+          }
           if (socket.readyState === 1)
             socket.send(
               JSON.stringify({

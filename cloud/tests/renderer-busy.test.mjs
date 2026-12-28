@@ -1,6 +1,6 @@
 import { test } from 'bun:test';
 import assert from 'node:assert/strict';
-import { Pool, RendererBusy } from '../renderer/src/pool.ts';
+import { ModelMiss, Pool, RendererBusy } from '../renderer/src/pool.ts';
 
 test('renderer saturation and queue expiry are retryable without starting another thread', async () => {
   // Zero slots make the queue deterministic. No PDF, worker or real wait.
@@ -69,4 +69,31 @@ test('model affinity distinguishes same-revision drafts and takeoffs on PDF work
   };
   pool.pump();
   assert.deepEqual(started, [keys[1]]);
+});
+test('references wait for their own busy thread and miss if evicted before dispatch', async () => {
+  const pool = new Pool(2);
+  const owner = { key: 'a', busy: true, models: ['saved'] };
+  const other = { key: 'b', busy: false, models: ['other'] };
+  pool.slots.push(owner, other);
+  const task = { kind: 'calculate', model: 'saved', project: '' };
+  const started = [];
+  pool.start = (slot, item) => {
+    started.push(slot);
+    slot.busy = true;
+    item.resolve(new Uint8Array());
+  };
+  const reference = () => pool.run('model', 0, task);
+  const first = reference();
+  assert.deepEqual(started, []);
+  await pool.run('other', 0, { kind: 'text' });
+  owner.busy = false;
+  pool.pump();
+  await first;
+  assert.deepEqual(started, [other, owner]);
+  const second = reference();
+  owner.models = [];
+  other.busy = false;
+  pool.pump();
+  await assert.rejects(second, ModelMiss);
+  assert.equal(started.length, 2);
 });
