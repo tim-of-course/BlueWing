@@ -3,7 +3,13 @@ import assert from 'node:assert/strict';
 import { createProject } from '../../src/core/geometry.ts';
 import { Problem } from '../src/common.ts';
 import { Ledger, unwrap } from '../src/ledger.ts';
-import { query, prepare, initialPlan } from '../src/queries.ts';
+import {
+  estimateReference,
+  query,
+  prepare,
+  initialPlan,
+} from '../src/queries.ts';
+import { Pool } from '../renderer/src/pool.ts';
 
 // Count the actual KV writes. The integration test in wake.mjs also checks
 // the same handoff through Wrangler, across restart and draft cleanup.
@@ -241,4 +247,47 @@ test('live readers, regions and overlays stay on one takeoff and revision', asyn
     draft.readTakeoff('main').geometries.wall,
   );
   assert.equal(Object.isFrozen(draftView.geometries.wall.points), true);
+});
+
+test('later cloud pages name only the exact project the renderer was sent', async () => {
+  const project = createProject('Large');
+  project.sheets.sheet = {
+    id: 'sheet',
+    name: 'x'.repeat(200_000),
+    assetId: 'asset',
+    pageIndex: 0,
+    width: 100,
+    height: 100,
+  };
+  const args = { kind: 'calculate', name: 'pieces', compute: 'cloud' };
+  const open = (name) => {
+    const ledger = new Ledger(store(), true);
+    ledger.initialize({ ...project, name });
+    return ledger;
+  };
+  const send = (ledger) => {
+    const pool = new Pool(0);
+    const [job] = prepare(ledger, args);
+    void pool.run('model', 0, structuredClone(job.task));
+    return pool.queue[0].task.model;
+  };
+  const ledger = open('One');
+  assert.equal(await estimateReference(ledger, args), undefined);
+  const sent = send(ledger);
+  const next = await estimateReference(ledger, { ...args, offset: 50 });
+  assert.equal(next.model, sent);
+  assert.equal(next.task.offset, 50);
+  assert.equal('project' in next.task, false);
+  for (const other of [{ compute: undefined }, { name: 'preview' }])
+    assert.equal(
+      await estimateReference(ledger, { ...args, ...other }),
+      undefined,
+    );
+  // Another draft at the same revision, then an edit to this one.
+  const draft = open('Two');
+  send(draft);
+  assert.notEqual((await estimateReference(draft, args)).model, sent);
+  unwrap(await rename(ledger, 0, 'Changed'));
+  assert.equal(await estimateReference(ledger, args), undefined);
+  assert.notEqual(send(ledger), sent);
 });

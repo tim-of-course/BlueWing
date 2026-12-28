@@ -252,6 +252,35 @@ export class Ledger {
     else this.exported = undefined;
     return text;
   }
+  // The last estimate sent whole to the renderer, on this open session.
+  private sent?: {
+    session: ProjectSession;
+    revision: number;
+    takeoffId: string;
+    model?: string;
+  };
+  sentEstimate(revision: number, takeoffId: string) {
+    this.sent = { session: this.session, revision, takeoffId };
+  }
+  /** Match Pool.run in the renderer. A difference is only ever a miss. */
+  async estimateModel(revision: number, takeoffId: string) {
+    const { sent } = this;
+    if (
+      sent?.session !== this.session ||
+      sent.revision !== revision ||
+      sent.takeoffId !== takeoffId
+    )
+      return;
+    if (sent.model === undefined) {
+      const text = this.session.serializeProject();
+      // Small projects are as quick to send again.
+      sent.model =
+        text.length < 200_000
+          ? ''
+          : await hash(JSON.stringify(takeoffId) + text);
+    }
+    return sent.model;
+  }
   seedWorkspace(base: Project | string, revision: number, link: boolean) {
     const fresh = this.revision === undefined;
     if (!link && fresh) {

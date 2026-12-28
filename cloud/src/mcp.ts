@@ -16,7 +16,12 @@ import {
   OutputLimit,
   type Prepared,
 } from '../../src/cloud/results';
-import type { ModelBase, Job } from '../../src/cloud/jobs';
+import type {
+  Job,
+  ModelBase,
+  ModelReference,
+  ModelUpdate,
+} from '../../src/cloud/jobs';
 import type { JobSource } from '../../src/cloud/protocol';
 import { checkProject, checkReader, library, listProjects } from './access';
 import {
@@ -38,6 +43,7 @@ import {
 } from './common';
 import {
   compute,
+  tryReference,
   tryUpdate,
   tryTextPages,
   type Computed,
@@ -342,6 +348,7 @@ function createServer(
     args: Fields,
     review?: { jobs: Job[]; summary: Fields },
     offer?: ModelBase,
+    reuse = true,
   ): Promise<CallToolResult> {
     const { head, live, workId, address } = objects(args);
     if (args.compute === 'team')
@@ -372,10 +379,12 @@ function createServer(
     const from = args.kind === 'calculate' ? (local ? hint : offer) : undefined;
     const jobs =
       review?.jobs ??
-      unwrap(
+      unwrap<
+        Job[] | ModelUpdate | { cached: string } | { reference: ModelReference }
+      >(
         workId
-          ? await head.prepare(actor, address, args, from)
-          : await live.prepare(actor, args, from, local),
+          ? await head.prepare(actor, address, args, from, reuse)
+          : await live.prepare(actor, args, from, local, reuse),
       );
     if (!Array.isArray(jobs)) {
       if ('cached' in jobs) {
@@ -385,6 +394,36 @@ function createServer(
           }),
         );
         return { content: [{ type: 'text', text: jobs.cached }] };
+      }
+      if ('reference' in jobs) {
+        const { reference } = jobs;
+        const started = Date.now();
+        const reply = await tryReference(env, actor, reference);
+        // Start over with the whole project, exactly as for a first page.
+        if (!reply) return execute(args, review, offer, false);
+        if (Date.now() - started >= 1000)
+          await checkReader(env, actor, address.projectId);
+        const output = await formatJobs(
+          {
+            version: 1,
+            jobs: [reference],
+            deviceOnly: false,
+            ...(workId ? { workId } : {}),
+          },
+          () => Promise.resolve(reply),
+        );
+        const block = output.content[0];
+        ctx.waitUntil(
+          Promise.all([
+            live.accountJobs([reply.source]),
+            !workId && block?.type === 'text'
+              ? live.rememberEstimate(args, reference.revision, block.text)
+              : undefined,
+          ]).catch(() => {
+            console.warn('Compute usage unavailable');
+          }),
+        );
+        return output;
       }
       if (!local) {
         const started = Date.now();

@@ -40,7 +40,13 @@ import {
   unwrap,
   type Operation,
 } from './ledger';
-import { initialPlan, planView, prepare, query } from './queries';
+import {
+  estimateReference,
+  initialPlan,
+  planView,
+  prepare,
+  query,
+} from './queries';
 import {
   pull,
   queuePage,
@@ -249,11 +255,19 @@ export class ProjectRoom extends DurableObject<Env> {
   query(args: Fields) {
     return this.ledger.run(() => query(this.ledger, args));
   }
-  prepare(actor: Actor, args: Fields, from?: ModelBase, local = false) {
-    return this.ledger.run(() => {
+  prepare(
+    actor: Actor,
+    args: Fields,
+    from?: ModelBase,
+    local = false,
+    reuse = false,
+  ) {
+    return this.ledger.run(async () => {
       const key = !local && estimateKey(args, this.ledger.revision);
       const cached = key && this.estimates.get(key);
       if (cached) return { cached };
+      const reference = reuse && (await estimateReference(this.ledger, args));
+      if (reference) return { reference };
       const jobs = prepare(this.ledger, args, from);
       if (args.showInWingman && Array.isArray(args.regions)) {
         const visual = planView(this.ledger.session, {
@@ -871,7 +885,13 @@ export class WorkRoom extends DurableObject<Env> {
       return this.ledger.changedRecords(after, offset, limit);
     });
   }
-  prepare(actor: Actor, address: Address, args: Fields, from?: ModelBase) {
+  prepare(
+    actor: Actor,
+    address: Address,
+    args: Fields,
+    from?: ModelBase,
+    reuse = false,
+  ) {
     return this.ledger.run(async () => {
       // Only an empty head can borrow the live view. A cold head with any
       // saved rows must reload its private journal, including after eviction.
@@ -886,12 +906,10 @@ export class WorkRoom extends DurableObject<Env> {
       );
       requireThat(work, 404, 'Unknown or closed workspace');
       if (jobs) return jobs;
-      return prepare(
-        this.ledger,
-        { ...args, takeoffId: work.takeoffId },
-        from,
-        work,
-      );
+      const scoped = { ...args, takeoffId: work.takeoffId };
+      const reference = reuse && (await estimateReference(this.ledger, scoped));
+      if (reference) return { reference };
+      return prepare(this.ledger, scoped, from, work);
     });
   }
   next(

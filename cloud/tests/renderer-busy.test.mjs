@@ -98,3 +98,31 @@ test('model affinity distinguishes same-revision drafts and takeoffs on PDF work
   pool.pump();
   assert.deepEqual(started, [keys[1]]);
 });
+
+test('a named calculation waits for its own thread and fails once it is dropped', async () => {
+  const pool = new Pool(2);
+  const task = { kind: 'calculate', takeoffId: 'main', model: 'kept' };
+  await assert.rejects(pool.reuse(task), /not open/);
+  const owner = { key: 'a', size: 0, busy: true, models: ['kept'] };
+  const other = { key: 'b', size: 0, busy: false, models: [] };
+  pool.slots.push(owner, other);
+  const started = [];
+  pool.start = (slot, item) => {
+    slot.busy = true;
+    started.push(slot);
+    item.resolve(new Uint8Array());
+  };
+  const first = pool.reuse(task);
+  assert.deepEqual(started, []);
+  await pool.run('b', 1, { kind: 'text' });
+  owner.busy = false;
+  pool.pump();
+  await first;
+  assert.deepEqual(started, [other, owner]);
+  const second = pool.reuse(task);
+  owner.models = [];
+  owner.busy = false;
+  pool.pump();
+  await assert.rejects(second, /not open/);
+  assert.equal(started.length, 2);
+});
