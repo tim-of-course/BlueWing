@@ -39,6 +39,23 @@ export function mergeMaterialSettings<T>(base: T, override: unknown): T {
   return result as T;
 }
 
+/** The same merge for readers. Settings without an override stay shared. */
+function shareMaterialSettings<T>(base: T, override: unknown): T {
+  if (override === undefined || override === null) return base;
+  if (!isRecord(base) || !isRecord(override))
+    return structuredClone(override) as T;
+  const result: Record<string, unknown> = { ...base };
+  for (const [key, value] of Object.entries(override)) {
+    if (value === null) Reflect.deleteProperty(result, key);
+    else
+      result[key] =
+        isRecord(value) && isRecord(result[key])
+          ? shareMaterialSettings(result[key], value)
+          : structuredClone(value);
+  }
+  return result as T;
+}
+
 function difference(base: unknown, value: unknown): Record<string, unknown> {
   const a = isRecord(base) ? base : {};
   const b = isRecord(value) ? value : {};
@@ -125,8 +142,8 @@ export function resolveApplications(
     seen?.[kind].add(id);
   }
   const settingsFor = <T>(defaults: T, overrides: unknown) =>
-    mode === 'read' && overrides === undefined
-      ? defaults
+    mode === 'read'
+      ? shareMaterialSettings(defaults, overrides)
       : mergeMaterialSettings(defaults, overrides);
   const result: ReturnType<typeof resolveApplications> = {
     walls: {},

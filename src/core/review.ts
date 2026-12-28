@@ -1,6 +1,8 @@
 import type { Assignment, Point, Project } from './types';
 import { resolveConstruction } from './applied-assemblies';
 import type { ConstructionData, Wall } from './construction-types';
+import type { WallSheet } from './face-ordering';
+import type { StandardSizes } from './standard-sizes';
 
 export interface SourceReference {
   kind: 'geometry' | 'wall' | 'opening' | 'assembly' | 'header' | 'ceiling';
@@ -50,15 +52,91 @@ export function sourceEntity(
   }
 }
 
-/** Canonical text makes review invalidation exact and independent of object key order. */
-function canonical(value: unknown): string {
-  if (Array.isArray(value)) return `[${value.map(canonical).join(',')}]`;
-  if (value && typeof value === 'object')
-    return `{${Object.entries(value)
-      .sort(([a], [b]) => a.localeCompare(b))
-      .map(([key, item]) => `${JSON.stringify(key)}:${canonical(item)}`)
-      .join(',')}}`;
-  return value === undefined ? 'null' : JSON.stringify(value);
+/**
+ * Canonical text makes review invalidation exact and independent of object key
+ * order. Many targets share assemblies, assignments and settings, so one reader
+ * writes each object once. Use a reader only while its project cannot change.
+ */
+function canonicalReader() {
+  const texts = new Map<object, string>();
+  const seen = new Set<object>();
+  const orders: { keys: string[]; sorted: { key: string; label: string }[] }[] =
+    [];
+  // Records have few distinct shapes, so sort the keys of each shape once.
+  const orderedKeys = (value: object) => {
+    const keys = Object.keys(value);
+    let order = orders.find(
+      (known) =>
+        known.keys.length === keys.length &&
+        known.keys.every((key, index) => key === keys[index]),
+    );
+    if (!order) {
+      order = {
+        keys,
+        sorted: [...keys]
+          .sort((a, b) => a.localeCompare(b))
+          .map((key, index) => ({
+            key,
+            label: `${index ? ',' : ''}${JSON.stringify(key)}:`,
+          })),
+      };
+      // Records keyed by authored names could have any number of shapes.
+      if (orders.length < 50) orders.push(order);
+    }
+    return order.sorted;
+  };
+  const write = (value: unknown): string => {
+    if (!value || typeof value !== 'object')
+      return value === undefined ? 'null' : JSON.stringify(value);
+    if (Array.isArray(value)) return `[${value.map(write).join(',')}]`;
+    let result = '{';
+    for (const { key, label } of orderedKeys(value))
+      result += label + write(Reflect.get(value, key));
+    return result + '}';
+  };
+  const text = (value: unknown): string => {
+    if (!value || typeof value !== 'object') return write(value);
+    let result = texts.get(value);
+    if (result === undefined) texts.set(value, (result = write(value)));
+    return result;
+  };
+  const list = (items: unknown[]) => `[${items.map(text).join(',')}]`;
+  /** Same as `list(items) === saved`, without building a text per target. */
+  const matches = (items: unknown[], saved: string | undefined): boolean => {
+    if (saved === undefined) return false;
+    let at = 0;
+    const next = (part: string) => {
+      // V8 compares slices in bulk, but startsWith one character at a time.
+      const start = at;
+      at += part.length;
+      return saved.slice(start, at) === part;
+    };
+    const nextItem = (item: unknown) => {
+      if (!item || typeof item !== 'object' || Array.isArray(item))
+        return next(text(item));
+      // Only records that several targets use are worth a text of their own.
+      if (seen.has(item)) return next(text(item));
+      seen.add(item);
+      if (!next('{')) return false;
+      for (const { key, label } of orderedKeys(item))
+        if (!next(label) || !next(text(Reflect.get(item, key)))) return false;
+      return next('}');
+    };
+    if (!next('[')) return false;
+    let from = at;
+    for (const [index, item] of items.entries()) {
+      if (index && !next(',')) return false;
+      // A reviewed wall is listed as the target and again as a dependency.
+      if (index && item === items[index - 1]) {
+        if (!next(saved.slice(from, at - 1))) return false;
+      } else {
+        from = at;
+        if (!nextItem(item)) return false;
+      }
+    }
+    return next(']') && at === saved.length;
+  };
+  return { list, matches };
 }
 const byId = <T extends { id: string }>(
   records: Record<string, T> | undefined,
@@ -98,6 +176,8 @@ function indexSnippets(snippets: PlanSnippet[]) {
 
 function prepareReview(project: Project, construction: ConstructionData) {
   let evidence: ReturnType<typeof indexSnippets> | undefined;
+  let studLengths: number[] | undefined;
+  const sheets = new Map<string, StandardSizes['sheets']>();
   const assignments = new Map<string, Assignment[]>();
   for (const assignment of byId(project.assignments))
     for (const id of new Set(
@@ -126,8 +206,32 @@ function prepareReview(project: Project, construction: ConstructionData) {
       Object.values(construction.ceilings),
       (ceiling) => ceiling.geometryId,
     ),
-    // Keep global material order in the canonical dependency text.
-    materials: Object.values(construction.materials ?? {}),
+    // Positions keep global material order in the canonical dependency text.
+    materials: byReference(
+      [...Object.values(construction.materials ?? {}).entries()],
+      ([, material]) => material.geometryId,
+    ),
+    canonical: canonicalReader(),
+    studLengths: () =>
+      (studLengths ??= [...project.standardSizes.studLengths].sort(
+        (a, b) => a - b,
+      )),
+    sheetsFor(board: WallSheet) {
+      const width = board.width ?? 4;
+      const length =
+        board.hangDirection === 'horizontal' ? (board.length ?? 12) : undefined;
+      const key = `${String(width)}x${String(length)}`;
+      let found = sheets.get(key);
+      if (!found) {
+        found = project.standardSizes.sheets.filter(
+          (sheet) =>
+            sheet.width === width &&
+            (length === undefined || sheet.length === length),
+        );
+        sheets.set(key, found);
+      }
+      return found;
+    },
     snippetsFor(sources: SourceReference[]) {
       evidence ??= indexSnippets(byId(project.review?.snippets));
       return evidence(sources);
@@ -138,34 +242,35 @@ function prepareReview(project: Project, construction: ConstructionData) {
 /** Use the same dependency graph for many targets at one fixed revision. */
 export function reviewDependencies(
   project: Project,
-  construction = resolveConstruction(project),
+  construction = resolveConstruction(project, 'read'),
 ) {
   const prepared = prepareReview(project, construction);
   return (target: SourceReference) =>
     sourceEntity(project, target, construction)
-      ? fingerprint(project, target, construction, prepared)
+      ? prepared.canonical.list(
+          dependencies(project, target, construction, prepared),
+        )
       : null;
 }
 
 export function reviewFingerprint(
   project: Project,
   target: SourceReference,
-  construction: ConstructionData = resolveConstruction(project),
+  construction: ConstructionData = resolveConstruction(project, 'read'),
 ): string {
-  return fingerprint(
-    project,
-    target,
-    construction,
-    prepareReview(project, construction),
+  const prepared = prepareReview(project, construction);
+  return prepared.canonical.list(
+    dependencies(project, target, construction, prepared),
   );
 }
 
-function fingerprint(
+/** Everything a review depends on, in the order of its saved fingerprint. */
+function dependencies(
   project: Project,
   target: SourceReference,
   construction: ConstructionData,
   prepared: ReturnType<typeof prepareReview>,
-): string {
+): unknown[] {
   const entity = sourceEntity(project, target, construction);
   if (!entity) throw new Error('Review source no longer exists');
   const geometryIds = new Set<string>();
@@ -182,20 +287,12 @@ function fingerprint(
         wall.kickers.cutLength !== undefined &&
         wall.kickers.member.stockLength === undefined)
     )
-      related.push([...sizes.studLengths].sort((a, b) => a - b));
+      related.push(prepared.studLengths());
     if (wall.track.stockLength === undefined)
       related.push(Math.min(...sizes.trackLengths));
     for (const finish of wall.finishes ?? []) {
       const board = finish.board;
-      if (board)
-        related.push(
-          sizes.sheets.filter(
-            (sheet) =>
-              sheet.width === (board.width ?? 4) &&
-              (board.hangDirection !== 'horizontal' ||
-                sheet.length === (board.length ?? 12)),
-          ),
-        );
+      if (board) related.push(prepared.sheetsFor(board));
       if (finish.battProduct !== undefined)
         related.push(
           sizes.batts.find((batt) => batt.name === finish.battProduct)
@@ -274,11 +371,12 @@ function fingerprint(
   for (const id of geometryIds)
     for (const ceiling of prepared.ceilings.get(id) ?? [])
       if (ceiling.levelId) levels.add(ceiling.levelId);
-  for (const material of prepared.materials)
-    if (geometryIds.has(material.geometryId)) {
-      related.push(material);
-      if (material.levelId) levels.add(material.levelId);
-    }
+  for (const [, material] of [...geometryIds]
+    .flatMap((id) => prepared.materials.get(id) ?? [])
+    .sort(([a], [b]) => a - b)) {
+    related.push(material);
+    if (material.levelId) levels.add(material.levelId);
+  }
   for (const geometryId of [...geometryIds].sort()) {
     sources.push({ kind: 'geometry', id: geometryId });
     const geometry = project.geometries[geometryId];
@@ -305,7 +403,7 @@ function fingerprint(
   // Elevations affect member position even when wall dimensions are unchanged.
   for (const id of [...levels].sort()) related.push(construction.levels[id]);
   related.push(...prepared.snippetsFor(sources));
-  return canonical(related);
+  return related;
 }
 
 export function reviewStatus(
@@ -320,23 +418,20 @@ function status(
   project: Project,
   mark: ReviewMark,
   construction: ConstructionData,
-  prepared?: ReturnType<typeof prepareReview>,
+  prepared = prepareReview(project, construction),
 ): ReviewMark['status'] | 'changed' | 'missing' {
   if (!sourceEntity(project, mark.target, construction)) return 'missing';
   if (mark.status !== 'reviewed') return mark.status;
-  return mark.fingerprint ===
-    fingerprint(
-      project,
-      mark.target,
-      construction,
-      prepared ?? prepareReview(project, construction),
-    )
+  return prepared.canonical.matches(
+    dependencies(project, mark.target, construction, prepared),
+    mark.fingerprint,
+  )
     ? 'reviewed'
     : 'changed';
 }
 
 export function inspectReview(project: Project) {
-  const construction = resolveConstruction(project);
+  const construction = resolveConstruction(project, 'read');
   const prepared = prepareReview(project, construction);
   const marks = Object.values(project.review?.marks ?? {}).map((mark) => ({
     ...mark,
