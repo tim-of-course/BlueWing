@@ -44,6 +44,7 @@ import type { AnnotationKind } from '../../core/annotations';
 import { createAnnotationEditor } from './annotation-editor';
 import type { WingmanVisual } from '../../app/wingman-types';
 import { paintAnnotation, paintViewAnnotations } from './annotations';
+import { drawTraces, nearTrace, TraceLayer } from './trace-layer';
 import { paintTakeoff } from './paint';
 import type { PlanView, ViewportPort } from '../../app/wingman-types';
 import { paintPlanPresentation } from '../WingmanPreview';
@@ -115,7 +116,6 @@ type Edit =
   | { kind: 'point'; geometry: Geometry; expected: Observation }
   | {
       kind: 'move';
-      geometries: Geometry[];
       ids: string[];
       dx: number;
       dy: number;
@@ -139,7 +139,6 @@ type Gesture =
   | {
       kind: 'move';
       start: Point;
-      geometries: Geometry[];
       ids: string[];
       expected: Observation;
     };
@@ -900,22 +899,42 @@ export default function DrawingCanvas(props: {
   const previewingAnnotation = createMemo(
     () => editingAnnotations() && !!annotationEditor.preview(),
   );
-  // Keep every input to the retained pixels together. The image lease is
-  // imperative and is checked separately at paint time.
-  const planState = createMemo(
+  const moving = createMemo(() => {
+    const current = edit();
+    return current?.kind === 'move' ? current.ids : current?.geometry.id;
+  });
+  const traces = createMemo(
     () => {
       if (props.active === false) return null;
-      const currentProject = props.controller.project();
+      const project = props.controller.project();
+      const items = geometries();
+      const target = moving();
+      const ids = new Set(typeof target === 'string' ? [target] : target);
+      return {
+        items,
+        fixed:
+          target === undefined
+            ? items
+            : items.filter((item) => !ids.has(item.id)),
+        translated: Array.isArray(target)
+          ? items.filter((item) => ids.has(item.id))
+          : [],
+        selected: selectedIds(),
+        colors: geometryColors(),
+        deductionIds: project ? deductionGeometryIds(project) : [],
+      };
+    },
+    { name: 'canvas.traces' },
+  );
+  const planState = createMemo(
+    () => {
+      const scene = traces();
+      if (!scene) return null;
       return {
         size: viewport(),
         camera: camera(),
         sheet: sheet(),
-        geometries: geometries(),
-        selected: selectedIds(),
-        colors: geometryColors(),
-        deductionIds: currentProject
-          ? deductionGeometryIds(currentProject)
-          : [],
+        scene,
         edit: edit(),
         annotations: annotationEditor.annotations(),
         previewingAnnotation: previewingAnnotation(),
@@ -977,6 +996,86 @@ export default function DrawingCanvas(props: {
       props.controller.renderRegion(sheet, bounds, dimension, signal),
     schedulePaint,
   );
+  const fixedLayer = new TraceLayer();
+  const movingLayer = new TraceLayer();
+  let previous: Plan | undefined;
+  let settle: ReturnType<typeof setTimeout> | undefined;
+  function releaseTraces() {
+    clearTimeout(settle);
+    fixedLayer.release();
+    movingLayer.release();
+    previous = undefined;
+  }
+  onCleanup(releaseTraces);
+
+  function paintTraces(ctx: CanvasRenderingContext2D, state: Plan) {
+    const { scene, camera, size, edit, presentation } = state;
+    const changed =
+      previous?.scene !== scene ||
+      previous.size !== size ||
+      previous.sheet !== state.sheet;
+    const inMotion =
+      (!changed && previous?.camera !== camera) ||
+      (edit && previous?.edit !== edit);
+    if (changed) releaseTraces();
+    previous = state;
+    // Only a moving preview lifts the edit above other objects. Once still,
+    // composite directly over the plan in document order, at native resolution.
+    if (!presentation && inMotion && scene.items.length) {
+      fixedLayer.draw(ctx, scene.fixed, scene, camera, size);
+      if (edit?.kind === 'point')
+        drawTraces(ctx, [edit.geometry], scene, camera, size);
+      if (edit?.kind === 'move')
+        movingLayer.draw(
+          ctx,
+          scene.translated,
+          scene,
+          {
+            ...camera,
+            x: camera.x + edit.dx * camera.zoom,
+            y: camera.y + edit.dy * camera.zoom,
+          },
+          size,
+        );
+      clearTimeout(settle);
+      settle = setTimeout(() => {
+        releasePlan();
+        schedulePaint();
+      }, 130);
+      return;
+    }
+    let displayed = scene.items;
+    if (presentation?.mode === 'plan') displayed = [];
+    else if (edit?.kind === 'point')
+      displayed = displayed.map((item) =>
+        item.id === edit.geometry.id ? edit.geometry : item,
+      );
+    else if (edit?.kind === 'move') {
+      const moved = new Set(edit.ids);
+      displayed = displayed.map((item) =>
+        moved.has(item.id)
+          ? {
+              ...item,
+              points: item.points.map((p) => ({
+                x: p.x + edit.dx,
+                y: p.y + edit.dy,
+              })),
+            }
+          : item,
+      );
+    }
+    drawTraces(ctx, displayed, scene, camera, size, () => {
+      if (presentation)
+        paintPlanPresentation(
+          ctx,
+          scene.items,
+          presentation,
+          1 / camera.zoom,
+          scene.deductionIds,
+        );
+    });
+  }
+
   function paintPlan(
     ctx: CanvasRenderingContext2D,
     state: Plan,
@@ -986,7 +1085,10 @@ export default function DrawingCanvas(props: {
     ctx.setLineDash([]);
     ctx.fillStyle = '#0f1218';
     ctx.fillRect(0, 0, state.size.width, state.size.height);
-    if (!state.sheet) return;
+    if (!state.sheet) {
+      releaseTraces();
+      return;
+    }
     ctx.translate(state.camera.x, state.camera.y);
     ctx.scale(state.camera.zoom, state.camera.zoom);
     ctx.fillStyle = '#fff';
@@ -1008,53 +1110,7 @@ export default function DrawingCanvas(props: {
       }
     }
     const pixel = 1 / state.camera.zoom;
-    let displayed = state.geometries;
-    if (state.edit?.kind === 'point') {
-      const edited = state.edit.geometry;
-      displayed = displayed.map((item) =>
-        item.id === edited.id ? edited : item,
-      );
-    } else if (state.edit?.kind === 'move') {
-      const moved = new Map(
-        state.edit.geometries.map((item) => [item.id, item]),
-      );
-      displayed = displayed.map((item) => moved.get(item.id) ?? item);
-    }
-    if (state.presentation?.mode === 'plan') displayed = [];
-    paintTakeoff(ctx, displayed, {
-      selectedIds: state.selected,
-      categoryColors: state.colors,
-      deductionIds: state.deductionIds,
-      unitsPerPixel: pixel,
-    });
-    if (state.presentation)
-      paintPlanPresentation(
-        ctx,
-        state.geometries,
-        state.presentation,
-        pixel,
-        state.deductionIds,
-      );
-    for (const geometry of displayed) {
-      if (!state.selected.has(geometry.id)) continue;
-      for (const point of geometry.points) {
-        ctx.fillStyle = '#fff';
-        ctx.strokeStyle = '#3b82f6';
-        ctx.lineWidth = pixel;
-        ctx.fillRect(
-          point.x - 3 * pixel,
-          point.y - 3 * pixel,
-          6 * pixel,
-          6 * pixel,
-        );
-        ctx.strokeRect(
-          point.x - 3 * pixel,
-          point.y - 3 * pixel,
-          6 * pixel,
-          6 * pixel,
-        );
-      }
-    }
+    paintTraces(ctx, state);
     for (const annotation of state.annotations) {
       if (
         state.previewingAnnotation &&
@@ -1196,7 +1252,7 @@ export default function DrawingCanvas(props: {
     if (state) {
       const finish = props.controller.performanceSpan('canvas.paint', {
         purpose: state.plan.edit?.kind ?? state.draft?.kind ?? 'plan',
-        geometryCount: state.plan.geometries.length,
+        geometryCount: state.plan.scene.items.length,
       });
       const image =
         heldImage?.sheet === untrack(renderSheet) ? heldImage : null;
@@ -1218,6 +1274,7 @@ export default function DrawingCanvas(props: {
     (state) => {
       if (!state) {
         releasePlan();
+        releaseTraces();
         if (paintFrame) cancelAnimationFrame(paintFrame);
         paintFrame = 0;
       } else schedulePaint();
@@ -1256,7 +1313,8 @@ export default function DrawingCanvas(props: {
     let nearest = 9 / camera().zoom;
     let result = point;
     for (const geometry of geometries()) {
-      if (geometry.id === omitId) continue;
+      if (geometry.id === omitId || !nearTrace(geometry, point, nearest))
+        continue;
       for (const endpoint of geometry.points) {
         const separation = distance(point, endpoint);
         if (separation < nearest) {
@@ -1421,7 +1479,12 @@ export default function DrawingCanvas(props: {
     const tolerance = (props.reviewing ? 12 : 7) / camera().zoom;
     for (let index = items.length - 1; index >= 0; index--) {
       const item = items[index];
-      if (item && hitTestGeometry(item, point, tolerance)) return item;
+      if (
+        item &&
+        nearTrace(item, point, tolerance) &&
+        hitTestGeometry(item, point, tolerance)
+      )
+        return item;
     }
   }
 
@@ -1548,12 +1611,15 @@ export default function DrawingCanvas(props: {
     props.controller.setActiveGroupId(null);
     const selected = props.controller.selection();
     const membership = selectedIds();
-    const selectedGeometries = geometries().filter((item) =>
-      membership.has(item.id),
-    );
-    for (const geometry of selectedGeometries) {
+    const tolerance = 7 / camera().zoom;
+    for (const geometry of geometries()) {
+      if (
+        !membership.has(geometry.id) ||
+        !nearTrace(geometry, point, tolerance)
+      )
+        continue;
       const index = geometry.points.findIndex(
-        (endpoint) => distance(point, endpoint) <= 7 / camera().zoom,
+        (endpoint) => distance(point, endpoint) <= tolerance,
       );
       if (index !== -1 && !event.shiftKey && !event.altKey) {
         gesture = {
@@ -1591,10 +1657,6 @@ export default function DrawingCanvas(props: {
     gesture = {
       kind: 'move',
       start: point,
-      geometries:
-        ids === selected
-          ? selectedGeometries
-          : geometries().filter((item) => item.id === hit.id),
       ids,
       expected: props.controller.observe(),
     };
@@ -1674,10 +1736,6 @@ export default function DrawingCanvas(props: {
       if (Math.hypot(dx, dy) * camera().zoom < 2 && !edit()) return;
       setEdit({
         kind: 'move',
-        geometries: gesture.geometries.map((item) => ({
-          ...item,
-          points: item.points.map((old) => ({ x: old.x + dx, y: old.y + dy })),
-        })),
         ids: gesture.ids,
         dx,
         dy,
@@ -1827,6 +1885,10 @@ export default function DrawingCanvas(props: {
       resize();
     });
     observer.observe(element);
+    const checkDpr = () => {
+      if (viewport().dpr !== window.devicePixelRatio) resize();
+    };
+    window.addEventListener('resize', checkDpr);
     const keydown = (event: KeyboardEvent) => {
       if (
         props.reviewing ||
@@ -1963,6 +2025,7 @@ export default function DrawingCanvas(props: {
     window.addEventListener('blur', blur);
     return () => {
       observer.disconnect();
+      window.removeEventListener('resize', checkDpr);
       surface?.removeEventListener('wheel', wheel);
       window.removeEventListener('keydown', hidePopover, true);
       window.removeEventListener('keydown', keydown);
