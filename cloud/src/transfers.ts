@@ -113,11 +113,12 @@ export async function copyProject(
   );
   // Each SQL statement stays small, even for thousands of individual PDFs.
   // A lost acknowledgement can be retried with the same destination ID.
+  // +ready keeps SQLite on the project key, not the index of all ready files.
   for (let i = 0; i < files.length; i += 1000) {
     await env.DIRECTORY.prepare(
       `INSERT OR IGNORE INTO assets(project_id,id,name,bytes,creator,ready,source_project_id,source_asset_id)
       SELECT ?,id,name,bytes,?,1,COALESCE(source_project_id,project_id),source_asset_id FROM assets
-      WHERE project_id=? AND ready=1 AND id IN (SELECT value FROM json_each(?))`,
+      WHERE project_id=? AND +ready=1 AND id IN (SELECT value FROM json_each(?))`,
     )
       .bind(target, actor.id, source, JSON.stringify(files.slice(i, i + 1000)))
       .run();
@@ -134,7 +135,7 @@ export async function copyProject(
   const publish = await env.DIRECTORY.prepare(
     `UPDATE projects SET revision=0,ready=1,updated=unixepoch()
      WHERE id=? AND revision=-2 AND ready=0 AND
-     (SELECT count(*) FROM assets WHERE project_id=? AND ready=1)=?`,
+     (SELECT count(*) FROM assets WHERE project_id=? AND +ready=1)=?`,
   )
     .bind(target, target, files.length)
     .run();
@@ -230,7 +231,7 @@ export async function importProject(
     'Invalid import identity',
   );
   const files = await env.DIRECTORY.prepare(
-    'SELECT id FROM assets WHERE project_id=? AND ready=1',
+    'SELECT id FROM assets WHERE project_id=? AND +ready=1',
   )
     .bind(projectId)
     .all<{ id: string }>();
