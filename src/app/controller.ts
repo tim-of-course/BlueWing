@@ -389,8 +389,15 @@ export function createWorkspace(
   let publishedSession: Application['session'] = null;
   let publishedRevision: number | null = null;
   const takeoffViews = new Map<string, Project>();
+  let publishedAt = 0;
+  let importingMore = false;
+  let delayed: { timer: ReturnType<typeof setTimeout>; show(): void } | null =
+    null;
+  onCleanup(() => {
+    clearTimeout(delayed?.timer);
+  });
   onCleanup(
-    app.subscribe(() => {
+    app.subscribe(function show() {
       setCliConnection(app.cliConnection);
       setLastCliContact(app.lastCliContact);
       setCliExecuting(app.cliExecuting);
@@ -405,6 +412,22 @@ export function createWorkspace(
         (session ? app.activeTakeoffId : undefined) === publishedTakeoffId
       )
         return;
+      // Many small PDFs can import within a second. Redrawing the workspace
+      // for each would take longer than the imports.
+      const wait = publishedAt + 100 - performance.now();
+      if (importingMore && session === publishedSession && wait > 0) {
+        delayed ??= {
+          show,
+          timer: setTimeout(() => {
+            delayed = null;
+            show();
+          }, wait),
+        };
+        return;
+      }
+      clearTimeout(delayed?.timer);
+      delayed = null;
+      publishedAt = performance.now();
       const current = app.workspaceView();
       publishedSession = session;
       publishedRevision = revision;
@@ -532,7 +555,11 @@ export function createWorkspace(
         const sheets = await app.importBytes(await file.read(), observation);
         if (observation === expected) setActiveSheetId(sheets[0]?.id ?? null);
         observation = app.observe();
+        importingMore = index < files.length - 1;
+        if (!importingMore) delayed?.show();
       } catch (error) {
+        importingMore = false;
+        delayed?.show();
         const previous = index
           ? `${String(index)} earlier ${index === 1 ? 'file was' : 'files were'} imported. `
           : '';

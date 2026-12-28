@@ -24,7 +24,7 @@ function record(runtime) {
   const capture = observeDirectory((offset, size) =>
     pdf.read(offset, offset + size),
   );
-  const doc = customFile(runtime, pdf.length, capture.read);
+  const { document: doc } = customFile(runtime, pdf.length, capture.read);
   assert.ok(doc);
   capture.pages();
   const buffer = runtime.mem.alloc(48);

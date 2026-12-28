@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { Sheet } from '../../src/core/types';
+import { PdfDocuments } from '../../src/pdf/documents';
+import { smallFile } from '../../src/pdf/seek-index';
 import { PdfWorkerClient } from '../../src/pdf/worker-client';
 import type {
   PdfWorkerRequest,
@@ -232,4 +234,145 @@ void test('cancelling undelivered pixels closes the bitmap', async () => {
   } finally {
     globalThis.Worker = original;
   }
+});
+
+/** Answers every request at once, like a worker with a parsed document. */
+class ReadyWorker extends FakeWorker {
+  static all: ReadyWorker[] = [];
+  static failImport = '';
+  static retireImport = '';
+  constructor() {
+    super();
+    ReadyWorker.all.push(this);
+  }
+  override postMessage(message: PdfWorkerRequest) {
+    super.postMessage(message);
+    if (!('id' in message)) return;
+    const { id } = message;
+    queueMicrotask(() => {
+      if (message.type === 'open')
+        this.receive({
+          type: 'ready',
+          id,
+          value: { numPages: 1, version: 'test' },
+        });
+      else if (message.type === 'render') {
+        this.receive({
+          type: 'raster',
+          id,
+          bitmap: { close() {} } as ImageBitmap,
+          timings: {
+            thread: 'worker',
+            drawMs: 0,
+            resizeMs: 0,
+            encodeMs: 0,
+            totalMs: 0,
+          },
+        });
+        this.receive({ type: 'render-settled', id });
+      } else if (
+        message.type === 'import' &&
+        message.assetId === ReadyWorker.failImport
+      )
+        this.receive({
+          type: 'error',
+          id,
+          error: { name: 'Error', message: 'Damaged' },
+        });
+      else {
+        if (
+          message.type === 'import' &&
+          message.assetId === ReadyWorker.retireImport
+        )
+          this.receive({ type: 'retire' });
+        this.receive({ type: 'result', id, value: [] });
+      }
+    });
+  }
+  get opened() {
+    return this.messages.filter((message) => message.type === 'open').length;
+  }
+}
+async function withReadyWorkers(run: (pdf: PdfDocuments) => Promise<void>) {
+  const original = globalThis.Worker;
+  globalThis.Worker = ReadyWorker as unknown as typeof Worker;
+  ReadyWorker.all = [];
+  ReadyWorker.failImport = ReadyWorker.retireImport = '';
+  const pdf = new PdfDocuments(() => Promise.resolve(new Uint8Array(8)));
+  try {
+    await run(pdf);
+  } finally {
+    await pdf.clear();
+    assert.ok(ReadyWorker.all.every((worker) => worker.terminated));
+    globalThis.Worker = original;
+  }
+}
+
+void test('small PDFs opened in turn share the workers of idle documents', async () => {
+  await withReadyWorkers(async (pdf) => {
+    let closed = 0;
+    for (let index = 0; index < 20; index++)
+      await pdf.import(`plan-${String(index)}`, 'Plan.pdf', {
+        length: 8,
+        read: () => Promise.resolve(new Uint8Array(8)),
+        close: () => {
+          closed++;
+          return Promise.resolve();
+        },
+      });
+    assert.equal(ReadyWorker.all.length, 2);
+    assert.equal(closed, 18);
+    // Only the two latest documents are still open. An earlier one reopens.
+    await pdf.text({ ...sheet, assetId: 'plan-19' });
+    await pdf.text({ ...sheet, assetId: 'plan-18' });
+    const opened = () =>
+      ReadyWorker.all.reduce((sum, worker) => sum + worker.opened, 0);
+    assert.equal(opened(), 20);
+    await pdf.text({ ...sheet, assetId: 'plan-0' });
+    assert.equal(opened(), 21);
+  });
+});
+
+void test('workers that drew a page, failed, recovered or held a large PDF are replaced', async () => {
+  const bounds = { x: 0, y: 0, width: 720, height: 480 };
+  const small = () => new Uint8Array(8);
+  await withReadyWorkers(async (pdf) => {
+    for (const assetId of ['a', 'b', 'c'])
+      await pdf.renderPixels({ ...sheet, assetId }, bounds, 720);
+    assert.deepEqual(
+      ReadyWorker.all.map((worker) => [worker.opened, worker.terminated]),
+      [
+        [1, true],
+        [1, false],
+        [1, false],
+      ],
+    );
+  });
+  await withReadyWorkers(async (pdf) => {
+    ReadyWorker.failImport = 'b';
+    await pdf.import('a', 'Plan.pdf', small());
+    await assert.rejects(pdf.import('b', 'Plan.pdf', small()), /Damaged/);
+    await pdf.import('c', 'Plan.pdf', small());
+    // The third PDF takes the first worker, never the one that failed.
+    assert.deepEqual(
+      ReadyWorker.all.map((worker) => worker.opened),
+      [2, 1],
+    );
+  });
+  await withReadyWorkers(async (pdf) => {
+    ReadyWorker.retireImport = 'a';
+    for (const id of ['a', 'b', 'c', 'd'])
+      await pdf.import(id, 'Plan.pdf', small());
+    // The first import worked, but only after its worker discarded a document.
+    assert.deepEqual(
+      ReadyWorker.all.map((worker) => worker.opened),
+      [1, 3],
+    );
+  });
+  await withReadyWorkers(async (pdf) => {
+    for (const id of ['a', 'b', 'c'])
+      await pdf.import(id, 'Plan.pdf', new Uint8Array(smallFile + 1));
+    assert.ok(ReadyWorker.all.every((worker) => worker.opened === 1));
+    assert.equal(ReadyWorker.all.length, 3);
+  });
 });

@@ -1,6 +1,10 @@
 import { imageDimension, PAGE_PREVIEW_DIMENSION } from './image-resolution';
 import wasmUrl from '@embedpdf/engine-runtime-wasm32/embedpdf.wasm?url';
-import { PdfiumDocument, PDFIUM_VERSION } from './pdfium-document';
+import {
+  PdfiumDocument,
+  PDFIUM_VERSION,
+  type WarmRuntime,
+} from './pdfium-document';
 import { customFile } from './file-access';
 import { openFile } from './random-file';
 import { observeDirectory, smallFile } from './seek-index';
@@ -108,6 +112,7 @@ async function operation(
 function openDocument(
   input: Parameters<typeof PdfiumDocument.open>[0],
   check: () => void,
+  warm?: WarmRuntime,
 ): Promise<PdfiumDocument> {
   return PdfiumDocument.open(
     input,
@@ -119,6 +124,7 @@ function openDocument(
     },
     check,
     wasmUrl,
+    warm,
   );
 }
 
@@ -127,6 +133,7 @@ async function openSeeking(
   length: number,
   directory: Uint8Array | undefined,
   check: () => void,
+  warm: WarmRuntime | undefined,
 ): Promise<PdfiumDocument | undefined> {
   try {
     const document = await openDocument(
@@ -141,19 +148,23 @@ async function openSeeking(
             directory,
             () => {
               seekFailed = true;
+              post({ type: 'retire' });
             },
           ),
       },
       check,
+      warm,
     );
     // Indexed cloud plans were already opened whole when they were imported.
-    if (seekFailed || (!directory && !document.intact)) return undefined;
-    seeking = { pdf: document, length };
-    return document;
+    if (!seekFailed && (directory || document.intact)) {
+      seeking = { pdf: document, length };
+      return document;
+    }
   } catch {
     check();
-    return undefined;
   }
+  post({ type: 'retire' });
+  return undefined;
 }
 
 async function recover(length: number): Promise<void> {
@@ -191,8 +202,12 @@ async function open(
   message: Extract<PdfWorkerRequest, { type: 'open' }>,
   check: () => void,
 ): Promise<void> {
-  if (opened) throw new Error('Each PDF requires a fresh render worker');
+  if (opened && !pdf) throw new Error('The previous PDF did not open');
   opened = true;
+  // The client sends another PDF only after every request for this one settled.
+  const warm = pdf?.close();
+  pdf = rangeTransport = capture = seeking = recovery = undefined;
+  seekFailed = false;
   const data = 'bytes' in message.source ? message.source.bytes : undefined;
   if (
     import.meta.env.VITE_BLUEWING_CLOUD === '1' &&
@@ -205,14 +220,14 @@ async function open(
   }
   const tracked = capture;
   const source = message.source;
-  if (
+  const seekable =
     'length' in source &&
     // Over a network, unindexed plans reread too much after cache eviction.
     (source.directory || import.meta.env.VITE_BLUEWING_CLOUD !== '1') &&
     globalThis.crossOriginIsolated &&
-    typeof SharedArrayBuffer === 'function'
-  )
-    pdf = await openSeeking(source.length, source.directory, check);
+    typeof SharedArrayBuffer === 'function';
+  if (seekable)
+    pdf = await openSeeking(source.length, source.directory, check, warm);
   pdf ??= await openDocument(
     tracked && data
       ? {
@@ -220,6 +235,8 @@ async function open(
         }
       : source,
     check,
+    // A discarded seeking document leaves its runtime behind.
+    seekable ? undefined : warm,
   );
   check();
   post({
@@ -485,8 +502,8 @@ function recoverRaster(job: RenderJob, error: unknown): void {
 scope.addEventListener('message', ({ data: message }) => {
   switch (message.type) {
     case 'range-result':
-      rangeTransport?.receive(message);
-      if (message.error !== undefined) fatal(new Error(message.error));
+      if (rangeTransport?.receive(message) && message.error !== undefined)
+        fatal(new Error(message.error));
       break;
     case 'cancel':
       cancel(message.id);

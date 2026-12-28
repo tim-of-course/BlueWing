@@ -38,8 +38,11 @@ async function directory(
     });
     const runtime = await reader;
     const map = observeDirectory(read);
-    const doc = customFile(runtime, length, map.read);
-    if (!doc) return [];
+    const { document: doc, release } = customFile(runtime, length, map.read);
+    if (!doc) {
+      release();
+      return [];
+    }
     map.pages();
     const box = runtime.mem.alloc(48);
     try {
@@ -50,6 +53,7 @@ async function directory(
     } finally {
       if (box) runtime.mem.free(box);
       runtime.fn.FPDF_CloseDocument(doc);
+      release();
     }
   } catch {
     return [];

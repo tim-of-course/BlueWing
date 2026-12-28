@@ -14,6 +14,7 @@ import {
   nestedPagesPdf,
   planClarityPdf,
   rotatedCropPdf,
+  sheetTextPdf,
   sparsePdf,
   thinPdf,
   transferPdf,
@@ -711,6 +712,98 @@ async function rangeFailure(once = false) {
   }
 }
 
+/** Imports several small PDFs in turn and compares each with a fresh worker. */
+async function reuse(failFirst: boolean) {
+  const original = globalThis.Worker;
+  const workers: { worker: Worker; opened: number }[] = [];
+  globalThis.Worker = class extends original {
+    constructor(url: string | URL, options?: WorkerOptions) {
+      super(url, options);
+      const entry = { worker: this as Worker, opened: 0 };
+      workers.push(entry);
+      const send = this.postMessage.bind(this);
+      this.postMessage = (
+        message: { type: string },
+        transfer?: Transferable[] | StructuredSerializeOptions,
+      ) => {
+        if (message.type === 'open') entry.opened++;
+        send(message, transfer as Transferable[]);
+      };
+    }
+  };
+  const plans = [
+    vectorPdf(),
+    sheetTextPdf(),
+    rotatedCropPdf(),
+    linearizedPdf(),
+    vectorPdf(),
+    sheetTextPdf(),
+  ];
+  const documents = () =>
+    new PdfDocuments(() => Promise.reject(new Error('Plan was closed')));
+  const read = async (pdf: PdfDocuments, index: number, fail = false) => {
+    const bytes = plans[index] as Uint8Array;
+    let failing = fail;
+    const range: AssetRange = {
+      length: bytes.length,
+      read(offset, length) {
+        if (failing) {
+          failing = false;
+          return Promise.reject(new Error('Fixture range read failed'));
+        }
+        return Promise.resolve(bytes.slice(offset, offset + length));
+      },
+    };
+    const sheets = await pdf.import(String(index), 'Plan.pdf', range);
+    // A late failed answer for an earlier PDF.
+    for (const { worker, opened } of workers)
+      if (opened > 1)
+        worker.postMessage({ type: 'range-result', rangeId: 1, error: 'Late' });
+    const texts = [];
+    for (const sheet of sheets) texts.push(await pdf.text(sheet));
+    return { sheets, texts };
+  };
+  const plain = ({ sheets, texts }: Awaited<ReturnType<typeof read>>) =>
+    JSON.stringify([sheets.map((sheet) => ({ ...sheet, id: '' })), texts]);
+  const pdf = documents();
+  try {
+    const actual = [];
+    let first: string | undefined;
+    let last: Sheet | undefined;
+    for (const index of plans.keys()) {
+      const fail = failFirst && index === 0;
+      const result = await read(pdf, index, fail).catch((error: unknown) => {
+        if (!fail) throw error;
+        first = error instanceof Error ? error.message : String(error);
+      });
+      actual.push(result && plain(result));
+      last = result?.sheets[0];
+    }
+    if (!last) throw new Error('Missing reused sheet');
+    const drawn = buffer(await pdf.render(last, 256));
+    const opened = workers.map((entry) => entry.opened);
+    const expected = [];
+    let differences = -1;
+    for (const index of plans.keys()) {
+      const fresh = documents();
+      try {
+        const result = await read(fresh, index);
+        expected.push(plain(result));
+        if (index === plans.length - 1 && result.sheets[0]) {
+          const other = buffer(await fresh.render(result.sheets[0], 256));
+          differences = drawn.filter((value, at) => value !== other[at]).length;
+        }
+      } finally {
+        await fresh.clear();
+      }
+    }
+    return { opened, first, actual, expected, differences };
+  } finally {
+    globalThis.Worker = original;
+    await pdf.clear();
+  }
+}
+
 async function cancelRange(action: 'release' | 'clear') {
   const source = sparsePdf();
   let markStarted!: () => void;
@@ -1300,6 +1393,7 @@ const harness = {
   hiddenLayers,
   fallbackBoxes,
   rangeFailure,
+  reuse,
   cancelRange,
   cancelRenderRange,
   abortLoading,

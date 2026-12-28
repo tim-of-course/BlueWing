@@ -5,6 +5,7 @@ import {
   type Ptr,
 } from '@embedpdf/engine-runtime';
 import type { Sheet } from '../core/types';
+import type { CustomFile } from './file-access';
 import { PdfAvailabilityError, PdfiumSource } from './pdfium-source';
 import type { PdfRenderBounds } from './worker-protocol';
 import {
@@ -31,6 +32,11 @@ interface Heap {
   readonly HEAPU8: Uint8Array;
 }
 const heapLimit = 256 * 1024 * 1024;
+/** A closed document can lend these to the next one. */
+export interface WarmRuntime {
+  readonly runtime: PdfRuntimeModule;
+  readonly heap: Heap;
+}
 interface ParsedPage {
   page: Ptr;
   text: Ptr;
@@ -56,43 +62,51 @@ export function yieldPdf(): Promise<void> {
 export class PdfiumDocument {
   private source: PdfiumSource | undefined;
   private document = NULL_PTR;
+  private buffer = NULL_PTR;
+  private release: (() => void) | undefined;
   private constructor(
     readonly runtime: PdfRuntimeModule,
-    private readonly heap: Heap,
+    readonly heap: Heap,
   ) {}
 
   static async open(
     input:
       | { bytes: Uint8Array }
       | { length: number }
-      | { openFile: (runtime: PdfRuntimeModule) => Ptr },
+      | { openFile: (runtime: PdfRuntimeModule) => CustomFile },
     request: (rangeId: number, begin: number, end: number) => void,
     attach: (source: PdfiumSource) => void,
     check: Check,
     wasmUrl?: string,
+    warm?: WarmRuntime,
   ): Promise<PdfiumDocument> {
-    let heap: Heap | undefined;
-    const runtime = await createPdfRuntime({
-      prefer: 'wasm',
-      // Emscripten replaces this module's view whenever the heap grows.
-      wasm: {
-        preRun: (module: Heap) => {
-          heap = module;
+    let heap = warm?.heap;
+    const runtime =
+      warm?.runtime ??
+      (await createPdfRuntime({
+        prefer: 'wasm',
+        // Emscripten replaces this module's view whenever the heap grows.
+        wasm: {
+          preRun: (module: Heap) => {
+            heap = module;
+          },
         },
-      },
-      ...(wasmUrl ? { wasmUrl } : {}),
-    });
+        ...(wasmUrl ? { wasmUrl } : {}),
+      }));
     const module = runtime.fn;
-    module.EPDF_InitThread();
+    if (!warm) module.EPDF_InitThread();
     check();
     if (!heap) throw new Error('PDFium memory is not available');
     const result = new PdfiumDocument(runtime, heap);
     if ('openFile' in input) {
-      result.document = input.openFile(runtime);
+      const file = input.openFile(runtime);
+      result.document = file.document;
+      result.release = file.release;
     } else if ('bytes' in input) {
       const pointer = result.allocate(input.bytes.length);
       runtime.mem.writeBytes(pointer, input.bytes);
-      // LoadMemDocument retains this buffer until its owning worker is destroyed.
+      // LoadMemDocument reads from this buffer until the document closes.
+      result.buffer = pointer;
       result.document = module.FPDF_LoadMemDocument64(
         pointer,
         input.bytes.length,
@@ -129,6 +143,18 @@ export class PdfiumDocument {
     );
   }
 
+  /** Frees the document and returns its runtime, ready to open another. */
+  close(): WarmRuntime {
+    this.clearPages();
+    this.runtime.fn.FPDF_CloseDocument(this.document);
+    this.source?.dispose();
+    this.release?.();
+    if (this.buffer) this.runtime.mem.free(this.buffer);
+    this.document = this.buffer = NULL_PTR;
+    this.source = this.release = undefined;
+    return { runtime: this.runtime, heap: this.heap };
+  }
+
   get numPages(): number {
     return this.runtime.fn.FPDF_GetPageCount(this.document);
   }
@@ -162,10 +188,10 @@ export class PdfiumDocument {
       // Let those operations unwind before releasing their backing storage.
       void Promise.all(this.running).then(() => {
         if (previous) this.runtime.fn.FPDF_CloseDocument(previous);
-        this.runtime.fn.FPDFAvail_Destroy(source.handle);
-        source.releaseChunks();
+        source.dispose();
       });
       this.document = document;
+      this.buffer = buffer;
       this.source = undefined;
     } catch (error) {
       this.runtime.mem.free(buffer);
