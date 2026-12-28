@@ -179,7 +179,67 @@ void test('closing the project cancels pending parts and never sends a sheet edi
     assert.deepEqual(methods, ['POST', 'PUT', 'DELETE']);
   }));
 
-void test('only failed parts retry, and quota and authorization failures clean up immediately', async () => {
+void test('an import outlasts repeated sheet conflicts, even during a draft, without uploading again', () =>
+  hosted(async (store, session) => {
+    const project = session.project;
+    const page = project.sheets.s;
+    assert.ok(page);
+    const sync = () => ({
+      snapshot: project,
+      revision: project.revision,
+      history: { undo: [], redo: [] },
+    });
+    let conflicts = 12,
+      moving = true,
+      puts = 0;
+    const edits: Edit[] = [];
+    globalThis.fetch = (url, init) => {
+      const reply = (value: unknown, status = 200) =>
+        Promise.resolve(Response.json(value, { status }));
+      if ((url as string).endsWith('/start')) return reply({ partSize: 8 });
+      if (init?.method === 'PUT') {
+        puts++;
+        return reply({ partNumber: 1, etag: 'one' });
+      }
+      if ((url as string).endsWith('/complete')) return reply({ ready: true });
+      if (init?.method === 'GET') return reply(sync());
+      const edit = JSON.parse(init?.body as string) as Edit;
+      edits.push(edit);
+      if (conflicts-- > 0) {
+        if (moving) {
+          const id = 'remote' + String(conflicts);
+          project.sheets[id] = { ...page, id, order: 100 - conflicts };
+          project.revision++;
+        }
+        return reply({ error: 'Sheet changed' }, 409);
+      }
+      project.revision++;
+      return reply({ sync: sync(), result: { changed: true } });
+    };
+    const add = (id: string) => {
+      store.stageAsset({ id, name: 'plan.pdf', data: new Uint8Array(1) });
+      return session.dispatchWithoutProject({
+        ...session.observation,
+        name: 'sheet.put',
+        payload: { ...page, id, assetId: id, order: 1 },
+      });
+    };
+    store.drafting = () => true;
+    await add('new');
+    assert.equal(puts, 1);
+    assert.equal(edits.length, 13);
+    assert.equal(new Set(edits.map((edit) => edit.operationId)).size, 13);
+    assert.equal((edits.at(-1)?.payload as Sheet).order, 101);
+
+    // A conflict that no new revision explains cannot be retried away.
+    conflicts = 5;
+    moving = false;
+    edits.length = 0;
+    await assert.rejects(add('other'), /Sheet changed/);
+    assert.equal(edits.length, 1);
+  }));
+
+void test('a part is only sent again once the server answers, a bounded number of times', async () => {
   const original = globalThis.fetch;
   const timer = globalThis.setTimeout;
   const now = Date.now;
@@ -195,40 +255,73 @@ void test('only failed parts retry, and quota and authorization failures clean u
     length: 3,
     read: (_offset: number, length: number) => new Uint8Array(length),
   };
+  // Run one upload whose second part fails, and list its later requests.
+  const upload = async (
+    status: number,
+    part: (sends: number) => boolean,
+    probe: (probes: number) => boolean = () => true,
+  ) => {
+    elapsed = 0;
+    const paths: string[] = [];
+    const count = (path: string) => paths.filter((p) => p === path).length;
+    globalThis.fetch = (url, init) => {
+      const path = (url as string).split('/').at(-1) ?? '';
+      paths.push(init?.method === 'DELETE' ? 'delete' : path);
+      const ok =
+        path === '2'
+          ? part(count('2'))
+          : path !== 'start' || count('start') === 1 || probe(count('start'));
+      if (!ok && !status) return Promise.reject(new TypeError('offline'));
+      return Promise.resolve(
+        ok
+          ? Response.json({ partSize: 1, partNumber: Number(path), etag: path })
+          : Response.json({ error: 'failed' }, { status }),
+      );
+    };
+    const error = await uploadSource('projects/test', source, () => {}).then(
+      () => undefined,
+      (reason: unknown) => reason,
+    );
+    assert.deepEqual(paths.slice(0, 4), ['start', '1', '2', '3']);
+    return { error, rest: paths.slice(4) };
+  };
   try {
-    for (const status of [503, 401, 413, 502]) {
-      elapsed = 0;
-      const paths: string[] = [];
-      let tries = 0;
-      globalThis.fetch = (url, init) => {
-        const part = (url as string).split('/').at(-1) ?? '';
-        paths.push(init?.method === 'DELETE' ? 'delete' : part);
-        if (part === 'start')
-          return Promise.resolve(Response.json({ partSize: 1 }));
-        if (part === '2' && (status === 502 || ++tries <= 3))
-          return Promise.resolve(
-            Response.json({ error: 'failed' }, { status }),
-          );
-        return Promise.resolve(
-          Response.json({ partNumber: Number(part), etag: part }),
-        );
-      };
-      const pending = uploadSource('projects/test', source, () => {});
-      if (status === 503) await pending;
-      else await assert.rejects(pending, /failed/);
-      if (status === 502) {
-        assert.equal(elapsed, 60_000);
-        assert.equal(paths.at(-1), 'delete');
-        continue;
-      }
-      assert.equal(elapsed > 0, status === 503);
-      assert.deepEqual(paths, [
-        'start',
-        '1',
-        '2',
-        '3',
-        ...(status === 503 ? ['2', '2', '2', 'complete'] : ['delete']),
+    const recovered = await upload(
+      503,
+      (sends) => sends > 1,
+      (probes) => probes > 6,
+    );
+    assert.equal(recovered.error, undefined);
+    assert.deepEqual(recovered.rest, [
+      ...Array<string>(6).fill('start'),
+      '2',
+      'complete',
+    ]);
+    const resend = ['start', '2'];
+    for (const status of [503, 0]) {
+      const broken = await upload(status, () => false);
+      assert.ok(broken.error);
+      assert.deepEqual(broken.rest, [
+        ...resend,
+        ...resend,
+        ...resend,
+        'delete',
       ]);
+      const down = await upload(
+        status,
+        () => false,
+        () => false,
+      );
+      assert.ok(down.error);
+      assert.equal(elapsed, 60_000);
+      assert.ok(!down.rest.includes('2'));
+      assert.equal(down.rest.at(-1), 'delete');
+    }
+    for (const status of [401, 403, 413, 429]) {
+      const refused = await upload(status, () => false);
+      assert.ok(refused.error);
+      assert.equal(elapsed, 0);
+      assert.deepEqual(refused.rest, ['delete']);
     }
   } finally {
     globalThis.fetch = original;

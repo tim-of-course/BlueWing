@@ -77,6 +77,12 @@ class HostedSession extends ProjectSession {
     );
     return result;
   }
+  private latest() {
+    const { projectId, expectedRevision } = this.observation;
+    return api<ProjectSync>(
+      `projects/${projectId}?after=${String(expectedRevision)}`,
+    );
+  }
   refresh(onlyPending = false) {
     if (onlyPending && !this.pending) return;
     this.pending = true;
@@ -86,10 +92,7 @@ class HostedSession extends ProjectSession {
       try {
         while (this.pending && !this.closed && !this.store.drafting()) {
           this.pending = false;
-          const { projectId, expectedRevision } = this.observation;
-          const data = await api<ProjectSync>(
-            `projects/${projectId}?after=${String(expectedRevision)}`,
-          );
+          const data = await this.latest();
           if (!this.store.drafting()) this.apply(data);
           else this.pending = true;
         }
@@ -134,45 +137,52 @@ class HostedSession extends ProjectSession {
     check();
     const upload = this.store.upload({ name, payload });
     const pages = upload && (await upload);
-    const commit = async () => {
-      check();
-      // Only a batch of new PDF pages is independent of intervening edits.
-      if (pages) {
-        const current = this.workspaceView().sheets;
-        if (pages.some((sheet) => Object.hasOwn(current, sheet.id)))
-          throw new Error('A sheet with this ID already exists.');
-        if (edit.expectedRevision < this.observation.expectedRevision) {
-          edit.expectedRevision = this.observation.expectedRevision;
-          let order = Math.max(
-            -1,
-            ...Object.values(current).map((s) => s.order ?? s.pageIndex),
-          );
-          for (const sheet of pages) sheet.order = ++order;
+    return this.queue(async () => {
+      for (let attempt = 0; ; attempt++) {
+        check();
+        // Only a batch of new PDF pages is independent of intervening edits.
+        if (pages) {
+          const current = this.workspaceView().sheets;
+          if (pages.some((sheet) => Object.hasOwn(current, sheet.id)))
+            throw new Error('A sheet with this ID already exists.');
+          if (edit.expectedRevision < this.observation.expectedRevision) {
+            edit.expectedRevision = this.observation.expectedRevision;
+            let order = Math.max(
+              -1,
+              ...Object.values(current).map((s) => s.order ?? s.pageIndex),
+            );
+            for (const sheet of pages) sheet.order = ++order;
+          }
         }
-      }
-      const reply = await retry(() =>
-        api<Commit>('projects/' + projectId + '/edit', 'POST', edit),
-      );
-      this.apply(reply.sync);
-      return reply.result;
-    };
-    for (let attempt = 0; ; attempt++) {
-      try {
-        return await this.queue(commit);
-      } catch (error) {
-        if (!(error instanceof CloudError) || error.status !== 409) throw error;
-        this.refresh();
-        // A teammate's sheet change can beat its socket notice. Retry once
-        // behind the refresh, with a new operation ID for the new payload.
-        if (!pages || attempt || this.store.drafting())
+        try {
+          const reply = await retry(() =>
+            api<Commit>('projects/' + projectId + '/edit', 'POST', edit),
+          );
+          this.apply(reply.sync);
+          return reply.result;
+        } catch (error) {
+          if (!(error instanceof CloudError) || error.status !== 409)
+            throw error;
+          // A teammate's sheet change can beat its socket notice. Catch up
+          // here, ahead of other queued work, and add the pages after it. A
+          // saved import applies the same changes, even during a draft.
+          // Each retry needs a newer revision and a new operation ID.
+          if (pages && attempt < 20) {
+            this.apply(await retry(() => this.latest()));
+            if (this.observation.expectedRevision > edit.expectedRevision) {
+              edit.operationId = crypto.randomUUID();
+              continue;
+            }
+          }
+          this.refresh();
           throw new ProjectConflictError(
             projectId,
             this.observation.expectedRevision,
             error.message,
           );
-        edit.operationId = crypto.randomUUID();
+        }
       }
-    }
+    });
   }
 }
 
@@ -184,9 +194,12 @@ export class CloudStorage implements ProjectStorage {
   private initial: ProjectSync | undefined;
   private staged = new Map<
     string,
-    Asset & { blocks?: number[]; upload?: Promise<void> }
+    Asset & {
+      blocks?: number[];
+      upload?: Promise<void>;
+      stop?: AbortController;
+    }
   >();
-  private uploads = new AbortController();
   private current: HostedSession | undefined;
   private socket: WebSocket | undefined;
   private monitor: ReturnType<typeof heartbeat> | undefined;
@@ -481,8 +494,7 @@ export class CloudStorage implements ProjectStorage {
     if (file) file.blocks = blocks;
   }
   discardStagedAssets() {
-    this.uploads.abort();
-    this.uploads = new AbortController();
+    for (const { stop } of this.staged.values()) stop?.abort();
     this.progress = '';
     this.staged.clear();
   }
@@ -507,8 +519,8 @@ export class CloudStorage implements ProjectStorage {
   private uploadAsset(id: string) {
     const asset = this.staged.get(id);
     if (!asset) return;
-    const { signal } = this.uploads;
     const { data, name } = asset;
+    const stop = (asset.stop ??= new AbortController());
     return (asset.upload ??= uploadSource(
       this.path(),
       {
@@ -519,13 +531,13 @@ export class CloudStorage implements ProjectStorage {
         read: (offset, length) => data.subarray(offset, offset + length),
       },
       (status) => {
-        if (signal.aborted) return;
+        if (this.staged.get(id) !== asset) return;
         this.progress = status;
         this.publish();
       },
-      signal,
+      stop,
     ).then(() => {
-      signal.throwIfAborted();
+      stop.signal.throwIfAborted();
       this.staged.delete(id);
     }));
   }

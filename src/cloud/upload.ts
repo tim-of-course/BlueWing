@@ -45,13 +45,25 @@ async function lookup(
   }
 }
 
-// Keep completed parts through a brief outage. Start the minute on the first
-// failure, since a successful part can itself take longer on a slow link.
-async function retryUpload<T>(signal: AbortSignal, action: () => Promise<T>) {
+// Keep completed parts through a brief outage. Wait up to a minute for the
+// server to answer. A cheap probe goes first, so a part is only sent again once
+// the server responds, and at most three more times.
+async function retryUpload<T>(
+  signal: AbortSignal,
+  action: () => Promise<T>,
+  probe?: () => Promise<unknown>,
+) {
   let until = 0;
+  let sent = 0;
   for (let attempt = 0; ; attempt++) {
     signal.throwIfAborted();
     try {
+      if (attempt && probe) {
+        await probe();
+        until = 0;
+        signal.throwIfAborted();
+      }
+      sent++;
       return await action();
     } catch (error) {
       // Rate limits last a minute. Surface the server's retry guidance to
@@ -60,7 +72,7 @@ async function retryUpload<T>(signal: AbortSignal, action: () => Promise<T>) {
       signal.throwIfAborted();
       until ||= Date.now() + 60_000;
       const remaining = until - Date.now();
-      if (remaining <= 0) throw error;
+      if (remaining <= 0 || (probe && sent > 3)) throw error;
       await new Promise<void>((resolve) => {
         const finish = () => {
           clearTimeout(timer);
@@ -83,25 +95,19 @@ export async function uploadSource(
   projectPath: string,
   file: Source,
   progress: (status: string) => void,
-  cancel?: AbortSignal,
+  stop = new AbortController(),
 ) {
-  const stop = new AbortController();
-  const signal = cancel ? AbortSignal.any([cancel, stop.signal]) : stop.signal;
+  const { signal } = stop;
   const base = projectPath + '/assets/' + file.id;
   const partHashes = await lookup(file, progress, signal);
-  const info = await retryUpload(signal, () =>
-    api<{ ready: boolean; partSize: number }>(
-      base + '/start',
-      'POST',
-      {
-        name: file.name,
-        bytes: file.length,
-        partHashes,
-      },
-      undefined,
-      signal,
-    ),
-  );
+  // Repeating this returns the same upload, so it also probes the server.
+  const begin = () =>
+    api<{ ready: boolean; partSize: number }>(base + '/start', 'POST', {
+      name: file.name,
+      bytes: file.length,
+      partHashes,
+    });
+  const info = await retryUpload(signal, begin);
   if (info.ready) return;
   const pieces = Math.ceil(file.length / info.partSize);
   const parts: { partNumber: number; etag: string }[] = [];
@@ -122,16 +128,19 @@ export async function uploadSource(
               b * indexBlock >= start && b * indexBlock < start + data.length,
           )
           .slice(0, indexPerPart);
-        parts[index] = await retryUpload(signal, () =>
-          api(
-            base + '/' + String(index + 1),
-            'PUT',
-            data,
-            blocks?.length
-              ? { 'x-bluewing-blocks': blocks.join(',') }
-              : undefined,
-            signal,
-          ),
+        parts[index] = await retryUpload(
+          signal,
+          () =>
+            api(
+              base + '/' + String(index + 1),
+              'PUT',
+              data,
+              blocks?.length
+                ? { 'x-bluewing-blocks': blocks.join(',') }
+                : undefined,
+              signal,
+            ),
+          begin,
         );
         done++;
         progress(
@@ -146,9 +155,7 @@ export async function uploadSource(
   await Promise.allSettled([next(), next(), next()]);
   try {
     signal.throwIfAborted();
-    await retryUpload(signal, () =>
-      api(base + '/complete', 'POST', { parts }, undefined, signal),
-    );
+    await retryUpload(signal, () => api(base + '/complete', 'POST', { parts }));
   } catch (error) {
     await api(base, 'DELETE').catch(() => {});
     throw error;
