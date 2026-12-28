@@ -92,30 +92,35 @@ export function navigatorGroups(
       const sheet = project.sheets[sheetId];
       const rows = (result[sheetId] ??= []);
       const old = previous?.[sheetId]?.[rows.length];
+      const kinds = [
+        ...new Set(
+          members.length
+            ? members.map((item) => item.kind)
+            : uses.flatMap(
+                (use) => project.recipes[use.recipeId]?.geometryKinds ?? [],
+              ),
+        ),
+      ];
       // Accepted records are immutable. A replaced record or a changed order
       // just recomputes the row. Empty groups also depend on recipe edits.
       if (
-        members.length &&
         old?.group === group &&
         old.sheet === sheet &&
         old.assemblies === uses.length &&
         old.members.length === members.length &&
-        members.every((item, i) => item === old.members[i])
+        members.every((item, i) => item === old.members[i]) &&
+        old.kinds.length === kinds.length &&
+        kinds.every((kind, i) => kind === old.kinds[i])
       ) {
         rows.push(old);
         continue;
       }
-      const kinds = members.length
-        ? members.map((item) => item.kind)
-        : uses.flatMap(
-            (use) => project.recipes[use.recipeId]?.geometryKinds ?? [],
-          );
       rows.push({
         group,
         sheet,
         members,
         assemblies: uses.length,
-        kinds: [...new Set(kinds)],
+        kinds,
         totals: groupTotals(project, sheet, members),
       });
     }
@@ -125,5 +130,11 @@ export function navigatorGroups(
     if (old?.length === rows.length && rows.every((row, i) => row === old[i]))
       result[id] = old;
   }
-  return result;
+  // Edits elsewhere in the project must not wake the sheet list.
+  const ids = Object.keys(result);
+  return previous &&
+    ids.length === Object.keys(previous).length &&
+    ids.every((id) => result[id] === previous[id])
+    ? previous
+    : result;
 }
