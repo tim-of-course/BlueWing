@@ -9,7 +9,7 @@ import type { WorkspaceController } from '../app/contracts';
 import { paintAnnotation } from './canvas/annotations';
 import type { PlanView, ViewFrame, WingmanView } from '../app/wingman-types';
 import type { Geometry } from '../core/types';
-import { resolveConstruction } from '../core/applied-assemblies';
+import { wingmanConstruction } from '../app/wingman-activity';
 import { deductionGeometryIds } from '../core/takeoffs';
 import {
   categoryColor,
@@ -117,7 +117,7 @@ export default function WingmanPreview(props: {
         ? (view.geometryIds ?? [...selected]).filter((id) => selected.has(id))
         : view.geometryIds;
       const project = view.levelId ? sourceProject() : null;
-      const construction = project ? resolveConstruction(project) : null;
+      const construction = project ? wingmanConstruction(project) : null;
       const levelGeometryIds = construction
         ? [
             ...Object.values(construction.walls),

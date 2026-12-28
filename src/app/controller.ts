@@ -388,6 +388,7 @@ export function createWorkspace(
   let publishedTakeoffId: string | undefined;
   let publishedSession: Application['session'] = null;
   let publishedRevision: number | null = null;
+  const takeoffViews = new Map<string, Project>();
   onCleanup(
     app.subscribe(() => {
       setCliConnection(app.cliConnection);
@@ -410,6 +411,7 @@ export function createWorkspace(
       publishedRevision = revision;
       const switchedTakeoff = publishedTakeoffId !== current?.takeoffId;
       publishedTakeoffId = current?.takeoffId;
+      takeoffViews.clear();
       setProject(current);
       if (publishedId !== (current?.id ?? null) || switchedTakeoff) {
         resetHistory();
@@ -557,8 +559,13 @@ export function createWorkspace(
     projectForTakeoff(id) {
       const current = project();
       if (current?.takeoffId === id) return current;
-      const root = app.session?.project;
-      return root?.takeoffs[id] ? takeoffProject(root, id) : null;
+      const cached = takeoffViews.get(id);
+      if (cached) return cached;
+      const session = app.session;
+      if (!session?.hasTakeoff(id)) return null;
+      const view = session.workspaceView(id);
+      takeoffViews.set(id, view);
+      return view;
     },
     constructionForTakeoff(id) {
       const current = project();

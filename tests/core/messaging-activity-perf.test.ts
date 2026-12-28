@@ -7,7 +7,7 @@ import {
   type MessagingStorage,
 } from '../../src/app/messaging';
 import type { WingmanActivity } from '../../src/app/wingman-types';
-import { changedTargets } from '../../src/app/wingman-activity';
+import { activityEntity, changedTargets } from '../../src/app/wingman-activity';
 import { createProject } from '../../src/core/geometry';
 import type { ConstructionContext } from '../../src/core/construction-types';
 
@@ -270,6 +270,27 @@ function constructionProject(levels: number) {
   });
   return { project, resolutions: () => resolutions };
 }
+
+void test('activity rows resolve construction lazily once per workspace view', () => {
+  const first = constructionProject(300);
+  const view = Object.freeze(first.project);
+  activityEntity(view, 'geometry', 'missing');
+  assert.equal(first.resolutions(), 0);
+  for (let i = 0; i < 300; i++) {
+    assert.ok(activityEntity(view, 'level', `l${String(i)}`));
+  }
+  assert.equal(activityEntity(view, 'wall', 'missing'), undefined);
+  assert.equal(first.resolutions(), 1);
+
+  const next = constructionProject(0);
+  assert.equal(
+    activityEntity(Object.freeze(next.project), 'level', 'l0'),
+    undefined,
+  );
+  assert.equal(next.resolutions(), 1);
+  assert.ok(activityEntity(view, 'level', 'l0'));
+  assert.equal(first.resolutions(), 1);
+});
 
 const level = (index: number) => ({
   kind: 'level',
