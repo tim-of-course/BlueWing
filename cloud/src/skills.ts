@@ -74,8 +74,9 @@ export async function skillApi(
             'UPDATE skills SET description=?,content=?,revision=revision+1,updated=unixepoch() WHERE org_id=? AND name=? AND revision=?',
           ).bind(description, content, actor.orgId, name, revision)
         : env.DIRECTORY.prepare(
-            `INSERT INTO skills(org_id,name,description,content)
-             SELECT ?1,?2,?3,?4 WHERE (SELECT count(*) FROM skills WHERE org_id=?1)<?5
+            // Starting at the clock keeps a recreated skill ahead of old drafts.
+            `INSERT INTO skills(org_id,name,description,content,revision)
+             SELECT ?1,?2,?3,?4,unixepoch() WHERE (SELECT count(*) FROM skills WHERE org_id=?1)<?5
              ON CONFLICT DO NOTHING`,
           ).bind(actor.orgId, name, description, content, skillLimits.count)
     ).run();
@@ -89,9 +90,20 @@ export async function skillApi(
     return json(await readSkill(env, actor, name));
   }
   if (method === 'DELETE') {
-    await env.DIRECTORY.prepare('DELETE FROM skills WHERE org_id=? AND name=?')
-      .bind(actor.orgId, name)
+    const revision = integer(
+      Number(new URL(request.url).searchParams.get('revision')),
+      'skill revision',
+    );
+    const deleted = await env.DIRECTORY.prepare(
+      'DELETE FROM skills WHERE org_id=? AND name=? AND revision=?',
+    )
+      .bind(actor.orgId, name, revision)
       .run();
+    requireThat(
+      deleted.meta.changes === 1,
+      409,
+      'This skill changed. Review it and try again.',
+    );
     return json({ ok: true });
   }
   throw new Problem(405, 'Unknown skill operation');

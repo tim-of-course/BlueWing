@@ -35,11 +35,6 @@ function announceAccountChange() {
   channel.postMessage('changed');
   channel.close();
 }
-const providerNames = {
-  microsoft: 'Microsoft',
-  google: 'Google',
-  apple: 'Apple',
-};
 const signInProblems: Record<string, string> = {
   failed: 'Sign-in was not completed. Try again.',
   member:
@@ -67,8 +62,7 @@ function Login(props: { error: string; options: SignInOptions }) {
       },
     );
   };
-  const emailed = () =>
-    props.options.providers.length > 0 || props.options.password !== null;
+  const emailed = () => props.options.sso || props.options.password !== null;
   return (
     <main class="cloud-login">
       <div class="cloud-login-card">
@@ -82,16 +76,14 @@ function Login(props: { error: string; options: SignInOptions }) {
             {error()}
           </p>
         </Show>
-        <For each={props.options.providers}>
-          {(name) => (
-            <a
-              class="cloud-provider"
-              href={`/api/sign-in/${name}?return=${back()}`}
-            >
-              Continue with {providerNames[name]}
-            </a>
-          )}
-        </For>
+        <Show when={props.options.sso}>
+          <a
+            class="cloud-provider"
+            href={`/api/sign-in/workos?return=${back()}`}
+          >
+            Continue with Microsoft, Google or Apple
+          </a>
+        </Show>
         <Show when={props.options.password}>
           {(organization) => (
             <form
@@ -1112,12 +1104,18 @@ function CloudMenu(props: {
                               const email = new FormData(e.currentTarget).get(
                                 'email',
                               );
+                              const replaced =
+                                !!member.email && email !== member.email;
                               run(async () => {
                                 await api('members/' + member.id, 'PUT', {
                                   email,
                                 });
                                 await refresh();
-                                setNote('Sign-in email saved.');
+                                setNote(
+                                  replaced
+                                    ? `Sign-in email saved. ${member.name} was signed out elsewhere and must reconnect any AI apps.`
+                                    : 'Sign-in email saved.',
+                                );
                               });
                             }}
                           >
@@ -1220,7 +1218,7 @@ export async function mount(root: HTMLElement) {
         ? (signInProblems[problem] ?? '')
         : reason(error);
     const options = await api<SignInOptions>('sign-in').catch(() => ({
-      providers: [],
+      sso: false,
       password: null,
     }));
     render(() => <Login error={message} options={options} />, root);

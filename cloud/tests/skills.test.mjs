@@ -15,7 +15,8 @@ const skill = {
   revision: 0,
 };
 const call = ({ env }, actor, method, data, at = path) =>
-  skillApi(env, actor, send(method, at, data), at);
+  skillApi(env, actor, send(method, at, data), at.split('?')[0]);
+const at = (revision) => path + '?revision=' + revision;
 
 test('skills stay inside the organization that wrote them', async () => {
   const fixture = directory();
@@ -26,8 +27,10 @@ test('skills stay inside the organization that wrote them', async () => {
   await assert.rejects(readSkill(env, actor('other'), 'company-estimating'), {
     status: 404,
   });
-  await call(fixture, actor('other'), 'PUT', { ...skill, content: 'Theirs' });
-  await call(fixture, actor('other'), 'DELETE');
+  const theirs = await (
+    await call(fixture, actor('other'), 'PUT', { ...skill, content: 'Theirs' })
+  ).json();
+  await call(fixture, actor('other'), 'DELETE', undefined, at(theirs.revision));
   const kept = await readSkill(env, actor('editor'), 'company-estimating');
   assert.equal(kept.content, 'Use 5% waste.');
   assert.equal('content' in (await listSkills(env, actor('editor')))[0], false);
@@ -50,15 +53,19 @@ test('a stale edit or duplicate name never overwrites a skill', async () => {
   const fixture = directory();
   const { env, actor } = fixture;
   const owner = actor('owner');
-  await call(fixture, owner, 'PUT', skill);
+  const { revision } = await (await call(fixture, owner, 'PUT', skill)).json();
   await assert.rejects(call(fixture, owner, 'PUT', skill), { status: 409 });
-  await call(fixture, owner, 'PUT', { ...skill, content: 'v2', revision: 1 });
+  await call(fixture, owner, 'PUT', { ...skill, content: 'v2', revision });
   await assert.rejects(
-    call(fixture, owner, 'PUT', { ...skill, content: 'stale', revision: 1 }),
+    call(fixture, owner, 'PUT', { ...skill, content: 'stale', revision }),
+    { status: 409 },
+  );
+  await assert.rejects(
+    call(fixture, owner, 'DELETE', undefined, at(revision)),
     { status: 409 },
   );
   const saved = await readSkill(env, owner, 'company-estimating');
-  assert.deepEqual([saved.content, saved.revision], ['v2', 2]);
+  assert.deepEqual([saved.content, saved.revision], ['v2', revision + 1]);
 });
 test('names, sizes and the skill count are bounded', async () => {
   const fixture = directory();

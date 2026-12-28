@@ -291,7 +291,7 @@ async function directory(env: Env, actor: Actor): Promise<Directory> {
     connections: connections.results,
     storage,
     allowance: usage,
-    emailSignIn: emailSignIn(env),
+    emailSignIn: emailSignIn(env, actor.orgId),
   };
 }
 export async function issueAccess(
@@ -442,7 +442,7 @@ export async function accountApi(
       const member = uid();
       const address = value.email ? email(value.email) : null;
       requireThat(
-        !address || emailSignIn(env),
+        !address || emailSignIn(env, actor.orgId),
         400,
         'Email sign-in is not set up.',
       );
@@ -478,18 +478,38 @@ export async function accountApi(
     }
     if (method === 'PUT' && path.startsWith('/api/members/')) {
       const value = await body(request, 2048);
-      const changed = await uniqueEmail(
-        env.DIRECTORY.prepare(
-          'UPDATE members SET email=? WHERE id=? AND org_id=? AND disabled=0',
-        )
-          .bind(
-            value.email ? email(value.email) : null,
-            id(path.slice('/api/members/'.length)),
-            actor.orgId,
-          )
-          .run(),
+      const member = id(path.slice('/api/members/'.length));
+      const address = value.email ? email(value.email) : null;
+      requireThat(
+        !address || emailSignIn(env, actor.orgId),
+        400,
+        'Email sign-in is not set up.',
       );
-      requireThat(changed.meta.changes === 1, 404, 'Member not found');
+      const found = await env.DIRECTORY.prepare(
+        `SELECT EXISTS(SELECT 1 FROM credentials WHERE member_id=m.id AND kind='login' AND expires>unixepoch()) AS keyed
+         FROM members m WHERE id=? AND org_id=? AND disabled=0`,
+      )
+        .bind(member, actor.orgId)
+        .first<{ keyed: number }>();
+      requireThat(found, 404, 'Member not found');
+      requireThat(
+        address || found.keyed,
+        409,
+        'This member has no access key, so they need a sign-in email.',
+      );
+      // Whoever used the old email may not be this member. End the access it
+      // opened, except the session making this change. Keys an owner issued stay.
+      await uniqueEmail(
+        env.DIRECTORY.batch([
+          env.DIRECTORY.prepare(
+            `DELETE FROM credentials WHERE kind!='login' AND id!=? AND member_id=(
+             SELECT id FROM members WHERE id=? AND org_id=? AND email IS NOT NULL AND email IS NOT ?)`,
+          ).bind(actor.key, member, actor.orgId, address),
+          env.DIRECTORY.prepare(
+            'UPDATE members SET email=? WHERE id=? AND org_id=? AND disabled=0',
+          ).bind(address, member, actor.orgId),
+        ]),
+      );
       return json({ ok: true });
     }
     if (method === 'DELETE' && path.startsWith('/api/members/')) {

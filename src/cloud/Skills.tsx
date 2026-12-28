@@ -148,9 +148,11 @@ export default function Skills(props: { owner: boolean }) {
                               return;
                             }
                             run(async () => {
-                              await api('skills/' + skill.name, 'DELETE');
                               setConfirm('');
-                              await refresh();
+                              await api(
+                                `skills/${skill.name}?revision=${String(skill.revision)}`,
+                                'DELETE',
+                              ).finally(refresh);
                             });
                           }}
                         >
@@ -177,7 +179,7 @@ export default function Skills(props: { owner: boolean }) {
                 Name
                 <input
                   value={name()}
-                  readonly={!props.owner || skill.revision > 0}
+                  readonly={busy() || !props.owner || skill.revision > 0}
                   maxlength={skillLimits.name}
                   placeholder="company-estimating"
                   onInput={(e) => setName(e.currentTarget.value)}
@@ -187,7 +189,7 @@ export default function Skills(props: { owner: boolean }) {
                 When agents should use it
                 <input
                   value={description()}
-                  readonly={!props.owner}
+                  readonly={busy() || !props.owner}
                   maxlength={skillLimits.description}
                   onInput={(e) => setDescription(e.currentTarget.value)}
                 />
@@ -197,7 +199,7 @@ export default function Skills(props: { owner: boolean }) {
                 <textarea
                   rows={12}
                   value={content()}
-                  readonly={!props.owner}
+                  readonly={busy() || !props.owner}
                   maxlength={skillLimits.content}
                   onInput={(e) => setContent(e.currentTarget.value)}
                 />

@@ -15,7 +15,8 @@ export interface Member {
   email?: string | null;
 }
 export interface SignInOptions {
-  providers: ('microsoft' | 'google' | 'apple')[];
+  /** The hosted WorkOS page is available to every organization. */
+  sso: boolean;
   /** Organization whose members can use its own email and password. */
   password: string | null;
 }

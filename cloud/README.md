@@ -198,7 +198,7 @@ Replace `--loopback` with `--relay` to keep every MCP client on the public endpo
 
 The checked-in bindings target the existing pilot. Use a Workers paid account with Containers enabled, authenticated Wrangler, and a working Docker builder. For an independent installation create a new D1 database, KV namespace and **private** R2 bucket. Replace resource names and IDs in `wrangler.jsonc` and the bootstrap script as needed. Keep OAuth metadata and token material on that environment only. Configure R2 lifecycle rules to expire only `derived/` objects after three days and abort incomplete multipart uploads after seven days. Never apply the derived-object expiration to the bucket root. This rule also cleans up temporary PDF directory fragments. The optional final `.pdf.directory` and `.pdf.directory-pages` objects sit beside their original under the same access rules. Keep the static asset isolation headers for the browser's sparse reader.
 
-1. Back up important projects and review migrations. Never reset a live namespace. Preserve the Durable Object class names, binding names and migration tags. Add forward-compatible migrations before a data layout change. Treat active older tabs and durable journals as existing clients.
+1. Back up important projects with the `archive.py` from the release that is running, since a newer script can request routes the old Worker lacks. Review migrations. Never reset a live namespace. Preserve the Durable Object class names, binding names and migration tags. Add forward-compatible migrations before a data layout change. Treat active older tabs and durable journals as existing clients.
 2. From `cloud`, run `bun x --no-install wrangler d1 migrations apply bluewing-pilot-directory --remote` when there are new migrations. Inspect the target account and database first.
 3. From the root run `node cloud/scripts/build.mjs`, then from `cloud` run `bun x --no-install wrangler deploy --minify`. The renderer Dockerfile packages the compiled engine. Do not export `LOCAL_RENDERER` into the deployment. Record the new deployment version and URL.
 4. On first setup only, provision the real organization from the root with `node cloud/scripts/owner.mjs --remote`. It creates a single private access key in `output/Bluewing-owner.txt`, storing a hash in D1. Move the key to a password manager. An interrupted bootstrap can use `--resume` with the original SQL and key files. Do not bootstrap a second organization to rotate a lost key. For another company, run `node cloud/scripts/owner.mjs --remote --org "Company name" --email owner@example.com`. It gets its own organization, owner and key file.
@@ -221,7 +221,7 @@ A newly inspected pinned draft can be discarded or evicted without a draft datab
 
 Personal access keys always work. Email sign-in is optional and has two sources. Each only proves an email address. The person also needs an active membership with that email, which an owner enters in **Settings → Team**. One email belongs to one membership across all organizations. Bluewing then issues its own 30-day session, so roles, agent connections and removal work as before.
 
-- **WorkOS** signs in members of any organization with Microsoft, Google or Apple. Create a WorkOS application for Bluewing and add `https://YOUR-HOST/auth/callback` as a redirect URI. WorkOS must report the email as verified.
+- **WorkOS** signs in members of any organization on its hosted AuthKit page, with whichever methods its environment enables. The page also handles emailed verification codes and two-step login. Create a WorkOS application for Bluewing, add `https://YOUR-HOST/auth/callback` as a redirect URI and `https://YOUR-HOST/api/sign-in/workos` as the sign-in endpoint. WorkOS must report the email as verified.
 - **PocketBase** email and password works for a single organization. The PocketBase account must be verified. Bluewing calls only its public sign-in endpoint and holds no PocketBase administrator credentials. It cannot open any other organization.
 
 Apply migrations 0008 and 0009 before deploying the Worker. Then, from `cloud`:
@@ -233,7 +233,7 @@ bun x --no-install wrangler secret put POCKETBASE_URL
 bun x --no-install wrangler secret put POCKETBASE_ORG
 ```
 
-`POCKETBASE_ORG` is the Bluewing organization ID that PocketBase backs. Set neither PocketBase value on a deployment without one. Enter the owner's own email in **Team** first. Disabling a PocketBase account stops its password, but the person can still use WorkOS or an open session. Remove them in **Team** to end all access.
+`POCKETBASE_ORG` is the Bluewing organization ID that PocketBase backs. Set neither PocketBase value on a deployment without one. Enter the owner's own email in **Team** first. Disabling a PocketBase account stops its password, but the person can still use WorkOS or an open session. Remove them in **Team** to end all access. Replacing or clearing a member's email ends the sessions and agent connections they already had, but not an access key an owner issued.
 
 ## Recover a member or owner key
 

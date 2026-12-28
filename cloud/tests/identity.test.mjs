@@ -26,7 +26,7 @@ function reply(status, data) {
 }
 const start = async (env, back = '/') => {
   const url = new URL(
-    '/api/sign-in/microsoft?return=' + encodeURIComponent(back),
+    '/api/sign-in/workos?return=' + encodeURIComponent(back),
     origin,
   );
   const response = await identityApi(env, new Request(url), url);
@@ -51,7 +51,7 @@ const user = (email, email_verified = true) => ({
 test('a verified WorkOS email opens its own membership and returns to the page', async () => {
   const { db, env } = directory(vars);
   const { location, cookie } = await start(env, '/?project=abc');
-  assert.equal(location.searchParams.get('provider'), 'MicrosoftOAuth');
+  assert.equal(location.searchParams.get('provider'), 'authkit');
   assert.equal(
     location.searchParams.get('redirect_uri'),
     origin + '/auth/callback',
@@ -155,9 +155,9 @@ test('sign-in methods appear only when configured', async () => {
   const url = new URL('/api/sign-in', origin);
   const options = async (extra) =>
     (await identityApi(directory(extra).env, new Request(url), url)).json();
-  assert.deepEqual(await options({}), { providers: [], password: null });
+  assert.deepEqual(await options({}), { sso: false, password: null });
   assert.deepEqual(await options(vars), {
-    providers: ['microsoft', 'google', 'apple'],
+    sso: true,
     password: 'Ours',
   });
   const { env } = directory();
@@ -197,4 +197,65 @@ test('owners add and correct sign-in emails without exposing other companies', a
     api('editor', 'PUT', '/api/members/editor', { email: 'a@ours.test' }),
     { status: 403 },
   );
+});
+test('replacing an email ends the access the old one opened', async () => {
+  const { db, env, actor } = directory(vars);
+  const path = '/api/members/owner';
+  const put = (data) =>
+    accountApi(
+      env,
+      actor('owner', { key: 'current' }),
+      send('PUT', path, data),
+      path,
+    );
+  const kept = () =>
+    db
+      .query('SELECT id FROM credentials ORDER BY id')
+      .all()
+      .map((row) => row.id);
+  for (const [id, member, kind] of [
+    ['agent', 'owner', 'token'],
+    ['app', 'owner', 'grant'],
+    ['current', 'owner', 'session'],
+    ['key', 'owner', 'login'],
+    ['old', 'owner', 'session'],
+    ['theirs', 'other', 'session'],
+  ])
+    db.query(
+      'INSERT INTO credentials(id,member_id,kind,digest,label,expires) VALUES(?,?,?,?,?,?)',
+    ).run(id, member, kind, id, id, 9e9);
+  await put({ email: 'owner@ours.test' });
+  assert.equal(kept().length, 6);
+  // A refused change must not sign anyone out.
+  await assert.rejects(put({ email: 'owner@theirs.test' }), { status: 409 });
+  assert.equal(kept().length, 6);
+  await put({ email: 'right@ours.test' });
+  assert.deepEqual(kept(), ['current', 'key', 'theirs']);
+});
+test('a member always keeps one way to sign in', async () => {
+  const { env, actor } = directory(vars);
+  const path = '/api/members/owner';
+  await assert.rejects(
+    accountApi(env, actor('owner'), send('PUT', path, { email: '' }), path),
+    { status: 409, message: /no access key/ },
+  );
+});
+test('PocketBase alone offers email sign-in only to its own organization', async () => {
+  const { env, actor } = directory({
+    POCKETBASE_URL: vars.POCKETBASE_URL,
+    POCKETBASE_ORG: 'ours',
+  });
+  const add = (id) =>
+    accountApi(
+      env,
+      actor(id),
+      send('POST', '/api/members', {
+        name: 'New',
+        role: 'viewer',
+        email: id + '-new@site.test',
+      }),
+      '/api/members',
+    );
+  assert.equal((await add('owner')).status, 201);
+  await assert.rejects(add('other'), { status: 400 });
 });

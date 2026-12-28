@@ -12,16 +12,13 @@ import {
 
 // Identity services only prove an email address. Bluewing's own membership
 // decides the organization and role, and its own session carries the access.
-const providers = {
-  microsoft: 'MicrosoftOAuth',
-  google: 'GoogleOAuth',
-  apple: 'AppleOAuth',
-};
 const stateCookie = '__Host-bluewing-sign-in';
 const workos = 'https://api.workos.com/user_management/';
 
-export const emailSignIn = (env: Env) =>
-  !!(env.WORKOS_CLIENT_ID && env.WORKOS_API_KEY) || passwordSignIn(env);
+const sso = (env: Env) => !!(env.WORKOS_CLIENT_ID && env.WORKOS_API_KEY);
+/** Whether this organization's members can sign in with an email. */
+export const emailSignIn = (env: Env, organization: string) =>
+  sso(env) || (passwordSignIn(env) && env.POCKETBASE_ORG === organization);
 const passwordSignIn = (env: Env) =>
   !!(env.POCKETBASE_URL && env.POCKETBASE_ORG);
 
@@ -37,10 +34,7 @@ export async function signInOptions(env: Env): Promise<SignInOptions> {
         .first<{ name: string }>()
     : null;
   return {
-    providers:
-      env.WORKOS_CLIENT_ID && env.WORKOS_API_KEY
-        ? (Object.keys(providers) as SignInOptions['providers'])
-        : [],
+    sso: sso(env),
     password: organization?.name ?? null,
   };
 }
@@ -130,11 +124,9 @@ function redirect(url: string, ...cookies: string[]) {
 const stateValue = (value: string, seconds: number) =>
   `${stateCookie}=${value}; HttpOnly; Secure; Path=/; SameSite=Lax; Max-Age=${String(seconds)}`;
 
-async function begin(env: Env, request: Request, url: URL, name: string) {
+async function begin(env: Env, request: Request, url: URL) {
   requireThat(
-    Object.hasOwn(providers, name) &&
-      env.WORKOS_CLIENT_ID &&
-      env.WORKOS_API_KEY,
+    env.WORKOS_CLIENT_ID && env.WORKOS_API_KEY,
     404,
     'This sign-in method is not set up',
   );
@@ -147,12 +139,15 @@ async function begin(env: Env, request: Request, url: URL, name: string) {
     'Invalid return address',
   );
   const state = secret('');
+  // The hosted page also handles emailed codes, two-step login and company SSO.
+  // Asking for a fresh login lets someone switch from an account without access.
   const authorize = new URL(workos + 'authorize');
   authorize.search = new URLSearchParams({
     client_id: env.WORKOS_CLIENT_ID,
     redirect_uri: url.origin + '/auth/callback',
     response_type: 'code',
-    provider: providers[name as keyof typeof providers],
+    provider: 'authkit',
+    max_age: '0',
     state,
   }).toString();
   return redirect(
@@ -219,10 +214,9 @@ export async function identityApi(
   url: URL,
 ): Promise<Response> {
   const name = url.pathname.slice('/api/sign-in'.length).replace(/^\//, '');
-  if (request.method === 'GET')
-    return name
-      ? begin(env, request, url, name)
-      : json(await signInOptions(env));
+  if (request.method === 'GET' && !name) return json(await signInOptions(env));
+  if (request.method === 'GET' && name === 'workos')
+    return begin(env, request, url);
   if (request.method === 'POST' && name === 'password') {
     const input = await body(request, 2048);
     const result = await passwordLogin(

@@ -27,11 +27,6 @@ import {
 import { passwordLogin, signInOptions } from './identity';
 import { mcp } from './mcp';
 
-const providerNames = {
-  microsoft: 'Microsoft',
-  google: 'Google',
-  apple: 'Apple',
-};
 const escape = (value: string) =>
   value.replace(
     /[&<>"']/g,
@@ -58,11 +53,11 @@ function page(content: string, headers = new Headers(), status = 200) {
   );
 }
 async function prompt(env: Env, request: Request, message = '') {
-  const { providers, password } = await signInOptions(env);
+  const { sso, password } = await signInOptions(env);
   const { pathname, search } = new URL(request.url);
   const back = encodeURIComponent(pathname + search);
   return page(`<h1>Sign in to connect</h1>${message}
-    ${providers.map((name) => `<p><a href="/api/sign-in/${name}?return=${back}">Continue with ${providerNames[name]}</a></p>`).join('')}
+    ${sso ? `<p><a href="/api/sign-in/workos?return=${back}">Continue with Microsoft, Google or Apple</a></p>` : ''}
     ${password ? `<form method="post"><input type="hidden" name="step" value="password"><label>${escape(password)} email<input type="email" name="email" required autocomplete="username"></label><label>Password<input type="password" name="password" required autocomplete="current-password"></label><button>Sign in</button></form><p>Or use a personal access key.</p>` : '<p>Use the personal access key supplied by your Bluewing organization.</p>'}
     <form method="post"><input type="hidden" name="step" value="login"><label>Access key<input type="password" name="key" required autocomplete="current-password"></label><button>Continue</button></form>`);
 }
