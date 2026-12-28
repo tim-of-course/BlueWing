@@ -16,6 +16,11 @@ export interface Env {
   API_LIMIT: RateLimit;
   CLOUD_LIMIT: RateLimit;
   LOCAL_RENDERER?: string;
+  WORKOS_CLIENT_ID?: string;
+  WORKOS_API_KEY?: string;
+  POCKETBASE_URL?: string;
+  /** The single organization whose members may use PocketBase passwords. */
+  POCKETBASE_ORG?: string;
   MEMBERSHIP_JOURNAL?: string;
   SOURCE_REUSE?: string;
   WORKSPACE_STORAGE?: string;

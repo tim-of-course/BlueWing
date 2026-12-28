@@ -8,17 +8,38 @@ import { spawnSync } from 'node:child_process';
 const remote = process.argv.includes('--remote');
 const qa = process.argv.includes('--qa');
 const peer = process.argv.includes('--peer');
+const option = (name) => {
+  const index = process.argv.indexOf(name);
+  return index < 0 ? '' : (process.argv[index + 1] ?? '').trim();
+};
+// Another company gets its own organization, owner and key file.
+const company = option('--org');
+const email = option('--email').toLowerCase();
+if (
+  process.argv.includes('--org') &&
+  (!/[a-z0-9]/i.test(company) || company.startsWith('--') || qa || peer)
+)
+  throw new Error('Use --org "Company name" without --qa or --peer.');
+if (email && !/^[^\s@']+@[^\s@']+\.[^\s@']+$/.test(email))
+  throw new Error('Enter a valid owner email.');
+const quote = (value) => "'" + value.replaceAll("'", "''") + "'";
 const dir = resolve(import.meta.dirname, '..');
 const output = resolve(dir, '../output');
-const owner = peer
-  ? remote
-    ? 'test-peer'
-    : 'local-peer'
-  : remote
-    ? qa
-      ? 'test-owner'
-      : 'Bluewing-owner'
-    : 'local-owner';
+const owner = company
+  ? (remote ? 'owner-' : 'local-owner-') +
+    company
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/^-|-$/g, '')
+  : peer
+    ? remote
+      ? 'test-peer'
+      : 'local-peer'
+    : remote
+      ? qa
+        ? 'test-owner'
+        : 'Bluewing-owner'
+      : 'local-owner';
 const file = resolve(output, owner + '.txt');
 const sql = resolve(dir, 'build', owner + '.sql');
 if (qa && !remote) throw new Error('Use the local owner for local tests.');
@@ -36,8 +57,8 @@ if (!existsSync(file)) {
   writeFileSync(file, token + '\n', { flag: 'wx', mode: 0o600 });
   writeFileSync(
     sql,
-    `INSERT OR IGNORE INTO organizations (id,name) VALUES ('${org}','${peer ? 'Bluewing Test Peer' : qa ? 'Bluewing Verification' : 'Bluewing Studio'}');
-INSERT OR IGNORE INTO members (id,org_id,name,role) VALUES ('${member}','${org}','Owner','owner');
+    `INSERT OR IGNORE INTO organizations (id,name) VALUES ('${org}',${quote(company || (peer ? 'Bluewing Test Peer' : qa ? 'Bluewing Verification' : 'Bluewing Studio'))});
+INSERT OR IGNORE INTO members (id,org_id,name,role${email ? ',email' : ''}) VALUES ('${member}','${org}','Owner','owner'${email ? ',' + quote(email) : ''});
 INSERT OR IGNORE INTO credentials (id,member_id,kind,digest,label,expires) VALUES ('${randomUUID()}','${member}','login','${digest}','Owner sign in',unixepoch()+31536000);`,
   );
 }

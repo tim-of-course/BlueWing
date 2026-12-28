@@ -9,8 +9,10 @@ import { Application } from '../../src/app/application';
 import { parseCli } from '../../src/app/cli';
 import { cliCommandIndex, registry } from '../../src/app/registry';
 import { estimatingSkill, projectFolder } from '../../src/app/estimating-skill';
+import { takeoffGuide } from '../../src/app/takeoff-guide';
+import { commandRegistry } from '../../src/core/commands';
 
-void test('company tracing guidance distinguishes framed openings from open passageways', () => {
+void test('tracing guidance distinguishes framed openings from open passageways', () => {
   assert.match(
     estimatingSkill,
     /straight through doors, windows and any other opening with wall above/,
@@ -22,6 +24,18 @@ void test('company tracing guidance distinguishes framed openings from open pass
   assert.match(
     estimatingSkill,
     /opening once on the framed wall \(opening\.put\)/,
+  );
+});
+void test('the shared guide works online and carries no company standards', () => {
+  const edits = new Set(
+    commandRegistry.filter((c) => c.mutates).map((c) => c.name),
+  );
+  const mentioned = takeoffGuide.match(/\b[a-z]+(?:\.[a-zA-Z]+)+\b/g) ?? [];
+  assert.ok(mentioned.length > 5);
+  for (const name of mentioned) assert.ok(edits.has(name), name);
+  assert.doesNotMatch(
+    estimatingSkill,
+    /\bour\b|\d+%|FRP|EstiMaker adds|drywall only/i,
   );
 });
 

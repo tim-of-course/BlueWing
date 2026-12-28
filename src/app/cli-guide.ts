@@ -65,13 +65,13 @@ export function cliIntroduction(
       ? 'Use takeoff.list and takeoff.select for CLI context (starts on Main, independent of UI). Envelope takeoffId overrides one request. For project edits include projectId and the latest expectedRevision.'
       : 'Open or create a project in Bluewing to begin.',
     skill:
-      'Before any takeoff or estimating work, run estimating.skill and follow it. It holds our scopes, takeoff standards, and handoff document.',
+      'Before any takeoff or estimating work, run estimating.skill and follow it. Your company skills set scopes and standards and win over it.',
     reads:
       'Use {"payload":{"compact":true}} with takeoff, quantities, pieces and construction.inspect.',
     parallelAgents:
       'For parallel or sub-agent work, each agent runs branch.start {name} and adds "branch":"<name>" to every later request. Branch edits stay private until branch.merge.',
     workflows: {
-      estimating: { title: 'Estimating skill', start: 'estimating.skill' },
+      estimating: { title: 'Takeoff guide', start: 'estimating.skill' },
       pageNaming: { title: 'AI Page Naming', start: 'sheet.naming.start' },
     },
     commands: {

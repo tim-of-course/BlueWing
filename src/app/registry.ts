@@ -117,7 +117,7 @@ export const applicationCommands = [
   ),
   entry(
     'estimating.skill',
-    'Return the company estimating skill (scopes, takeoff standards, handoff document) and projectFolder, the open desktop project file’s folder or null. Read it before any takeoff or estimating work.',
+    'Return the Bluewing takeoff guide (how scales, tracing, openings, waste and handoff documents work) and projectFolder, the open desktop project file’s folder or null. Read it before any takeoff or estimating work.',
     {},
     [],
     false,
