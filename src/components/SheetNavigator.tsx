@@ -176,6 +176,7 @@ export default function SheetNavigator(props: Props) {
   const thumbnails = new SheetThumbnails(
     (sheet, signal) => controller.previewSheet(sheet, signal),
     () => setThumbnailVersion((version) => version + 1),
+    (sheet, signal) => controller.yieldToFirstPage(sheet, signal),
   );
   const currentPreview = createMemo(() => {
     const value = preview();

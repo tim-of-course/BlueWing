@@ -76,6 +76,13 @@ function size(sheet: Sheet, dimension: number) {
     height: Math.ceil(sheet.height * scale),
   };
 }
+function firstPageLoad() {
+  let end!: () => void;
+  const ended = new Promise<void>((resolve) => {
+    end = resolve;
+  });
+  return { ended, end };
+}
 function waitFor<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
   signal?.throwIfAborted();
   if (!signal) return promise;
@@ -113,6 +120,9 @@ export class PageImages {
   private memoryLimit = Infinity;
   private notBefore = 0;
   private epoch = 0;
+  /** The project's first page is loading. Settles however that load ends. */
+  private firstPage: { ended: Promise<void>; end: () => void } | undefined;
+  private firstPageDone = false;
   private cancelScheduled: (() => void) | undefined;
   constructor(
     private readonly renderPage: RenderPage,
@@ -166,6 +176,18 @@ export class PageImages {
       signal,
       (entry) => entry.resource.bytes,
     );
+  }
+  /** Row previews nobody asked for must not slow a project's first page.
+   * Images already on this device need no download, so they never wait. */
+  async yieldToFirstPage(sheet: Sheet, signal: AbortSignal): Promise<void> {
+    const { firstPage } = this;
+    if (!this.shared || !firstPage) return;
+    const key = pageImageKey(sheet, PAGE_PREVIEW_DIMENSION);
+    if (
+      !this.images.has(key) &&
+      !(await this.store?.exists(key).catch(() => false))
+    )
+      await waitFor(firstPage.ended, signal);
   }
   /** A loading placeholder never starts another PDF render. */
   peek(sheet: Sheet, dimension = PAGE_PREVIEW_DIMENSION): RasterLease | null {
@@ -292,7 +314,11 @@ export class PageImages {
         const value = use(cached);
         return value instanceof Promise ? await waitFor(value, signal) : value;
       }
-      if (foreground) this.foreground++;
+      const epoch = this.epoch;
+      if (foreground) {
+        this.foreground++;
+        if (!this.firstPageDone) this.firstPage ??= firstPageLoad();
+      }
       const job = this.job(sheet, dimension, false);
       try {
         job.users++;
@@ -308,6 +334,8 @@ export class PageImages {
         if (foreground) {
           job.foregroundUsers--;
           this.foreground--;
+          // Opening another page before the first is sharp extends the wait.
+          if (epoch === this.epoch && !this.foreground) this.endFirstPage();
         }
         if (!job.users && !job.background && !job.done) job.abort.abort();
         this.finish(key, job);
@@ -353,6 +381,11 @@ export class PageImages {
     this.changed();
     this.deferPreparation();
   }
+  private endFirstPage() {
+    this.firstPage?.end();
+    this.firstPage = undefined;
+    this.firstPageDone = true;
+  }
   deferPreparation() {
     this.notBefore = performance.now() + 750;
     this.cancelScheduled?.();
@@ -361,6 +394,8 @@ export class PageImages {
   }
   clear() {
     this.epoch++;
+    this.endFirstPage();
+    this.firstPageDone = false;
     this.cancelScheduled?.();
     this.cancelScheduled = undefined;
     this.queue = [];

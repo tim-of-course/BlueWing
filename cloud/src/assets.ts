@@ -218,7 +218,12 @@ export async function assetApi(
   const preview = /^preview(?:-(\d+))?$/.exec(path);
   if (preview) {
     requireThat(row.ready, 404, 'PDF not found');
-    return previewApi(env, actor, project, original, preview[1], request);
+    const source = {
+      key: original,
+      bytes: row.bytes,
+      copied: original !== key,
+    };
+    return previewApi(env, actor, project, source, preview[1], request);
   }
   if (path === 'parts' && request.method === 'GET') {
     requireThat(row.ready, 404, 'PDF not found');

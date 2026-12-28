@@ -3,6 +3,7 @@ import { Database } from 'bun:sqlite';
 import { readFileSync, readdirSync } from 'node:fs';
 import assert from 'node:assert/strict';
 import { assetApi } from '../src/assets.ts';
+import { maxPreview } from '../../src/cloud/protocol.ts';
 import { PAGE_RENDERER_VERSION } from '../../src/pdf/image-resolution.ts';
 
 const png = (width, height, size = 80) => {
@@ -42,8 +43,9 @@ function fixture() {
     INSERT INTO projects(id,org_id,name,creator,ready,revision)
       VALUES('p','org','P','ann',1,0),('copy','org','C','ann',1,0),('import','org','I','ann',0,-1);
     INSERT INTO assets(project_id,id,name,bytes,creator,ready,source_project_id,source_asset_id)
-      VALUES('p','pdf','A.pdf',9,'ann',1,NULL,NULL),('p','half','B.pdf',9,'ann',0,NULL,NULL),
-        ('copy','link','A.pdf',9,'ann',1,'p','pdf'),('import','pdf','A.pdf',9,'ann',1,NULL,NULL);`);
+      VALUES('p','pdf','A.pdf',4194305,'ann',1,NULL,NULL),('p','half','B.pdf',4194305,'ann',0,NULL,NULL),
+        ('p','small','S.pdf',4194304,'ann',1,NULL,NULL),
+        ('copy','link','A.pdf',4194305,'ann',1,'p','pdf'),('import','pdf','A.pdf',4194305,'ann',1,NULL,NULL);`);
   const files = new Map();
   const env = {
     DIRECTORY: {
@@ -101,12 +103,12 @@ test('a preview belongs to one original, page and renderer, and follows its link
         `orgs/org/projects/p/sources/pdf.pdf.preview/${PAGE_RENDERER_VERSION}/${page}`,
     ),
   );
-  for (const [project, asset] of [
-    ['p', 'pdf'],
-    ['copy', 'link'],
+  for (const [project, asset, limit] of [
+    ['p', 'pdf', 1000],
+    ['copy', 'link', 0],
   ]) {
     const list = await send(ann, project, asset, 'preview');
-    assert.deepEqual(await list.json(), { pages: [0, 1, 12] });
+    assert.deepEqual(await list.json(), { pages: [0, 1, 12], limit });
     const reply = await send(ann, project, asset, 'preview-12');
     assert.equal(reply.headers.get('cache-control'), 'private, no-store');
     assert.equal(reply.headers.get('content-type'), 'image/png');
@@ -138,6 +140,30 @@ test('only current editors of a published project add previews, and agents see n
   assert.equal(files.size, 0);
 });
 
+test('an editor of a copy cannot change the source project previews', async () => {
+  const { files, send } = fixture();
+  const ann = actor('ann');
+  await send(ann, 'p', 'pdf', 'preview-0', png(640, 427));
+  const [[key, stored]] = files;
+  for (const page of [0, 1])
+    await denied(
+      send(ann, 'copy', 'link', `preview-${page}`, png(427, 640)),
+      403,
+    );
+  assert.deepEqual([...files], [[key, stored]]);
+});
+
+test('small PDFs have no previews to list or add', async () => {
+  const { files, send } = fixture();
+  const list = await send(actor('ann'), 'p', 'small', 'preview');
+  assert.deepEqual(await list.json(), { pages: [], limit: 0 });
+  await denied(
+    send(actor('ann'), 'p', 'small', 'preview-0', png(640, 427)),
+    403,
+  );
+  assert.equal(files.size, 0);
+});
+
 test('the server rejects anything but a bounded 640-pixel PNG', async () => {
   const { files, send } = fixture();
   const cut = png(640, 427).slice(0, 70);
@@ -150,12 +176,12 @@ test('the server rejects anything but a bounded 640-pixel PNG', async () => {
     [cut, 400],
     [jpeg, 400],
     [new Uint8Array(20), 400],
-    [png(640, 427, 1_500_001), 413],
+    [png(640, 427, maxPreview + 1), 413],
   ])
     await denied(send(actor('ann'), 'p', 'pdf', 'preview-0', image), status);
   await denied(
-    send(actor('ann'), 'p', 'pdf', 'preview-10000', png(640, 427)),
-    400,
+    send(actor('ann'), 'p', 'pdf', 'preview-1000', png(640, 427)),
+    403,
   );
   assert.equal(files.size, 0);
   await send(actor('ann'), 'p', 'pdf', 'preview-0', png(427, 640));

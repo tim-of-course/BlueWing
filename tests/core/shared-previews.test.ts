@@ -9,6 +9,8 @@ import {
 } from '../../src/pdf/page-images';
 import type { RasterImage } from '../../src/pdf/worker-protocol';
 import { sharedPreviews } from '../../src/cloud/previews';
+import { maxPreview } from '../../src/cloud/protocol';
+import { SheetThumbnails } from '../../src/components/sheet-thumbnails';
 
 const SHARED = 7;
 const LOCAL = 9;
@@ -59,9 +61,14 @@ function setup(read: SharedPreviews['read']) {
     finish = resolve;
   });
   const images = new PageImages(
-    async (sheet, dimension): Promise<RasterImage> => {
+    async (sheet, dimension, signal): Promise<RasterImage> => {
       calls.renders++;
-      await drawing;
+      await new Promise<void>((resolve, reject) => {
+        void drawing.then(resolve);
+        signal.addEventListener('abort', () => {
+          reject(new Error('Render cancelled'));
+        });
+      });
       return {
         bitmap: bitmap(dimension, dimension / 2),
         // The worker makes a separate preview only for larger images.
@@ -169,7 +176,7 @@ void test('editors list a PDF once, add only missing pages, and viewers never wr
     requests.push(`${String(init.method)} ${input.split('?')[0] ?? ''}`);
     return Promise.resolve(
       input.includes('/preview?')
-        ? Response.json({ pages: [3] })
+        ? Response.json({ pages: [3], limit: 6 })
         : new Response(new Uint8Array([SHARED])),
     );
   }) as typeof fetch;
@@ -183,6 +190,8 @@ void test('editors list a PDF once, add only missing pages, and viewers never wr
   await editor.write(page, new Uint8Array([LOCAL]));
   await editor.write({ ...page, pageIndex: 4 }, new Uint8Array([LOCAL]));
   await editor.write({ ...page, pageIndex: 4 }, new Uint8Array([LOCAL]));
+  await editor.write({ ...page, pageIndex: 5 }, new Uint8Array(maxPreview + 1));
+  await editor.write({ ...page, pageIndex: 6 }, new Uint8Array([LOCAL]));
   assert.deepEqual(requests, [`GET ${base}`, `GET ${base}-3`, `PUT ${base}-4`]);
   requests.length = 0;
   const viewer = sharedPreviews(
@@ -191,4 +200,155 @@ void test('editors list a PDF once, add only missing pages, and viewers never wr
   );
   await viewer.write({ ...page, pageIndex: 5 }, new Uint8Array([LOCAL]));
   assert.deepEqual(requests, []);
+});
+
+const settle = () => new Promise((resolve) => setTimeout(resolve, 5));
+/** Rows 10 and 11 are on screen while page 3 opens. */
+function openProject() {
+  const reads: number[] = [];
+  const test = setup((sheet) => {
+    reads.push(sheet.pageIndex);
+    return Promise.resolve(new Uint8Array([SHARED]));
+  });
+  const waiting: Promise<void>[] = [];
+  const row = (pageIndex: number, signal = new AbortController().signal) => {
+    const sheet = { ...page, pageIndex };
+    const turn = test.images
+      .yieldToFirstPage(sheet, signal)
+      .then(() => test.images.preview(sheet, signal))
+      .then(() => undefined);
+    waiting.push(turn);
+    return turn;
+  };
+  return { ...test, reads, row, rows: () => Promise.all(waiting) };
+}
+
+void test('row previews wait for the first page, but hovered and opening pages do not', async () => {
+  const { images, finish, reads, row, rows } = openProject();
+  const sharp = images.acquire(page);
+  void row(10);
+  void row(11);
+  (await images.acquire(page, PAGE_PREVIEW_DIMENSION)).release();
+  await images.preview({ ...page, pageIndex: 20 });
+  await settle();
+  assert.deepEqual(reads, [3, 20]);
+  finish();
+  (await sharp).release();
+  await rows();
+  assert.deepEqual(reads, [3, 20, 10, 11]);
+  // Only the first page is protected. Later pages load beside the rows.
+  void images.acquire({ ...page, pageIndex: 30 }).then((r) => {
+    r.release();
+  });
+  await row(12);
+  assert.equal(reads.at(-1), 12);
+});
+
+void test('waiting rows proceed when the first page fails, is cancelled or never opens', async () => {
+  const idle = openProject();
+  await idle.row(10);
+  assert.deepEqual(idle.reads, [10]);
+
+  const cancelled = openProject();
+  const abort = new AbortController();
+  const opening = cancelled.images.acquire(page, undefined, abort.signal);
+  void cancelled.row(10);
+  await settle();
+  // Choosing another page before the first is sharp keeps the rows waiting.
+  const next = new AbortController();
+  const second = cancelled.images.acquire(
+    { ...page, pageIndex: 4 },
+    undefined,
+    next.signal,
+  );
+  abort.abort();
+  await assert.rejects(opening);
+  await settle();
+  assert.deepEqual(cancelled.reads, []);
+  next.abort();
+  await assert.rejects(second);
+  await cancelled.rows();
+  assert.deepEqual(cancelled.reads, [10]);
+
+  let fail!: (error: Error) => void;
+  const failed = new PageImages(
+    () =>
+      new Promise((_resolve, reject) => {
+        fail = reject;
+      }),
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    { read: () => Promise.resolve(null), discard() {}, write: async () => {} },
+  );
+  const broken = failed.acquire(page);
+  const turn = failed.yieldToFirstPage(
+    { ...page, pageIndex: 10 },
+    new AbortController().signal,
+  );
+  await settle();
+  fail(new Error('Unreadable PDF'));
+  await assert.rejects(broken, /Unreadable PDF/);
+  await turn;
+});
+
+void test('switching projects drops waiting rows and protects the next first page', async () => {
+  const { images, finish, reads, row } = openProject();
+  const old = images.acquire(page);
+  const abort = new AbortController();
+  const dropped = row(10, abort.signal);
+  await settle();
+  abort.abort();
+  images.clear();
+  await assert.rejects(dropped);
+  const opening = images.acquire({ ...page, pageIndex: 4 });
+  void row(11);
+  await assert.rejects(old);
+  await settle();
+  assert.deepEqual(reads, []);
+  finish();
+  (await opening).release();
+  await settle();
+  assert.deepEqual(reads, [11]);
+});
+
+void test('hovering any row loads it while the other rows wait', async () => {
+  const loaded: number[] = [];
+  let open!: () => void;
+  const opened = new Promise<void>((resolve) => {
+    open = resolve;
+  });
+  const sheets = [10, 11, 12].map((pageIndex) => ({ ...page, pageIndex }));
+  const thumbnails = new SheetThumbnails(
+    (sheet) => {
+      loaded.push(sheet.pageIndex);
+      return Promise.reject(new Error('No image in this test'));
+    },
+    () => undefined,
+    (_sheet, signal) =>
+      new Promise((resolve, reject) => {
+        signal.addEventListener('abort', () => {
+          reject(new Error('Aborted'));
+        });
+        void opened.then(resolve);
+      }),
+  );
+  const wait = () => new Promise((resolve) => setTimeout(resolve, 80));
+  thumbnails.sync('project', sheets);
+  await wait();
+  assert.deepEqual(loaded, []);
+  // First the row that is itself waiting, then one behind it.
+  for (const [hovered, expected] of [
+    [sheets[0], [10]],
+    [sheets[2], [10, 12]],
+  ] as const) {
+    thumbnails.sync('project', sheets, hovered);
+    await wait();
+    assert.deepEqual(loaded, expected);
+  }
+  thumbnails.sync('project', sheets);
+  open();
+  await wait();
+  assert.deepEqual(loaded, [10, 12, 11]);
 });

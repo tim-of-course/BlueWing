@@ -2,11 +2,12 @@ import {
   PAGE_PREVIEW_DIMENSION,
   PAGE_RENDERER_VERSION,
 } from '../../src/pdf/image-resolution';
+import { maxPreview } from '../../src/cloud/protocol';
+import { smallFile } from '../../src/pdf/seek-index';
 import { checkWriter } from './access';
 import { bytes, json, requireThat, type Actor, type Env } from './common';
 
-const maxPreview = 1_500_000;
-const maxPages = 10_000;
+const maxPages = 1000;
 
 /** A complete PNG with the preview's long edge. Browsers check the exact page
  * proportions before display and fall back to the PDF on any mismatch. */
@@ -31,7 +32,7 @@ export async function previewApi(
   env: Env,
   actor: Actor,
   project: string,
-  original: string,
+  original: { key: string; bytes: number; copied: boolean },
   page: string | undefined,
   request: Request,
 ) {
@@ -45,10 +46,15 @@ export async function previewApi(
     404,
     'No previews for this renderer',
   );
-  const prefix = `${original}.preview/${PAGE_RENDERER_VERSION}/`;
+  // A small PDF loads as fast as its previews would.
+  const small = original.bytes <= smallFile;
+  // A copy shows its source project's previews but never writes there.
+  const limit = small || original.copied ? 0 : maxPages;
+  const prefix = `${original.key}.preview/${PAGE_RENDERER_VERSION}/`;
   if (page === undefined) {
     requireThat(request.method === 'GET', 405, 'Choose a page');
     const pages: number[] = [];
+    if (small) return json({ pages, limit });
     let cursor: string | undefined;
     do {
       const list = await env.FILES.list({
@@ -59,13 +65,13 @@ export async function previewApi(
         pages.push(Number(key.slice(prefix.length)));
       cursor = list.truncated ? list.cursor : undefined;
     } while (cursor);
-    return json({ pages });
+    return json({ pages, limit });
   }
-  requireThat(Number(page) < maxPages, 400, 'Invalid page');
   const key = prefix + String(Number(page));
   if (request.method === 'PUT') {
     // Published projects only, so a cancelled import never has previews.
     await checkWriter(env, actor, project);
+    requireThat(Number(page) < limit, 403, 'This preview cannot be stored');
     bytes(request, maxPreview);
     const data = await request.arrayBuffer();
     requireThat(validPreview(data), 400, 'Invalid page preview');
