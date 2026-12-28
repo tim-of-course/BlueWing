@@ -767,9 +767,23 @@ const definitions: [string, string, PayloadSchema, boolean, unknown][] = [
   [
     'quantities.inspect',
     'Read this takeoff’s source quantities, diagnostics, allowances, purchases and material totals in their reported units, plus sourceCoverage: drawing objects that reach no quantity and assignments to empty groups.',
-    object({}),
+    object(
+      {
+        compact: {
+          type: 'boolean',
+          description:
+            'Replace sources with sourceCount and list each diagnostic once per output.',
+        },
+        filter: {
+          ...object({ outputId: string, quantityKey: string }, ['outputId']),
+          description:
+            'Match outputs exactly. Include quantityKey for repeated IDs. Totals and coverage stay takeoff-wide.',
+        },
+      },
+      [],
+    ),
     false,
-    {},
+    { compact: true },
   ],
   [
     'quantities.export',
@@ -1589,7 +1603,7 @@ export function executeCommandOnDraft(
       );
       break;
     case 'quantities.inspect':
-      data = inspectQuantities(calculation(), next);
+      data = inspectQuantities(calculation(), next, payload);
       break;
     case 'quantities.export':
       data = exportQuantities(

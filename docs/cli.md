@@ -49,7 +49,11 @@ Prefer `sheet.scale` when the sheet states its printed scale. Its payload is `{ 
 
 `sheet.render` writes a PNG and returns its sheet ID, revision, pixel dimensions, page bounds, `pageToPixel`, and `pixelToPage` transforms. Supply `sheetId`, an output `path`, and optionally `maxDimension` (capped at 4096), `mode` (`plan`, `takeoff`, or `combined`), and page-coordinate `bounds`. It shares the takeoff painter with the drawing canvas. Use the returned inverse transform when turning an observed pixel position into a geometry edit.
 
-`quantities.inspect` returns source contributions, diagnostics, allowance details, purchased quantities, and totals. `quantities.export` returns CSV or JSON text in `data`; the UI export buttons save that same calculation. Invalid calculations mark affected totals incomplete.
+Start with `bluewing quantities.inspect '{"payload":{"compact":true}}'`. Each output includes `sourceCount` in place of `sources` and lists each diagnostic once. Allowances, purchases, totals, completeness, coverage and source coverage are unchanged.
+
+For source contributions, run `bluewing quantities.inspect '{"payload":{"filter":{"outputId":"ID"}}}'` on the same takeoff and branch at the same revision. If an ID repeats, include the row’s `quantityKey` in `filter` to select one row. Only `outputs` is filtered. An empty payload returns all outputs with full sources.
+
+`quantities.export` returns CSV or JSON text in `data`; the UI export buttons save that same calculation. Invalid calculations mark affected totals incomplete.
 
 For the selected takeoff, inspection also returns `data.sourceCoverage` with five lists, each with a `count` and `items`. The four drawing lists are `ungroupedGeometry`, `geometryInUnassignedGroups`, `geometryWithIncompatibleRecipes`, and `geometryWithoutOutputOrDiagnostic`. Each item includes its geometry ID, current name, sheet ID, and kind. The separate `assignmentsWithEmptyGroups` list identifies each assignment, group, and recipe. These advisories are for inspection only and leave totals, completeness, and exports unchanged.
 
@@ -262,7 +266,7 @@ For example, after importing the `ceiling-grid-2x2` starter and drawing an area,
 ```sh
 bluewing ceiling.fromAssembly '{"projectId":"PROJECT_ID","expectedRevision":12,"payload":{"assemblyId":"PROJECT_CEILING_ID","geometryId":"ROOM_AREA_ID","id":"room-ceiling"}}'
 bluewing construction.inspect
-bluewing quantities.inspect
+bluewing quantities.inspect '{"payload":{"compact":true}}'
 ```
 
 Inspect the next revision before another edit. In the project definition or local ceiling settings, enter the actual elevation, grid origin/direction, and member specifications. `grid.origin` is world XY at the intersection of a main and a 4 ft tee row; `grid.rotation` is the main direction in radians from world +X. Ceiling elevation is the finished underside above its level, before sheet placement. Member envelopes extend upward from that datum; a specified tile thickness does the same. Unknown tile thickness is a measured plane, not an invented thickness.

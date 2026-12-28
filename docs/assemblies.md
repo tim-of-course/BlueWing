@@ -143,7 +143,9 @@ A flat component system holds `components: [{id, assembly, bindings}]`. Each com
 
 ## CLI and storage
 
-`quantities.inspect` and quantity JSON list each stock order once in `outputs`. `baseAmount` counts installed cuts, `installedByAssignment` gives installed count and length for each assignment, and `sources` identifies individual pieces. `packedCount`, `wastePercent`, `adjustedAmount`, `purchasedAmount`, `stockLength` and `purchasedLength` describe the order. Quantity CSV carries the same stock figures and installed assignment breakdown. Piece schedules and their exports distinguish installed rows from `stock-purchase` rows. Construction JSON lists `purchases`, and each construction CSV schedule includes one row per stock order. Construction and piece schedule lengths are feet. The quantity report and EstiMaker give purchased footage in feet.
+For review, use `quantities.inspect` with `{"payload":{"compact":true}}` to get source counts and distinct diagnostics per output. To inspect individual pieces, use `{"payload":{"filter":{"outputId":"ID"}}}` at the same revision. Include `quantityKey` in the filter if IDs repeat.
+
+Full `quantities.inspect` and quantity JSON list each stock order once in `outputs`. `baseAmount` counts installed cuts, `installedByAssignment` gives installed count and length for each assignment, and `sources` identifies individual pieces. `packedCount`, `wastePercent`, `adjustedAmount`, `purchasedAmount`, `stockLength` and `purchasedLength` describe the order. Quantity CSV carries the same stock figures and installed assignment breakdown. Piece schedules and their exports distinguish installed rows from `stock-purchase` rows. Construction JSON lists `purchases`, and each construction CSV schedule includes one row per stock order. Construction and piece schedule lengths are feet. The quantity report and EstiMaker give purchased footage in feet.
 
 Use `bluewing help <command>` or `commands.list` for complete schemas. Commands use the usual `payload` envelope; project mutations also require the observed `projectId` and `expectedRevision`.
 

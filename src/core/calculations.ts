@@ -601,7 +601,22 @@ export function quantityReport(result: CalculationSnapshot, project?: Project) {
 export function inspectQuantities(
   result: CalculationSnapshot,
   project: Project,
+  {
+    compact,
+    filter,
+  }: {
+    compact?: boolean;
+    filter?: { outputId: string; quantityKey?: string };
+  } = {},
 ) {
+  const outputs = filter
+    ? result.outputs.filter(
+        (output) =>
+          output.outputId === filter.outputId &&
+          (filter.quantityKey === undefined ||
+            output.quantityKey === filter.quantityKey),
+      )
+    : result.outputs;
   const coverage = result.sourceCoverage;
   const named = (list: typeof coverage.ungroupedGeometry) => ({
     count: list.count,
@@ -612,6 +627,13 @@ export function inspectQuantities(
   });
   return {
     ...quantityReport(result, project),
+    outputs: compact
+      ? outputs.map(({ sources, ...output }) => ({
+          ...output,
+          sourceCount: sources.length,
+          diagnostics: [...new Set(output.diagnostics)],
+        }))
+      : outputs,
     sourceCoverage: {
       ungroupedGeometry: named(coverage.ungroupedGeometry),
       geometryInUnassignedGroups: named(coverage.geometryInUnassignedGroups),
