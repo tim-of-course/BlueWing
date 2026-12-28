@@ -455,7 +455,8 @@ function restore(
 
 const branchNamePattern = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 /** Branches beyond this many are written to their checkpoints and unloaded. */
-const loadedBranchLimit = 8;
+const loadedBranchLimit = 16;
+const branchHead = Symbol('branch head');
 const branchLimit = 50;
 const checkpointEdits = 10;
 const checkpointMs = 60_000;
@@ -785,6 +786,7 @@ export class ProjectSession {
   /** Last revision of each closed branch, so a reused name never repeats one. */
   #closedBranches = new Map<string, number>();
   #branchUse = 0;
+  #branchCalculationLimit = 8;
   #listeners = new Set<(project: Project) => void>();
   #changeListeners = new Set<() => void>();
   readonly #persistence: PersistencePort;
@@ -794,10 +796,13 @@ export class ProjectSession {
     project: Project,
     persistence: PersistencePort = memory,
     historyLimit = 50,
-    validate = true,
+    validation: boolean | typeof branchHead = true,
   ) {
+    const validate = validation === true;
     try {
-      this.#project = structuredClone(project);
+      // Branch heads are private drafts over deeply frozen session records.
+      this.#project =
+        validation === branchHead ? project : structuredClone(project);
       freeze(this.#project);
     } catch (error) {
       // Preserve schema errors for malformed inputs we cannot clone or freeze.
@@ -1643,11 +1648,28 @@ export class ProjectSession {
   }
   /** Keeps memory bounded by unloading the least recently used branches. */
   async #makeRoom(except: Branch): Promise<void> {
+    if (!except.loaded) {
+      // A full quantity snapshot can cost about 10 KiB per drawing. Size the
+      // cache when loading a branch, keeping repeated reads independent of size.
+      const drawings = Object.keys(this.#project.geometries).length;
+      this.#branchCalculationLimit = Math.max(
+        1,
+        Math.min(8, Math.floor(20_000 / drawings)),
+      );
+    }
     const loaded = [...this.#branches.values()]
       .filter((branch) => branch.loaded && branch !== except)
-      .sort((a, b) => a.usedAt - b.usedAt);
+      .sort((a, b) => b.usedAt - a.usedAt);
+    for (const other of loaded.slice(this.#branchCalculationLimit - 1)) {
+      const head = other.loaded?.head;
+      if (head) {
+        head.#calculation = undefined;
+        head.#takeoffCalculations.clear();
+      }
+    }
+    if (except.loaded) return;
     while (loaded.length >= loadedBranchLimit) {
-      const victim = loaded.shift();
+      const victim = loaded.pop();
       if (!victim) break;
       try {
         if (!victim.stored || victim.unsaved) await this.#checkpoint(victim);
@@ -1659,10 +1681,10 @@ export class ProjectSession {
   }
   async #load(branch: Branch): Promise<LoadedBranch> {
     branch.usedAt = ++this.#branchUse;
+    await this.#makeRoom(branch);
     if (branch.loaded) return branch.loaded;
     const stored = branch.stored;
     if (!stored) throw new Error(`Branch ${branch.name} has no saved state`);
-    await this.#makeRoom(branch);
     // The checkpoint keeps only the records the branch changed. Merge them into
     // the current project as a rebase that keeps the branch's values, and keep
     // the old base value at each conflict so branch.merge still reports it.
@@ -1673,7 +1695,7 @@ export class ProjectSession {
       live,
       true,
     );
-    const base = structuredClone(live);
+    const base = conflicts.length ? structuredClone(live) : live;
     for (const conflict of conflicts)
       setPath(base, conflict.path, conflict.base);
     head.revision = this.#reloadRevision(stored);
@@ -1687,7 +1709,7 @@ export class ProjectSession {
     branch.loaded = {
       base,
       baseMatchesLive: conflicts.length === 0,
-      head: new ProjectSession(head, memory, this.#historyLimit, false),
+      head: new ProjectSession(head, memory, this.#historyLimit, branchHead),
       ...(problem === undefined ? {} : { problem }),
     };
     if (stored.baseRevision !== live.revision || conflicts.length)
@@ -1827,7 +1849,7 @@ export class ProjectSession {
           );
         }
         await head.#adopt(rebased);
-        loaded.base = structuredClone(live);
+        loaded.base = live;
         loaded.baseMatchesLive = true;
         delete loaded.problem;
         branch.baseRevision = live.revision;
@@ -1934,13 +1956,13 @@ export class ProjectSession {
     // A late request for an earlier branch with this name must not match.
     const closed = this.#closedBranches.get(name);
     branch.loaded = {
-      base: this.project,
+      base: this.#project,
       baseMatchesLive: true,
       head: new ProjectSession(
         { ...this.#project, revision: closed === undefined ? 0 : closed + 1 },
         memory,
         this.#historyLimit,
-        false,
+        branchHead,
       ),
     };
     this.#branches.set(name, branch);
