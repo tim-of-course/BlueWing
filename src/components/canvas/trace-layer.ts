@@ -1,4 +1,4 @@
-﻿import type { Geometry, Point } from '../../core/types';
+import type { Geometry, Point } from '../../core/types';
 import { paintTakeoff } from './paint';
 
 interface Bounds {
