@@ -478,8 +478,9 @@ export class CloudStorage implements ProjectStorage {
     const fetchBlock = async (
       begin: number,
       end = Math.min(size, begin + blockSize),
+      from = path,
     ) => {
-      const response = await request(path, 'GET', undefined, {
+      const response = await request(from, 'GET', undefined, {
         Range: `bytes=${String(begin)}-${String(end - 1)}`,
       });
       const bytes = new Uint8Array(await response.arrayBuffer());
@@ -501,6 +502,10 @@ export class CloudStorage implements ProjectStorage {
             directory,
             read: (offset, length) =>
               retry(() => fetchBlock(offset, offset + length)),
+            pages: (offset, length) =>
+              retry(() =>
+                fetchBlock(offset, offset + length, path + '/directory'),
+              ),
           };
       }
     }

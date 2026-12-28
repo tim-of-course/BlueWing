@@ -2,7 +2,10 @@
 // only offsets. The server copies bytes from the actual multipart upload.
 export const indexBlock = 4096;
 export const indexEntry = indexBlock + 4;
-export const indexLimit = 2048;
+export const indexLimit = 384;
+// Readers fetch the head before opening a file, and other pages on demand.
+export const indexHead = 128;
+export const pageLimit = 2048;
 export const indexPerPart = 256;
 export const smallFile = 4 * 1024 * 1024;
 
@@ -10,41 +13,27 @@ export function observeDirectory(
   read: (offset: number, length: number) => Uint8Array,
 ) {
   let observed: Set<number> | undefined = new Set();
-  let opening: Set<number> | undefined;
   return {
-    // Page dictionaries can be scattered across the whole file. Prefer
-    // them to sequential xref reads, which range lookahead handles well.
+    // The head holds opening blocks, then the first pages. Long xref reads
+    // are sequential, which range lookahead already handles well.
     pages() {
-      opening = observed;
-      observed = new Set();
+      observed = new Set(Array.from(observed ?? []).slice(0, indexHead - 32));
     },
     read: (offset: number, length: number) => {
       if (observed && length <= 128 * 1024) {
         for (
           let i = Math.floor(offset / indexBlock);
-          i * indexBlock < offset + length && observed.size < indexLimit;
+          i * indexBlock < offset + length && observed.size < pageLimit;
           i++
         )
           observed.add(i);
       }
       return read(offset, length);
     },
-    finish(partSize: number) {
-      const blocks = observed ?? new Set<number>();
-      // Keep the original per-part allowance for opening the document.
-      const counts = new Map<number, number>();
-      for (const block of opening ?? []) {
-        if (blocks.size === indexLimit) break;
-        const part = Math.floor((block * indexBlock) / partSize);
-        const count = counts.get(part) ?? 0;
-        if (count < 32 && !blocks.has(block)) {
-          blocks.add(block);
-          counts.set(part, count + 1);
-        }
-      }
-      opening = undefined;
+    finish() {
+      const blocks = Array.from(observed ?? []);
       observed = undefined;
-      return Array.from(blocks);
+      return blocks;
     },
   };
 }
@@ -77,4 +66,21 @@ export function unpackIndex(index?: Uint8Array) {
       index.subarray(i + 4, i + indexEntry),
     );
   return blocks;
+}
+
+// The head also lists the blocks stored apart, in order, at two addresses
+// beyond any accepted PDF. Older readers never look there.
+const listAt = 0xfffffffe;
+export function listPages(blocks: number[]) {
+  const list = new Uint32Array(pageLimit);
+  list.set(blocks);
+  const bytes = new Uint8Array(list.buffer);
+  return packIndex(bytes, listAt * indexBlock, [listAt, listAt + 1]);
+}
+export function listedPages(head: Map<number, Uint8Array>) {
+  return [listAt, listAt + 1]
+    .flatMap((key) =>
+      Array.from(new Uint32Array(head.get(key)?.slice().buffer ?? [])),
+    )
+    .filter(Boolean);
 }

@@ -1,4 +1,4 @@
-import { directoryKey } from './pdf-index';
+import { directoryKey, pagesKey } from './pdf-index';
 import { validateProject } from '../../src/core/commands';
 import { checkWriter } from './access';
 import {
@@ -169,7 +169,7 @@ async function cancelImport(env: Env, actor: Actor, projectId: string) {
   const keys: string[] = [];
   for (const asset of rows.results) {
     const key = objectKey(actor.orgId, projectId, asset.id);
-    keys.push(key, directoryKey(key));
+    keys.push(key, directoryKey(key), pagesKey(key));
     if (asset.uploadId)
       await env.FILES.resumeMultipartUpload(key, asset.uploadId)
         .abort()

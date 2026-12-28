@@ -27,7 +27,7 @@ async function pixels(bytes) {
   return Buffer.from(ctx.getImageData(0, 0, image.width, image.height).data);
 }
 
-async function upload(pilot, pdf, directory, state) {
+async function upload(pilot, pdf, directory, pages, state) {
   const { id: projectId } = await pilot.create(
     '165 sheet performance ' + uuid().slice(0, 6),
   );
@@ -40,7 +40,8 @@ async function upload(pilot, pdf, directory, state) {
     { name: 'Synthetic 165 sheets.pdf', bytes: pdf.length },
     201,
   );
-  const indices = Array.from(unpackIndex(directory).keys());
+  const head = unpackIndex(directory);
+  const indices = [...head.keys(), ...unpackIndex(pages).keys()];
   const parts = [];
   let next = 0;
   const start = Date.now();
@@ -59,7 +60,14 @@ async function upload(pilot, pdf, directory, state) {
           'PUT',
           bytes,
           200,
-          selected.length ? { 'x-bluewing-blocks': selected.join(',') } : {},
+          selected.length
+            ? {
+                'x-bluewing-blocks': selected.join(','),
+                'x-bluewing-head': String(
+                  selected.filter((b) => head.has(b)).length,
+                ),
+              }
+            : {},
         );
       try {
         parts[i] = await upload();
@@ -108,7 +116,7 @@ async function upload(pilot, pdf, directory, state) {
   writeFileSync(state, JSON.stringify({ projectId, assetId }));
   return { projectId, assetId };
 }
-export async function benchmark(pdf, directory, reference) {
+export async function benchmark(pdf, directory, pages, reference) {
   const tmp = new URL('../../tmp/', import.meta.url);
   mkdirSync(tmp, { recursive: true });
   const state = new URL(
@@ -121,7 +129,7 @@ export async function benchmark(pdf, directory, reference) {
   try {
     const { projectId, assetId } = process.argv.includes('--resume')
       ? JSON.parse(readFileSync(state, 'utf8'))
-      : await upload(pilot, pdf, directory, state);
+      : await upload(pilot, pdf, directory, pages, state);
     const base = '/api/projects/' + projectId + '/assets/' + assetId;
     const index = await pilot.request(base + '/directory');
     const actual = Buffer.from(await index.arrayBuffer());

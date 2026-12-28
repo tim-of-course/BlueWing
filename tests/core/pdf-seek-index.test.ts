@@ -1,40 +1,34 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { partSize } from '../../src/cloud/protocol';
 import {
   indexBlock,
-  indexLimit,
-  indexPerPart,
+  indexHead,
+  listedPages,
+  listPages,
   observeDirectory,
-  packIndex,
+  pageLimit,
   unpackIndex,
 } from '../../src/pdf/seek-index';
 
-void test('page discovery takes priority over a large xref in the same upload part', () => {
+void test('the head keeps room for the first pages after a large xref', () => {
   const capture = observeDirectory(() => new Uint8Array());
-  for (let i = 0; i < indexLimit; i++) capture.read(i * indexBlock, 1);
+  for (let i = 0; i < pageLimit; i++) capture.read(i * indexBlock, 1);
   capture.pages();
-  const page = partSize / indexBlock - 2;
-  capture.read((page + 1) * indexBlock - 1, 2);
-  capture.read(page * indexBlock, 1);
-  const blocks = capture.finish(partSize);
-  assert.deepEqual(blocks.slice(0, 2), [page, page + 1]);
-  assert.equal(blocks.length, 34);
+  const pages = Array.from({ length: 1200 }, (_, i) => 5000 + i * 16);
+  for (const block of pages) capture.read(block * indexBlock, 1);
+  capture.read(0, 1);
+  const blocks = capture.finish();
   assert.equal(new Set(blocks).size, blocks.length);
+  assert.equal(blocks[0], 0);
+  assert.deepEqual(blocks.slice(indexHead - 32), pages);
 });
 
-void test('a long book retains scattered page records within both upload limits', () => {
-  const capture = observeDirectory(() => new Uint8Array());
-  capture.pages();
-  const pages = Array.from({ length: 1200 }, (_, i) => i * 16);
-  for (const block of pages) capture.read(block * indexBlock, 1);
-  const blocks = capture.finish(partSize);
-  assert.deepEqual(blocks, pages);
-  const first = blocks.filter((block) => block * indexBlock < partSize);
-  assert.ok(first.length <= indexPerPart);
-  const part = new Uint8Array(partSize);
-  const last = first.at(-1);
-  assert.ok(last !== undefined);
-  part[last * indexBlock] = 42;
-  assert.equal(unpackIndex(packIndex(part, 0, first)).get(last)?.[0], 42);
+void test('the page list survives storage in order, at any buffer alignment', () => {
+  const blocks = Array.from({ length: 1500 }, (_, i) => (i * 7919) % 196607);
+  blocks[0] = 9;
+  const list = listPages(blocks);
+  const shifted = new Uint8Array(list.length + 1);
+  shifted.set(list, 1);
+  assert.deepEqual(listedPages(unpackIndex(shifted.subarray(1))), blocks);
+  assert.deepEqual(listedPages(new Map()), []);
 });

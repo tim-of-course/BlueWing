@@ -1,4 +1,3 @@
-import { partSize } from '../cloud/protocol';
 import { imageDimension, PAGE_PREVIEW_DIMENSION } from './image-resolution';
 import wasmUrl from '@embedpdf/engine-runtime-wasm32/embedpdf.wasm?url';
 import { PdfiumDocument, PDFIUM_VERSION } from './pdfium-document';
@@ -167,7 +166,7 @@ async function importSheets(
     check,
   );
   check();
-  const blocks = capture?.finish(partSize);
+  const blocks = capture?.finish();
   post({
     type: 'result',
     id: message.id,

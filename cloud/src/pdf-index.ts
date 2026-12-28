@@ -3,12 +3,15 @@ import {
   indexPerPart,
   indexBlock,
   indexEntry,
+  listPages,
   packIndex,
+  pageLimit,
 } from '../../src/pdf/seek-index';
 import { hash, hex, requireThat, type Env } from './common';
 import { partSize } from '../../src/cloud/protocol';
 
 export const directoryKey = (key: string) => key + '.directory';
+export const pagesKey = (key: string) => key + '.directory-pages';
 export function selectBlocks(
   header: string | null,
   start: number,
@@ -45,6 +48,7 @@ export async function indexedPart(
   part: number,
   input: ArrayBuffer | ReadableStream<Uint8Array>,
   blocks: number[],
+  head: number,
 ) {
   // Only the server computes the digests. A helper may use bytes already
   // on disk only after verifying them against an acknowledged upload part.
@@ -65,7 +69,7 @@ export async function indexedPart(
   const [ack, sum] = await Promise.all([upload.uploadPart(part, body), digest]);
   try {
     await env.FILES.put(await staged(upload.uploadId, ack), subset, {
-      customMetadata: { sha256: hex(sum) },
+      customMetadata: { sha256: hex(sum), head: String(head) },
     });
     return subset.length ? { ...ack, indexed: true } : ack;
   } catch {
@@ -82,7 +86,9 @@ export async function finishIndex(
 ) {
   const sums: string[] = [];
   const data = new Uint8Array(indexEntry * indexLimit);
+  const pages = new Uint8Array(indexEntry * pageLimit);
   let offset = 0;
+  let paged = 0;
   for (let start = 0; start < parts.length; start += 5) {
     const chunks = await Promise.all(
       parts.slice(start, start + 5).map(async (part) => {
@@ -90,19 +96,35 @@ export async function finishIndex(
         if (!object) return;
         return {
           sum: object.customMetadata?.sha256,
+          head: Number(object.customMetadata?.head) * indexEntry,
           bytes: new Uint8Array(await object.arrayBuffer()),
         };
       }),
     );
     for (const chunk of chunks) {
       if (!chunk) continue;
-      const { sum, bytes } = chunk;
+      const { sum, head, bytes } = chunk;
       if (sum?.length === 64) sums.push(sum);
       if (!bytes.length || bytes.length % indexEntry) continue;
-      const n = Math.min(bytes.length, data.length - offset);
-      data.set(bytes.subarray(0, n), offset);
-      offset += n;
+      const first = bytes.subarray(0, Math.min(head, data.length - offset));
+      data.set(first, offset);
+      offset += first.length;
+      const rest = bytes.subarray(head, head + pages.length - paged);
+      pages.set(rest, paged);
+      paged += rest.length;
     }
+  }
+  if (paged) {
+    await env.FILES.put(pagesKey(key), pages.subarray(0, paged));
+    const view = new DataView(pages.buffer);
+    const list = listPages(
+      Array.from({ length: paged / indexEntry }, (_, i) =>
+        view.getUint32(i * indexEntry, true),
+      ),
+    );
+    offset = Math.min(offset, data.length - list.length);
+    data.set(list, offset);
+    offset += list.length;
   }
   // At most 96 parts (768 MiB) times 64 ASCII characters fits R2 metadata.
   const complete = sums.length === parts.length;

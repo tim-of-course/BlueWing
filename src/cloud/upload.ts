@@ -1,6 +1,6 @@
 import { api, retry } from './api';
 import { partSize } from './protocol';
-import { indexBlock, indexPerPart } from '../pdf/seek-index';
+import { indexBlock, indexHead, indexPerPart } from '../pdf/seek-index';
 
 export interface Source {
   id: string;
@@ -57,6 +57,7 @@ export async function uploadSource(
     }),
   );
   if (info.ready) return;
+  const head = new Set(file.blocks?.slice(0, indexHead));
   const pieces = Math.ceil(file.length / info.partSize);
   const parts: { partNumber: number; etag: string }[] = [];
   let cursor = 0,
@@ -82,7 +83,12 @@ export async function uploadSource(
             'PUT',
             data,
             blocks?.length
-              ? { 'x-bluewing-blocks': blocks.join(',') }
+              ? {
+                  'x-bluewing-blocks': blocks.join(','),
+                  'x-bluewing-head': String(
+                    blocks.filter((b) => head.has(b)).length,
+                  ),
+                }
               : undefined,
           ),
         );

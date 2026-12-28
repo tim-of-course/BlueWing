@@ -265,10 +265,10 @@ export class PdfWorkerClient {
         bytes: range.end - range.begin,
       });
       try {
-        const bytes = await this.source?.read(
-          range.begin,
-          range.end - range.begin,
-        );
+        const length = range.end - range.begin;
+        const bytes = await (range.pages
+          ? this.source?.pages?.(range.begin, length)
+          : this.source?.read(range.begin, length));
         provide(range, bytes);
       } catch {
         provide(range);

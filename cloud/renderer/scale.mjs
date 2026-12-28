@@ -4,10 +4,12 @@ import { partSize } from '../../src/cloud/protocol.ts';
 import { customFile } from '../../src/pdf/file-access.ts';
 import {
   indexBlock,
-  indexLimit,
+  indexHead,
   indexPerPart,
+  listPages,
   observeDirectory,
   packIndex,
+  pageLimit,
 } from '../../src/pdf/seek-index.ts';
 import { Buffer } from 'node:buffer';
 import { URL } from 'node:url';
@@ -32,27 +34,40 @@ function record(runtime) {
     assert.ok(runtime.fn.EPDF_GetPageBoxByIndex(doc, i, 0, buffer));
     runtime.fn.FPDF_GetPageLabel(doc, i, 0n, 0);
   }
-  const blocks = capture.finish(partSize);
+  const blocks = capture.finish();
   runtime.mem.free(buffer);
   runtime.fn.FPDF_CloseDocument(doc);
-  const parts = [];
+  const head = new Set(blocks.slice(0, indexHead));
+  const first = [],
+    later = [],
+    listed = [];
   for (let offset = 0; offset < pdf.length; offset += partSize) {
     const end = Math.min(pdf.length, offset + partSize);
     const requested = blocks
       .filter((b) => b * indexBlock >= offset && b * indexBlock < end)
       .slice(0, indexPerPart);
-    if (requested.length)
-      parts.push(packIndex(pdf.read(offset, end), offset, requested));
+    const part = pdf.read(offset, end);
+    const rest = requested.filter((b) => !head.has(b));
+    first.push(
+      packIndex(
+        part,
+        offset,
+        requested.filter((b) => head.has(b)),
+      ),
+    );
+    later.push(packIndex(part, offset, rest));
+    listed.push(...rest);
   }
-  assert.ok(blocks.length <= indexLimit);
-  return Buffer.concat(parts);
+  assert.ok(blocks.length <= pageLimit);
+  if (listed.length) first.push(listPages(listed));
+  return [Buffer.concat(first), Buffer.concat(later)];
 }
-let directory;
+let directory, pages;
 if (process.argv.includes('--index') || process.argv.includes('--pilot')) {
   const runtime = await createPdfRuntime({ prefer: 'wasm' });
   runtime.fn.EPDF_InitThread();
-  directory = record(runtime);
-  console.log('Directory bytes', directory.length);
+  [directory, pages] = record(runtime);
+  console.log('Directory bytes', directory.length, 'pages', pages.length);
 }
 const worker = new Worker(new URL('./build/engine.mjs', import.meta.url));
 let count = 0,
@@ -83,13 +98,15 @@ async function inspect(pageIndex, kind) {
         assert.ok(
           begin >= 0 &&
             end > begin &&
-            end <= pdf.length &&
+            end <= (message.range.pages ? pages : pdf).length &&
             end - begin <= 4 * 1024 * 1024,
         );
-        seen.add(begin);
+        if (!message.range.pages) seen.add(begin);
         count++;
         total += end - begin;
-        const bytes = pdf.read(begin, end);
+        const bytes = message.range.pages
+          ? pages.subarray(begin, end)
+          : pdf.read(begin, end);
         const ready = new Int32Array(message.range.buffer, 0, 1);
         new Uint8Array(message.range.buffer, 4).set(bytes);
         Atomics.store(ready, 0, 1);
@@ -147,7 +164,7 @@ try {
   const first = await inspect(82, 'image');
   if (directory) {
     assert.ok(
-      count - initialCount <= 2,
+      count - initialCount <= 3,
       'Page discovery should not scan the entire file',
     );
     assert.ok(total - initialBytes + directory.length < 4 * 1024 * 1024);
@@ -168,7 +185,7 @@ try {
   );
   if (process.argv.includes('--pilot')) {
     const { benchmark } = await import('./scale-pilot.mjs');
-    await benchmark(pdf, directory, first);
+    await benchmark(pdf, directory, pages, first);
   }
 } finally {
   await worker.terminate();

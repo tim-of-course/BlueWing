@@ -5,12 +5,17 @@ import { smallFile } from '../../../src/pdf/seek-index';
 import type { ComputeTask } from '../../../src/cloud/jobs';
 
 export type Read = (begin: number, end: number) => Promise<Uint8Array>;
+/** The whole head, or a range of the separately stored page entries. */
+export type ReadDirectory = (
+  begin?: number,
+  end?: number,
+) => Promise<Uint8Array>;
 interface Item {
   key: string;
   size: number;
   task: ComputeTask;
   read: Read;
-  directory: (() => Promise<Uint8Array>) | undefined;
+  directory: ReadDirectory | undefined;
   resolve: (bytes: Uint8Array) => void;
   reject: (e: Error) => void;
   queuedAt: number;
@@ -38,7 +43,7 @@ export class Pool {
     size: number,
     task: ComputeTask,
     read: Read,
-    directory?: () => Promise<Uint8Array>,
+    directory?: ReadDirectory,
   ) {
     if (this.queue.length >= 48)
       return Promise.reject<Uint8Array>(
@@ -127,11 +132,12 @@ export class Pool {
     const receive = (message: Reply) => {
       if ('range' in message) {
         const { range } = message;
-        const { begin, end } = range;
+        const { begin, end, pages } = range;
+        const read = (pages && item.directory) || item.read;
         void this.reads
           .get(
-            `${item.key}:${String(begin)}:${String(end)}`,
-            () => item.read(begin, end),
+            `${item.key}:${pages ? 'pages:' : ''}${String(begin)}:${String(end)}`,
+            () => read(begin, end),
             end - begin,
           )
           .then(

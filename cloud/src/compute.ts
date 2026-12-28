@@ -20,7 +20,7 @@ import {
 } from './common';
 import { attempt, unwrap, type Outcome } from './ledger';
 
-import { directoryKey } from './pdf-index';
+import { directoryKey, pagesKey } from './pdf-index';
 import { reserve } from './allowance';
 const engineVersion = 'pdfium-3';
 export type PageLookup = { id: string; version: string };
@@ -465,6 +465,7 @@ export class RenderHost extends DurableObject<Env> {
           const message = JSON.parse(String(event.data)) as {
             begin: number;
             end: number;
+            // With a range, read the separately stored page entries.
             directory?: boolean;
             error?: string;
             retryable?: boolean;
@@ -475,9 +476,14 @@ export class RenderHost extends DurableObject<Env> {
               message.error,
             );
           if (message.directory && source) {
-            const file = await this.env.FILES.get(directoryKey(source)).catch(
-              () => null,
-            );
+            const { begin, end } = message;
+            const file = await (
+              end
+                ? this.env.FILES.get(pagesKey(source), {
+                    range: { offset: begin, length: end - begin },
+                  })
+                : this.env.FILES.get(directoryKey(source))
+            ).catch(() => null);
             const data = file ? await file.arrayBuffer() : new ArrayBuffer(0);
             pending = false;
             if (!ended) socket.send(data);

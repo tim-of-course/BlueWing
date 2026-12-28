@@ -75,7 +75,7 @@ bun run test:platform
 bun x --no-install tsc --noEmit -p cloud
 bun x --no-install tsc --noEmit -p cloud/client
 bun x --no-install tsc --noEmit -p cloud/renderer
-bun test cloud/tests/ledger.test.mjs cloud/tests/sign-in.test.mjs cloud/tests/renderer-busy.test.mjs
+bun test cloud/tests/ledger.test.mjs cloud/tests/sign-in.test.mjs cloud/tests/renderer-busy.test.mjs cloud/tests/pdf-index.test.mjs
 node --test cloud/renderer/test.mjs cloud/renderer/heartbeat.test.mjs cloud/scripts/rates.test.mjs
 bun run test:cloud
 ```
@@ -194,7 +194,7 @@ Replace `--loopback` with `--relay` to keep every MCP client on the public endpo
 
 ## Deploy or update
 
-The checked-in bindings target the existing pilot. Use a Workers paid account with Containers enabled, authenticated Wrangler, and a working Docker builder. For an independent installation create a new D1 database, KV namespace and **private** R2 bucket. Replace resource names and IDs in `wrangler.jsonc` and the bootstrap script as needed. Keep OAuth metadata and token material on that environment only. Configure R2 lifecycle rules to expire only `derived/` objects after three days and abort incomplete multipart uploads after seven days. Never apply the derived-object expiration to the bucket root. This rule also cleans up temporary PDF directory fragments. The optional final `.pdf.directory` object sits beside its original under the same access rules. Keep the static asset isolation headers for the browser's sparse reader.
+The checked-in bindings target the existing pilot. Use a Workers paid account with Containers enabled, authenticated Wrangler, and a working Docker builder. For an independent installation create a new D1 database, KV namespace and **private** R2 bucket. Replace resource names and IDs in `wrangler.jsonc` and the bootstrap script as needed. Keep OAuth metadata and token material on that environment only. Configure R2 lifecycle rules to expire only `derived/` objects after three days and abort incomplete multipart uploads after seven days. Never apply the derived-object expiration to the bucket root. This rule also cleans up temporary PDF directory fragments. The optional final `.pdf.directory` and `.pdf.directory-pages` objects sit beside their original under the same access rules. Keep the static asset isolation headers for the browser's sparse reader.
 
 1. Back up important projects and review migrations. Never reset a live namespace. Preserve the Durable Object class names, binding names and migration tags. Add forward-compatible migrations before a data layout change. Treat active older tabs and durable journals as existing clients.
 2. From `cloud`, run `bun x --no-install wrangler d1 migrations apply bluewing-pilot-directory --remote` when there are new migrations. Inspect the target account and database first.
