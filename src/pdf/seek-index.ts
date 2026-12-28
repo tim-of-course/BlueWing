@@ -2,15 +2,22 @@
 // only offsets. The server copies bytes from the actual multipart upload.
 export const indexBlock = 4096;
 export const indexEntry = indexBlock + 4;
-export const indexLimit = 384;
-export const indexPerPart = 32;
+export const indexLimit = 2048;
+export const indexPerPart = 256;
 export const smallFile = 4 * 1024 * 1024;
 
 export function observeDirectory(
   read: (offset: number, length: number) => Uint8Array,
 ) {
   let observed: Set<number> | undefined = new Set();
+  let opening: Set<number> | undefined;
   return {
+    // Page dictionaries can be scattered across the whole file. Prefer
+    // them to sequential xref reads, which range lookahead handles well.
+    pages() {
+      opening = observed;
+      observed = new Set();
+    },
     read: (offset: number, length: number) => {
       if (observed && length <= 128 * 1024) {
         for (
@@ -22,10 +29,22 @@ export function observeDirectory(
       }
       return read(offset, length);
     },
-    finish() {
-      const blocks = Array.from(observed ?? []).sort((a, b) => a - b);
+    finish(partSize: number) {
+      const blocks = observed ?? new Set<number>();
+      // Keep the original per-part allowance for opening the document.
+      const counts = new Map<number, number>();
+      for (const block of opening ?? []) {
+        if (blocks.size === indexLimit) break;
+        const part = Math.floor((block * indexBlock) / partSize);
+        const count = counts.get(part) ?? 0;
+        if (count < 32 && !blocks.has(block)) {
+          blocks.add(block);
+          counts.set(part, count + 1);
+        }
+      }
+      opening = undefined;
       observed = undefined;
-      return blocks;
+      return Array.from(blocks);
     },
   };
 }

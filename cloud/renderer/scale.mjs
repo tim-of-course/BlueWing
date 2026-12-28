@@ -1,5 +1,6 @@
 // Run from the repository root with bun scripts/heavy.ts -- node cloud/renderer/scale.mjs.
 import { createPdfRuntime } from '@embedpdf/engine-runtime';
+import { partSize } from '../../src/cloud/protocol.ts';
 import { customFile } from '../../src/pdf/file-access.ts';
 import {
   indexBlock,
@@ -25,17 +26,18 @@ function record(runtime) {
   );
   const doc = customFile(runtime, pdf.length, capture.read);
   assert.ok(doc);
+  capture.pages();
   const buffer = runtime.mem.alloc(48);
   for (let i = 0; i < runtime.fn.FPDF_GetPageCount(doc); i++) {
     assert.ok(runtime.fn.EPDF_GetPageBoxByIndex(doc, i, 0, buffer));
     runtime.fn.FPDF_GetPageLabel(doc, i, 0n, 0);
   }
-  const blocks = capture.finish();
+  const blocks = capture.finish(partSize);
   runtime.mem.free(buffer);
   runtime.fn.FPDF_CloseDocument(doc);
   const parts = [];
-  for (let offset = 0; offset < pdf.length; offset += 8 * 1024 * 1024) {
-    const end = Math.min(pdf.length, offset + 8 * 1024 * 1024);
+  for (let offset = 0; offset < pdf.length; offset += partSize) {
+    const end = Math.min(pdf.length, offset + partSize);
     const requested = blocks
       .filter((b) => b * indexBlock >= offset && b * indexBlock < end)
       .slice(0, indexPerPart);

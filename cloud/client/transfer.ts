@@ -9,7 +9,7 @@ import { createPdfRuntime } from '@embedpdf/engine-runtime';
 import wasmUrl from '@embedpdf/engine-runtime-wasm32/embedpdf.wasm?url';
 import { customFile } from '../../src/pdf/file-access';
 import { observeDirectory, smallFile } from '../../src/pdf/seek-index';
-import type { ProjectSync } from '../../src/cloud/protocol';
+import { partSize, type ProjectSync } from '../../src/cloud/protocol';
 import { validateProject } from '../../src/core/commands';
 import {
   collections,
@@ -40,12 +40,13 @@ async function directory(
     const map = observeDirectory(read);
     const doc = customFile(runtime, length, map.read);
     if (!doc) return [];
+    map.pages();
     const box = runtime.mem.alloc(48);
     try {
       if (box)
         for (const index of pages)
           runtime.fn.EPDF_GetPageBoxByIndex(doc, index, 0, box);
-      return map.finish();
+      return map.finish(partSize);
     } finally {
       if (box) runtime.mem.free(box);
       runtime.fn.FPDF_CloseDocument(doc);

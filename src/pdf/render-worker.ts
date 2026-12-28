@@ -1,3 +1,4 @@
+import { partSize } from '../cloud/protocol';
 import { imageDimension, PAGE_PREVIEW_DIMENSION } from './image-resolution';
 import wasmUrl from '@embedpdf/engine-runtime-wasm32/embedpdf.wasm?url';
 import { PdfiumDocument, PDFIUM_VERSION } from './pdfium-document';
@@ -159,13 +160,14 @@ async function importSheets(
   message: Extract<PdfWorkerRequest, { type: 'import' }>,
   check: () => void,
 ): Promise<void> {
+  capture?.pages();
   const sheets = await documentProxy().import(
     message.assetId,
     message.name,
     check,
   );
   check();
-  const blocks = capture?.finish();
+  const blocks = capture?.finish(partSize);
   post({
     type: 'result',
     id: message.id,
