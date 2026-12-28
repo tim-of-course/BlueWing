@@ -28,7 +28,7 @@ bluewing-cloud tools
 bluewing-cloud tools sheet_render
 bluewing-cloud call project_read
 bluewing-cloud call sheet_render --file regions.json
-bluewing-cloud wait --after 0 --seconds 60
+bluewing-cloud wait --after 0 --seconds 100
 bluewing-cloud call wingman_send --file reply.json
 bluewing-cloud logout
 ```
@@ -51,7 +51,7 @@ Tool output is JSON. Read `result` and any `additional` blocks, including unread
 
 ## Lead and workers
 
-Use a single lead to read Wingman and send replies. `wait` uses bounded server waits up to 25 seconds at a time and a total deadline of 1–300 seconds. It returns on a message, pause or timeout. Save the last processed message ID and pass it as `--after` on resume. Read through all pages using the returned `next` cursor. The wait returns only user messages and advances past the agent’s own replies. A final message read can take up to 15 seconds beyond the wait deadline. The server’s unread indicator is advisory. Avoid processing the same question twice if the agent restarts.
+Use a single lead to read Wingman and send replies. `wait` uses bounded server waits up to 25 seconds at a time and a total deadline of 1–300 seconds. It returns on a message, pause or timeout, and sleeps through project edits. Prefer `--seconds 100` while waiting: it takes about 36 turns an hour instead of 144 at the default 25, and ends inside the two minutes that Claude Code allows a command by default. Codex returns control of a long command after at most 30 seconds and can keep polling it. Use a shorter wait if your AI host stops commands sooner. A stopped wait loses nothing when it resumes from the last processed ID. Save the last processed message ID and pass it as `--after` on resume. Read through all pages using the returned `next` cursor. The wait returns only user messages and advances past the agent’s own replies. A final message read can take up to 15 seconds beyond the wait deadline. The server’s unread indicator is advisory. Avoid processing the same question twice if the agent restarts.
 
 The lead starts work using `call work_start`, then runs `worker` for each trusted subagent that needs a separate credential. Pass the returned connection ID and the assigned `workId` to that agent. Each worker must pass its own connection ID and include the workspace ID on workspace calls. Use unique queue worker names. A lead can create up to 64 active worker credentials. Workers expire after 24 hours or with their lead, whichever comes first. The worker command prints a non-secret worker ID to stderr before contacting the service. Retry with `worker --worker-id UUID` after an uncertain result. Repeat the same connect command to recover a dropped pairing response. Workers inherit project and compute restrictions and cannot use Wingman or mint other connections. They share the member’s project and draft permissions. Work allocation within that project is a coordination convention, not a workspace access boundary. Use `logout` for each worker when done. Logging out a lead removes its local worker profiles as well.
 

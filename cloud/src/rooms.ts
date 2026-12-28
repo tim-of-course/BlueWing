@@ -139,13 +139,15 @@ export class ProjectRoom extends DurableObject<Env> {
   private watchers = new Set<{
     member: string;
     messages: boolean;
+    messagesOnly: boolean;
     finish: (reason: string) => void;
   }>();
   private wake(reason: string, member?: string) {
     for (const watcher of this.watchers)
       if (
         (!member || watcher.member === member) &&
-        (reason !== 'message' || watcher.messages)
+        (reason !== 'message' || watcher.messages) &&
+        !(watcher.messagesOnly && ['revision', 'work'].includes(reason))
       )
         watcher.finish(reason);
   }
@@ -293,11 +295,12 @@ export class ProjectRoom extends DurableObject<Env> {
       workOffset?: number | undefined;
       queueView?: QueueView | undefined;
       waitForBatch?: boolean | undefined;
+      messagesOnly?: boolean | undefined;
     } = {},
   ) {
     return attempt(async () => {
       let reason = 'current';
-      const { queue, queueView, waitForBatch } = filter;
+      const { queue, queueView, waitForBatch, messagesOnly = false } = filter;
       requireThat(
         (!queueView && !waitForBatch) || queue,
         400,
@@ -308,15 +311,21 @@ export class ProjectRoom extends DurableObject<Env> {
         400,
         'Pass waitSeconds for a batch wait.',
       );
+      requireThat(
+        !waitForBatch || !messagesOnly,
+        400,
+        'Wait for a batch or for messages, not both.',
+      );
       const deadline = Date.now() + waitSeconds * 1000;
       let waited = false;
       // Do not hold the edit queue or run an interval while a caller waits.
       while (
         waitSeconds &&
-        this.ledger.revision === after &&
-        (waitForBatch ||
-          filter.afterWork === undefined ||
-          workCursor(this.ledger) === filter.afterWork) &&
+        (messagesOnly ||
+          (this.ledger.revision === after &&
+            (waitForBatch ||
+              filter.afterWork === undefined ||
+              workCursor(this.ledger) === filter.afterWork))) &&
         !paused(this.ledger, actor) &&
         !unread(this.ledger, actor)
       ) {
@@ -349,6 +358,7 @@ export class ProjectRoom extends DurableObject<Env> {
           const watch = {
             member: actor.id,
             messages: !actor.parentId,
+            messagesOnly,
             finish: (event: string) => {
               clearTimeout(timeout);
               this.watchers.delete(watch);

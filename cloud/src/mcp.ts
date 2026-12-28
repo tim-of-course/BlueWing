@@ -901,7 +901,7 @@ function createServer(
   );
   tool(
     'activity',
-    'Read claims, devices, job counts, pause status and edits. For one queue use queueView counts for progress, tickets for ready and blocked revisions. Page using nextWorkOffset as workOffset. One coordinator can pass revision as after, workCursor as afterWork and waitSeconds up to 25. Set waitForBatch to skip routine queue updates until settled, blocked or a lease is due. A live edit or message can wake it sooner.',
+    'Read claims, devices, job counts, pause status and edits. For one queue use queueView counts for progress, tickets for ready and blocked revisions. Page using nextWorkOffset as workOffset. One coordinator can pass revision as after, workCursor as afterWork and waitSeconds up to 25. Set waitForBatch to skip routine queue updates until settled, blocked or a lease is due. A live edit or message can wake it sooner. Set messagesOnly to sleep through edits and queue updates until a message, a pause or waitSeconds.',
     {
       ...project,
       after: z.int().nonnegative().optional(),
@@ -910,6 +910,7 @@ function createServer(
       workOffset: z.int().nonnegative().optional(),
       waitSeconds: z.int().min(0).max(25).optional(),
       waitForBatch: z.boolean().optional(),
+      messagesOnly: z.boolean().optional(),
       queueView: z.enum(['counts', 'tickets']).optional(),
     },
     async (args) =>
@@ -927,6 +928,7 @@ function createServer(
               afterWork: args.afterWork as number | undefined,
               workOffset: args.workOffset as number | undefined,
               waitForBatch: args.waitForBatch === true,
+              messagesOnly: args.messagesOnly === true,
               queueView: args.queueView as QueueView | undefined,
             },
           ),

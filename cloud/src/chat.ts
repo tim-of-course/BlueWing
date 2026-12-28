@@ -148,8 +148,11 @@ export function conversation(
   if (actor.kind !== 'session') {
     const user = messages.findLast((m) => m.sender === 'user');
     const cursor = prefix + 'seen:' + actor.key;
-    if (user && user.id > (ledger.kv.get<number>(cursor) ?? 0))
-      ledger.kv.put(cursor, user.id);
+    // Reading after an ID acknowledges it. Otherwise a new connection resuming
+    // from there stays unread and never sleeps in activity.
+    const seen = Math.max(user?.id ?? 0, Math.min(after, last));
+    if (seen > (ledger.kv.get<number>(cursor) ?? 0))
+      ledger.kv.put(cursor, seen);
   }
   return { messages, paused: paused(ledger, actor), last };
 }
