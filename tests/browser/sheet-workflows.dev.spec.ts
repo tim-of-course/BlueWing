@@ -162,6 +162,57 @@ test('a missing recent project and a failed PDF batch explain what happened', as
   await expect(page.locator('.sheet-row')).toHaveCount(1);
 });
 
+test('many small PDFs import in order through a few workers, up to a damaged file', async ({
+  page,
+}) => {
+  const workers: string[] = [];
+  page.on('worker', (worker) => {
+    if (worker.url().includes('render-worker')) workers.push(worker.url());
+  });
+  await page.goto('/');
+  await page
+    .getByRole('button', { name: 'Create project', exact: true })
+    .click();
+  await page.getByLabel('Project name', { exact: true }).fill('Many files');
+  await page.getByRole('button', { name: 'Save', exact: true }).click();
+  await openPanel(page, 'Sheets');
+  const choosing = page.waitForEvent('filechooser');
+  await page.getByRole('button', { name: 'Import PDF', exact: true }).click();
+  const valid = await readFile('tests/fixtures/assessment-plan.pdf');
+  const names = Array.from(
+    { length: 12 },
+    (_, index) => `A${String(101 + index)}`,
+  );
+  const pdf = (name: string, buffer: Buffer) => ({
+    name: `${name}.pdf`,
+    mimeType: 'application/pdf',
+    buffer,
+  });
+  await (
+    await choosing
+  ).setFiles([
+    ...names.map((name) => pdf(name, valid)),
+    pdf('broken', Buffer.from('not a PDF')),
+    pdf('later', valid),
+  ]);
+  await expect(page.getByRole('alert')).toContainText(
+    '12 earlier files were imported. Could not import broken.pdf',
+  );
+  const rows = page.locator('.sheet-row');
+  await expect(rows).toHaveCount(names.length);
+  for (const [index, name] of names.entries())
+    await expect(rows.nth(index)).toHaveAttribute(
+      'aria-label',
+      new RegExp(` · ${name}\\b`),
+    );
+  await expect(rows.first()).toHaveAttribute('aria-current', 'page');
+  // The opened sheet, two idle documents, and at most one more in between.
+  expect(workers.length).toBeLessThanOrEqual(5);
+  // Each file is still its own undo step.
+  await page.getByRole('button', { name: /^Undo/ }).first().click();
+  await expect(rows).toHaveCount(names.length - 1);
+});
+
 test('recent projects and header fit with long project names', async ({
   page,
 }) => {
