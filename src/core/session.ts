@@ -886,7 +886,7 @@ export class ProjectSession {
         if (record.revision <= next.revision) continue;
         if (record.revision !== next.revision + 1)
           throw new Error('Missing project revision');
-        const change = unpackRevision(record, next);
+        const change = unpackRevision(record, next.groups);
         // Share untouched records on a single commit. For longer catch-ups,
         // make one private copy rather than copying each map for every step.
         if (next === this.#project)

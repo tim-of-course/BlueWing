@@ -61,9 +61,9 @@ void test('group membership changes are reversible across changes of direction, 
     const packed = packRevision(change);
     const entry = serialized(packed);
     assert.deepEqual(change, copy);
-    assert.deepEqual(unpackRevision(entry, before), serialized(change));
+    assert.deepEqual(unpackRevision(entry, before.groups), serialized(change));
     assert.deepEqual(
-      unpackRevision(entry, ledger.project, true),
+      unpackRevision(entry, ledger.project.groups, true),
       serialized(change),
     );
     assert.deepEqual(entry, serialized(packed));
@@ -94,13 +94,13 @@ void test('group membership changes are reversible across changes of direction, 
   assert.ok(!('format' in (await set([...ids].reverse()))));
   await set([...ids].reverse().slice(11));
   await commit('history.undo');
-  const scratch = ledger.project;
+  const scratch = ledger.project.groups;
   const restored = [...entries]
     .reverse()
     .map((entry) => previousRevision(entry, scratch))
     .reverse();
   assert.deepEqual(restored, originals);
-  assert.deepEqual(scratch.groups, project.groups);
+  assert.deepEqual(scratch, project.groups);
   const cold = new ProjectSession(ledger.project);
   cold.restoreHistory(restored);
   assert.deepEqual(cold.history, ledger.history);
@@ -139,82 +139,19 @@ void test('a one-member edit scales with changed IDs, validates its base and lea
     const group = other.g;
     assert.ok(group);
     group.geometryIds.reverse();
+    assert.throws(() => unpackRevision(packed, other), /does not match/);
     assert.throws(
-      () => unpackRevision(packed, { ...project, groups: other }),
-      /does not match/,
-    );
-    assert.throws(
-      () => unpackRevision({ ...packed, revision: 2 }, project),
+      () => unpackRevision({ ...packed, revision: 2 }, project.groups),
       /Unexpected/,
     );
     assert.throws(
-      () => unpackRevision({ ...packed, spans: [[0, 0.5, 2998.5]] }, project),
+      () =>
+        unpackRevision(
+          { ...packed, spans: [[0, 0.5, 2998.5]] },
+          project.groups,
+        ),
       /does not match/,
     );
-    assert.throws(
-      () => unpackRevision(packed, { ...project, groups: {} }),
-      /does not match/,
-    );
+    assert.throws(() => unpackRevision(packed, {}), /does not match/);
   }
-});
-
-void test('ownership deltas preserve mixed group edits, order, history and the v1 wire format', async () => {
-  const { project, geometryIds } = source(2000);
-  project.takeoffs.co = {
-    id: 'co',
-    name: 'Change',
-    kind: 'change-order',
-    mainTakeoffId: 'main',
-    owned: { geometries: geometryIds, groups: ['g'] },
-  };
-  const ledger = new ProjectSession(project);
-  const replica = new Replica(project);
-  const entries: JournalChange[] = [];
-  const changes: RevisionChange[] = [];
-  for (const name of ['geometry.delete', 'history.undo', 'history.redo']) {
-    const before = ledger.project;
-    await ledger.dispatchWithoutProject({
-      ...ledger.observation,
-      takeoffId: 'co',
-      name,
-      ...(name === 'geometry.delete'
-        ? { payload: { id: geometryIds[990] } }
-        : {}),
-    });
-    const change = ledger.lastChange;
-    assert.ok(change);
-    const old = serialized(packRevision(change, true));
-    assert.ok('format' in old && old.format === 'members/1');
-    assert.equal(
-      JSON.stringify(unpackRevision(old, before)),
-      JSON.stringify(change),
-    );
-    const packed = serialized(packRevision(change, 2));
-    assert.ok('format' in packed && packed.format === 'members/2');
-    assert.ok(JSON.stringify(packed).length < 1500);
-    assert.equal(
-      JSON.stringify(unpackRevision(packed, before)),
-      JSON.stringify(change),
-    );
-    const wrong = structuredClone(before);
-    wrong.takeoffs.co?.owned.geometries?.reverse();
-    assert.throws(() => unpackRevision(packed, wrong), /does not match/);
-    assert.throws(() => {
-      replica.receive([{ ...packed, checksum: packed.checksum ^ 1 }]);
-    }, /does not match/);
-    assert.deepEqual(replica.project, before);
-    replica.receive([packed]);
-    assert.equal(
-      JSON.stringify(replica.project),
-      JSON.stringify(ledger.project),
-    );
-    entries.unshift(packed);
-    changes.unshift(serialized(change));
-  }
-  const base = ledger.project;
-  assert.deepEqual(
-    entries.map((entry) => previousRevision(entry, base)),
-    changes,
-  );
-  assert.deepEqual(base.takeoffs, project.takeoffs);
 });

@@ -1,5 +1,5 @@
 import type { HistoryItem, Changes } from '../core/session';
-import type { JournalChange } from '../core/membership-delta';
+import type { WireChange } from './ownership-delta';
 import type { CommandCall, CommandResult, Project } from '../core/types';
 
 export type Role = 'owner' | 'editor' | 'viewer';
@@ -105,7 +105,7 @@ export function emptyUsage(): Usage {
 export interface ProjectSync {
   revision: number;
   snapshot?: Project;
-  changes?: JournalChange[];
+  changes?: WireChange[];
   history: { undo: HistoryItem[]; redo: HistoryItem[] };
 }
 export interface Edit extends CommandCall {

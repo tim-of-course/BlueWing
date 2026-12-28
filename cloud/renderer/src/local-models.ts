@@ -1,5 +1,6 @@
 import { applyChanges } from '../../../src/core/session';
 import { unpackRevision } from '../../../src/core/membership-delta';
+import { expandOwnership } from '../../../src/cloud/ownership-delta';
 import type { Project } from '../../../src/core/types';
 import type { ModelUpdate } from '../../../src/cloud/jobs';
 import type { Prepared } from '../../../src/cloud/results';
@@ -100,10 +101,22 @@ export class LocalModels {
     if (delta.changes.length) {
       project = structuredClone(project);
       if (fork) project.revision = 0;
-      for (const record of delta.changes) {
+      let changes;
+      try {
+        changes = expandOwnership(delta.changes, () => project);
+      } catch (error) {
+        // Offer no base that cannot take updates. The next job sends a snapshot.
+        if (this.entries.get(base.workId) === base) {
+          this.entries.delete(base.workId);
+          this.used -= base.weight;
+          this.changed?.();
+        }
+        throw error;
+      }
+      for (const record of changes) {
         if (project.revision + 1 !== record.revision)
           throw new Error('Missing model revision');
-        const change = unpackRevision(record, project);
+        const change = unpackRevision(record, project.groups);
         applyChanges(project, change.changes, change.direction);
         project.revision = change.revision;
       }

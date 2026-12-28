@@ -36,11 +36,8 @@ interface Envelope {
   result?: { _meta?: Record<string, WireJobs>; content?: OutputBlock[] };
 }
 class Fallback extends Error {
-  constructor(
-    readonly revision: number,
-    readonly snapshot = false,
-  ) {
-    super('Retry the same revision without a model hint');
+  constructor(readonly revision: number) {
+    super('Retry the same revision in the cloud');
   }
 }
 
@@ -62,9 +59,8 @@ async function complete(
     wire.jobs.some((job) => job.projectId !== projectId)
   )
     throw new Error('Unsupported local job');
-  let prepared;
   try {
-    prepared = models.resolve(wire, base);
+    const prepared = models.resolve(wire, base);
     const result = await formatJobs(prepared, async (job) => {
       const fingerprint = cacheable(job.task)
         ? ''
@@ -107,9 +103,6 @@ async function complete(
       });
     }
     const revision = wire.update?.revision ?? wire.jobs[0]?.revision;
-    // A rejected model update needs a fresh snapshot even for device-only jobs.
-    if (!prepared && wire.update && base)
-      throw new Fallback(wire.update.revision, true);
     if (!limited && !wire.deviceOnly && revision !== undefined)
       throw new Fallback(revision);
     const failure = {
@@ -268,19 +261,15 @@ async function serve(
     )
       throw error;
     const args = call.params?.arguments;
-    if (
-      !args ||
-      typeof args !== 'object' ||
-      (!error.snapshot && args.compute === 'device')
-    )
+    if (!args || typeof args !== 'object' || args.compute === 'device')
       throw error;
-    if (!error.snapshot) args.compute = 'cloud';
+    args.compute = 'cloud';
     // The local job was already pinned by the server. A concurrent edit
     // must yield a conflict, never silently move this request to a later head.
     args[
       call.params?.name === 'work_review' ? 'expectedLiveRevision' : 'revision'
     ] = error.revision;
-    if (!error.snapshot) headers.delete('x-bluewing-local-v1');
+    headers.delete('x-bluewing-local-v1');
     headers.delete('x-bluewing-model-v1');
     await relay(JSON.stringify(call));
   }

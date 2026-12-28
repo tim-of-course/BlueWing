@@ -14,6 +14,7 @@ import { heartbeat } from './heartbeat';
 import { smallFile } from '../pdf/seek-index';
 import { assist } from './browser-compute';
 import { Conversation } from './conversation';
+import { expandOwnership } from './ownership-delta';
 import { reuseModel, type DeviceRequest, type ReuseRequest } from './jobs';
 import type {
   Directory,
@@ -37,6 +38,8 @@ class HostedSession extends ProjectSession {
   private tail = Promise.resolve();
   private loading = false;
   private pending = false;
+  /** An update did not fit this tab's copy. Replace it with a snapshot. */
+  private stale = false;
   closed = false;
   constructor(
     project: Project,
@@ -55,37 +58,23 @@ class HostedSession extends ProjectSession {
   override get history() {
     return structuredClone(this.timeline);
   }
-  private async apply(sync: ProjectSync) {
-    try {
-      this.accept(sync);
-    } catch (error) {
-      if (!sync.changes || sync.snapshot) throw error;
-      // A failed suffix is atomic. Recover the accepted head without
-      // resubmitting an edit that the server already committed.
-      const full = await api<ProjectSync>(
-        'projects/' + this.observation.projectId,
-      );
-      if (!full.snapshot || full.revision < sync.revision) throw error;
-      this.accept(full);
-    }
-  }
-  private accept(sync: ProjectSync) {
+  private apply(sync: ProjectSync) {
     if (this.closed || sync.revision < this.observation.expectedRevision)
       return;
-    if (
-      !sync.snapshot &&
-      sync.revision > this.observation.expectedRevision &&
-      sync.changes?.at(-1)?.revision !== sync.revision
-    )
-      throw new Error('Incomplete project update');
-    const previous = this.timeline;
-    this.timeline = sync.history;
+    let update;
     try {
-      this.synchronize(sync.snapshot ?? sync.changes ?? []);
-    } catch (error) {
-      this.timeline = previous;
-      throw error;
+      update =
+        sync.snapshot ??
+        expandOwnership(sync.changes ?? [], () => this.workspaceView());
+    } catch {
+      // The server already saved these edits, so do not report one as failed.
+      this.stale = true;
+      this.refresh();
+      return;
     }
+    if (sync.snapshot) this.stale = false;
+    this.timeline = sync.history;
+    this.synchronize(update);
     this.store.synced(this);
     this.store.offerModel(this);
   }
@@ -108,9 +97,9 @@ class HostedSession extends ProjectSession {
           this.pending = false;
           const { projectId, expectedRevision } = this.observation;
           const data = await api<ProjectSync>(
-            `projects/${projectId}?after=${String(expectedRevision)}`,
+            `projects/${projectId}?after=${String(this.stale ? -1 : expectedRevision)}`,
           );
-          if (!this.store.drafting()) await this.apply(data);
+          if (!this.store.drafting()) this.apply(data);
           else this.pending = true;
         }
       } catch (reason) {
@@ -153,7 +142,7 @@ class HostedSession extends ProjectSession {
         const reply = await retry(() =>
           api<Commit>('projects/' + projectId + '/edit', 'POST', edit),
         );
-        await this.apply(reply.sync);
+        this.apply(reply.sync);
         return reply.result;
       } catch (error) {
         if (error instanceof CloudError && error.status === 409) {
