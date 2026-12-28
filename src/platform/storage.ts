@@ -27,6 +27,8 @@ export type NativeInvoke = <T>(
 ) => Promise<T>;
 
 export class NativeStorage extends StagedStorage implements ProjectStorage {
+  onSheetsChanged?: (sheets: Project['sheets']) => void;
+  private generation = 0;
   get acceptsFrozenProjects() {
     return this.save === NativeStorage.prototype.save;
   }
@@ -233,16 +235,19 @@ export class NativeStorage extends StagedStorage implements ProjectStorage {
       ...this.branchWrites(branches),
     ]);
     this.discardStagedAssets();
+    if (previous.sheets !== next.sheets) this.onSheetsChanged?.(next.sheets);
   }
   async backup(path?: string): Promise<string> {
     return this.call('database_backup', { path: path ?? null });
   }
   async openAsset(id: string): Promise<AssetRange> {
+    const generation = this.generation;
     const [row] = await this.query(
       'SELECT rowid AS row_id,length(data) AS byte_length FROM assets WHERE id=?',
       [id],
     );
     if (
+      generation !== this.generation ||
       !row ||
       typeof row.row_id !== 'number' ||
       typeof row.byte_length !== 'number'
@@ -273,6 +278,7 @@ export class NativeStorage extends StagedStorage implements ProjectStorage {
     }
   }
   async close(): Promise<void> {
+    this.generation++;
     await this.call('database_close');
     this.discardStagedAssets();
   }

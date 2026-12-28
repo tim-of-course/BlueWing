@@ -26,7 +26,7 @@ import type {
 } from '../core/types';
 import { createStorage } from '../platform/storage';
 import { NativeStorage } from '../platform/storage';
-import type { AssetRange, ProjectStorage } from '../platform/storage-model';
+import type { ProjectStorage } from '../platform/storage-model';
 import type { CloudStorage } from '../cloud/storage';
 import { resolveConstruction } from '../core/applied-assemblies';
 import type { CategoryFilter } from '../core/categories';
@@ -229,7 +229,12 @@ export class Application {
             ? this.storage.openAsset(id)
             : this.storage.readAsset(id),
       this.performance,
+      this.storage instanceof NativeStorage,
     );
+    if (this.storage instanceof NativeStorage)
+      this.storage.onSheetsChanged = (sheets) => {
+        this.pdf.retainAssets(sheets);
+      };
     this.textPrefetch = new TextPrefetch((sheet, signal) =>
       this.pdf.text(sheet, signal),
     );
@@ -1491,30 +1496,16 @@ export class Application {
     const finish = this.performance.span('project.pdf.import', {
       bytes: file.nativeSource?.length ?? file.data.byteLength,
     });
+    let retained = false;
     try {
       this.check(request);
       const session = this.session;
       if (!session) throw new Error('Open a project first');
       this.storage.stageAsset({ id, ...file });
-      let source: Uint8Array | AssetRange = file.data;
-      let saved = false;
-      if (file.nativeSource && this.storage instanceof NativeStorage) {
-        const snapshot = nativeFileSource(file.nativeSource);
-        const storage = this.storage;
-        let stored: Promise<AssetRange> | undefined;
-        source = {
-          length: snapshot.length,
-          read: (offset, length) =>
-            saved
-              ? (stored ??= storage.openAsset(id)).then((asset) =>
-                  asset.read(offset, length),
-                )
-              : snapshot.read(offset, length),
-          close: async () => {
-            if (stored) await (await stored).close?.();
-          },
-        };
-      }
+      const source =
+        file.nativeSource && this.storage instanceof NativeStorage
+          ? nativeFileSource(file.nativeSource)
+          : file.data;
       const sheets = await this.pdf.import(id, file.name, source, (blocks) =>
         this.cloud?.indexAsset(id, blocks),
       );
@@ -1528,10 +1519,6 @@ export class Application {
       sheets.forEach((sheet, index) => {
         sheet.order = firstOrder + index;
       });
-      // Import has finished all snapshot reads. Keep its parsed document; any
-      // later missing ranges come from the identical committed asset. Publish
-      // happens only after dispatch saves, so viewers cannot read it too early.
-      saved = true;
       await session.dispatch({
         name: 'batch',
         payload: {
@@ -1543,13 +1530,20 @@ export class Application {
         ...this.observe(),
         origin: request.origin ?? 'cli',
       });
+      if (!(source instanceof Uint8Array)) {
+        this.pdf.keepSnapshot(id, {
+          ...source,
+          close: () => releaseNativeFile(file),
+        });
+        retained = true;
+      }
       return sheets;
     } catch (error) {
       this.storage.discardStagedAssets();
       await this.pdf.release(id).catch(() => undefined);
       throw error;
     } finally {
-      await releaseNativeFile(file);
+      if (!retained) await releaseNativeFile(file);
       finish();
     }
   }

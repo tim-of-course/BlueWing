@@ -18,11 +18,13 @@ interface LoadedDocument {
 /** PDF work is isolated from the UI; imported coordinates remain top-left viewports. */
 export class PdfDocuments {
   private readonly documents = new Map<string, LoadedDocument>();
+  private readonly snapshots = new Map<string, AssetRange>();
   constructor(
     private readonly readAsset: (
       id: string,
     ) => Promise<Uint8Array | AssetRange>,
     private readonly recorder?: PerformanceRecorder,
+    private readonly keepSnapshots = false,
   ) {}
 
   private document(id: string, source?: Uint8Array | AssetRange) {
@@ -39,10 +41,22 @@ export class PdfDocuments {
     };
     this.documents.set(id, entry);
     entry.promise = Promise.resolve().then(async () => {
-      const data = source ?? (await this.readAsset(id));
+      if (this.documents.get(id) !== entry)
+        throw new Error('PDF loading was cancelled');
+      let data = source ?? this.snapshots.get(id) ?? (await this.readAsset(id));
       if (this.documents.get(id) !== entry) {
         if (!(data instanceof Uint8Array)) await data.close?.();
         throw new Error('PDF loading was cancelled');
+      }
+      if (this.keepSnapshots && !(data instanceof Uint8Array)) {
+        if (!source) this.snapshots.set(id, data);
+        data = {
+          ...data,
+          // Eviction detaches the worker first. A fatal error invalidates its file.
+          close: async () => {
+            if (this.documents.get(id) === entry) await this.release(id);
+          },
+        };
       }
       const worker = new PdfWorkerClient(this.recorder, () => {
         this.trim();
@@ -59,7 +73,10 @@ export class PdfDocuments {
       }
     });
     void entry.promise.catch(() => {
-      if (this.documents.get(id) === entry) this.documents.delete(id);
+      if (this.documents.get(id) !== entry) return;
+      // Free spare disk space for a retry if copying the BLOB failed.
+      if (!entry.worker && this.keepSnapshots) this.trimSnapshots(0);
+      void this.release(id);
     });
     return entry;
   }
@@ -107,8 +124,36 @@ export class PdfDocuments {
     const idle = [...this.documents].filter(
       ([, value]) => !value.users && !value.worker?.busy,
     );
-    for (const [key] of idle.slice(0, Math.max(0, idle.length - 2)))
-      void this.release(key);
+    for (const [key] of idle.slice(0, Math.max(0, idle.length - 2))) {
+      this.dropWorker(key);
+      const snapshot = this.snapshots.get(key);
+      if (snapshot) this.keepSnapshot(key, snapshot);
+    }
+  }
+
+  // Desktop files outlive PDFium workers. A worker only borrows the reader.
+  keepSnapshot(id: string, snapshot: AssetRange) {
+    this.snapshots.delete(id);
+    this.snapshots.set(id, snapshot);
+    this.trimSnapshots();
+  }
+
+  // Bound additional temp space beyond the files already needed by workers.
+  private trimSnapshots(remaining = 1024 ** 3) {
+    for (const [id, snapshot] of [...this.snapshots].reverse()) {
+      if (this.documents.has(id)) continue;
+      remaining -= snapshot.length;
+      if (remaining < 0) void this.release(id);
+    }
+  }
+
+  retainAssets(sheets: Record<string, Sheet>) {
+    const used = new Set(Object.values(sheets).map((sheet) => sheet.assetId));
+    for (const id of new Set([
+      ...this.documents.keys(),
+      ...this.snapshots.keys(),
+    ]))
+      if (!used.has(id)) void this.release(id);
   }
 
   import(
@@ -254,16 +299,21 @@ export class PdfDocuments {
     }
   }
 
-  release(id: string): Promise<void> {
+  private dropWorker(id: string) {
     const entry = this.documents.get(id);
     if (entry) {
       this.documents.delete(id);
       entry.worker?.destroy();
     }
-    return Promise.resolve();
   }
-  clear(): Promise<void> {
-    for (const id of this.documents.keys()) void this.release(id);
-    return Promise.resolve();
+  async release(id: string): Promise<void> {
+    this.dropWorker(id);
+    const snapshot = this.snapshots.get(id);
+    this.snapshots.delete(id);
+    await snapshot?.close?.().catch(() => undefined);
+  }
+  async clear(): Promise<void> {
+    for (const id of this.documents.keys()) this.dropWorker(id);
+    await Promise.all([...this.snapshots.keys()].map((id) => this.release(id)));
   }
 }
