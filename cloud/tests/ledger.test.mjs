@@ -1,4 +1,4 @@
-import { test } from 'bun:test';
+import { mock, test } from 'bun:test';
 import assert from 'node:assert/strict';
 import { createProject } from '../../src/core/geometry.ts';
 import { Problem } from '../src/common.ts';
@@ -28,6 +28,11 @@ function store() {
         storage.writes++;
         rows.set(key, structuredClone(value));
       },
+      delete: (key) => rows.delete(key),
+      list: ({ prefix }) =>
+        structuredClone(
+          [...rows].filter(([key]) => key.startsWith(prefix)).sort(),
+        ),
     },
     transactionSync(perform) {
       const saved = new Map(rows);
@@ -331,4 +336,179 @@ test('later cloud pages name only the exact project the renderer was sent', asyn
   unwrap(await rename(ledger, 0, 'Changed'));
   assert.equal(await estimateReference(ledger, args), undefined);
   assert.notEqual(send(ledger), sent);
+/** Fail on the reads that only a full project load needs. */
+function withoutProject(rows, journal = false) {
+  const { get } = rows.kv;
+  rows.kv.get = (key) => {
+    assert.ok(
+      !key.startsWith('snapshot:') && (journal || !key.startsWith('edit:')),
+      'read ' + key,
+    );
+    return get(key);
+  };
+  return () => (rows.kv.get = get);
+}
+test('a cold room coordinates agents without loading the project', async () => {
+  void mock.module('cloudflare:workers', () => ({
+    DurableObject: class {
+      constructor(ctx, env) {
+        this.ctx = ctx;
+        this.env = env;
+      }
+    },
+  }));
+  globalThis.WebSocketRequestResponsePair ??= class {};
+  const { ProjectRoom } = await import('../src/rooms.ts');
+  const rows = store();
+  const checked = [];
+  const env = {
+    MEMBERSHIP_JOURNAL: 'compact',
+    DIRECTORY: {
+      prepare: () => ({
+        bind: (...values) => {
+          checked.push(values[0]);
+          return {
+            first: () => Promise.resolve({ 1: 1 }),
+            run: () => Promise.resolve(),
+          };
+        },
+      }),
+    },
+  };
+  // Every call gets a new object, as after an idle eviction.
+  const cold = (name = 'org:job') =>
+    new ProjectRoom(
+      {
+        storage: rows,
+        id: { name },
+        waitUntil() {},
+        setWebSocketAutoResponse() {},
+        getWebSockets: () => [],
+      },
+      env,
+    );
+  const agent = { ...actor, kind: 'token', key: 'key', orgId: 'org' };
+  assert.deepEqual(await cold().send(agent, 'early', { text: 'Hi' }), {
+    ok: false,
+    status: 404,
+    message: 'Project not initialized',
+    details: undefined,
+  });
+  unwrap(await cold().initialize(createProject('Job', 'job')));
+  unwrap(
+    await cold().edit(actor, {
+      expectedRevision: 0,
+      name: 'project.rename',
+      payload: { name: 'Next' },
+      operationId: 'rename',
+    }),
+  );
+  const [work] = unwrap(
+    await cold().start(
+      agent,
+      'start',
+      [{ agent: 'A', takeoffId: 'main', scope: 'Walls' }],
+      'queue',
+    ),
+  );
+  checked.length = 0;
+  const restore = withoutProject(rows);
+  assert.equal(unwrap(await cold().activity(agent, 0)).revision, 1);
+  assert.equal(unwrap(await cold().send(agent, 'chat', { text: 'Hi' })).id, 1);
+  const pull = { queue: 'queue', worker: 'one', takeNext: true };
+  assert.equal(
+    unwrap(await cold().next(agent, 'pull', pull)).assignment.id,
+    work.id,
+  );
+  const discarded = await cold().discard(agent, 'drop', work.id, 0, 0, 1);
+  assert.deepEqual(unwrap(discarded), { discarded: work.id });
+  // The room name supplies the project ID for each access check.
+  assert.deepEqual(checked, ['job', 'job', 'job']);
+  restore();
+  // Without a name the saved project still identifies itself.
+  const unnamed = cold('');
+  unnamed.ctx.id = {};
+  unwrap(await unnamed.send(agent, 'unnamed', { text: 'Hi' }));
+  assert.equal(checked.at(-1), 'job');
+});
+test('a cold sync answers recent edits from the journal alone', async () => {
+  const rows = store();
+  const live = new Ledger(rows, true);
+  const source = createProject('Sync');
+  source.sheets.plan = {
+    id: 'plan',
+    assetId: 'file',
+    name: 'Plan',
+    pageIndex: 0,
+    width: 612,
+    height: 396,
+  };
+  const geometryIds = Array.from({ length: 60 }, (_, i) => 'g' + String(i));
+  for (const id of geometryIds)
+    source.geometries[id] = {
+      id,
+      name: id,
+      sheetId: 'plan',
+      kind: 'count',
+      points: [{ x: 1, y: 1 }],
+    };
+  source.groups.all = { id: 'all', name: 'All', geometryIds };
+  live.initialize(source);
+  const edits = [
+    ['project.rename', { name: 'A' }],
+    ['group.updateMembers', { id: 'all', remove: ['g30'] }],
+    ['project.rename', { name: 'B' }],
+    ['history.undo', {}],
+    ['history.undo', {}],
+    ['history.redo', {}],
+  ];
+  for (const [i, [name, payload]] of edits.entries())
+    unwrap(
+      await live.run(() =>
+        live.edit(actor, {
+          name,
+          payload,
+          expectedRevision: i,
+          operationId: 'edit-' + String(i),
+        }),
+      ),
+    );
+  const plain = (value) => JSON.parse(JSON.stringify(value));
+  const revision = edits.length;
+  const restore = withoutProject(rows, true);
+  for (const reader of [actor, { ...actor, id: 'other' }])
+    for (let after = 0; after <= revision; after++)
+      assert.deepEqual(
+        plain(new Ledger(rows, true).sync(reader, after, true)),
+        plain(live.sync(reader, after, true)),
+      );
+  restore();
+  // An older client needs the project to expand compact groups.
+  for (const after of [-1, 0, 1, 5, revision, revision + 1])
+    assert.deepEqual(
+      plain(new Ledger(rows, true).sync(actor, after)),
+      plain(live.sync(actor, after)),
+    );
+});
+test('a cold room prepares several large bases with one journal replay', () => {
+  const rows = store();
+  const project = createProject('Large');
+  project.notes = 'x'.repeat(2_100_000);
+  rows.kv.put('snapshot:0', 6);
+  const text = JSON.stringify(project);
+  for (let i = 0; i < 6; i++)
+    rows.kv.put(
+      'snapshot:0:' + String(i),
+      text.slice(i * 400_000, (i + 1) * 400_000),
+    );
+  rows.kv.put('revision', 0);
+  const ledger = new Ledger(rows, true);
+  const first = ledger.exportBase(0);
+  const reads = rows.reads;
+  assert.equal(ledger.exportBase(0), first);
+  assert.equal(first, text);
+  assert.equal(rows.reads, reads);
+  // Loading the session afterward does not change the exported base.
+  assert.equal(ledger.session.projectName, 'Large');
+  assert.equal(ledger.exportBase(0), first);
 });
