@@ -658,7 +658,7 @@ async function nestedPageTree() {
   }
 }
 
-async function rangeFailure() {
+async function rangeFailure(once = false) {
   const source = sparsePdf();
   let failing = false,
     failures = 0,
@@ -668,6 +668,7 @@ async function rangeFailure() {
     read(offset, length) {
       if (
         failing &&
+        !(once && failures) &&
         offset <= source.contentOffset &&
         offset + length > source.contentOffset
       ) {
@@ -685,8 +686,12 @@ async function rangeFailure() {
     const [sheet] = await pdf.import('failure', 'Sparse plan.pdf', range);
     if (!sheet) throw new Error('Range PDF fixture has no page');
     failing = true;
+    let rendered: ReturnType<typeof pixels> | undefined;
     const failure = await pdf.render(sheet, 64).then(
-      () => null,
+      (canvas) => {
+        rendered = pixels(canvas);
+        return null;
+      },
       (error: unknown) =>
         error instanceof Error ? error.message : String(error),
     );
@@ -694,6 +699,7 @@ async function rangeFailure() {
     const opensBeforeRetry = opens;
     const recovered = pixels(await pdf.render(sheet, 64));
     return {
+      rendered,
       failure,
       failures,
       opens,

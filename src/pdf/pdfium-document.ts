@@ -101,6 +101,13 @@ export class PdfiumDocument {
     return result;
   }
 
+  /** False when PDFium had to rebuild a damaged file's object index. */
+  get intact(): boolean {
+    return this.runtime.fn.FPDF_DocumentHasValidCrossReferenceTable(
+      this.document,
+    );
+  }
+
   get numPages(): number {
     return this.runtime.fn.FPDF_GetPageCount(this.document);
   }
