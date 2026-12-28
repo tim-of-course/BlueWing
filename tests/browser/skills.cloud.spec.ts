@@ -1,5 +1,6 @@
 import { readFile } from 'node:fs/promises';
 import { expect, test } from '@playwright/test';
+import { accessKey } from './access-key';
 
 test('an owner imports a skill and a connected agent reads it', async ({
   page,
@@ -17,7 +18,7 @@ test('an owner imports a skill and a connected agent reads it', async ({
     )
   ).trim();
   await page.goto('/');
-  await page.getByLabel('Personal access key').fill(key);
+  await (await accessKey(page)).fill(key);
   await page.getByRole('button', { name: 'Sign in', exact: true }).click();
   await page.getByRole('button', { name: 'Settings', exact: true }).click();
   const settings = page.getByRole('dialog', { name: 'Workspace settings' });

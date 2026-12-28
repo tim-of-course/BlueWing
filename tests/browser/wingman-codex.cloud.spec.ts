@@ -1,4 +1,5 @@
 import { expect, test } from '@playwright/test';
+import { accessKey } from './access-key';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -38,9 +39,7 @@ test('a real Codex client answers a new Wingman question using only the copied p
     const key = String(baseURL).startsWith('https:')
       ? 'output/test-owner.txt'
       : 'output/local-owner.txt';
-    await page
-      .getByLabel('Personal access key')
-      .fill((await readFile(key, 'utf8')).trim());
+    await (await accessKey(page)).fill((await readFile(key, 'utf8')).trim());
     await button('Sign in').click();
     await page.getByRole('button', { name: /Start with Wingman/ }).click();
     const dialog = page.getByRole('dialog', { name: 'Set up Wingman' });

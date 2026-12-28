@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { promisify } from 'node:util';
 import { expect, test, type Page } from '@playwright/test';
+import { accessKey } from './access-key';
 import { createProject } from '../../src/core/geometry';
 import {
   projectSchemaSql,
@@ -61,10 +62,8 @@ test('signed-in editor, browser device, MCP, live sync and reopen share the same
   const errors: string[] = [];
   page.on('pageerror', (error) => errors.push(error.message));
   await page.goto('/');
-  await page
-    .getByLabel('Personal access key')
-    .fill((await readFile(path, 'utf8')).trim());
-  await page.getByRole('button', { name: 'Sign in' }).click();
+  await (await accessKey(page)).fill((await readFile(path, 'utf8')).trim());
+  await page.getByRole('button', { name: 'Sign in', exact: true }).click();
   await page
     .getByRole('button', { name: 'Create project', exact: true })
     .click();
@@ -628,7 +627,7 @@ test('signed-in editor, browser device, MCP, live sync and reopen share the same
   await expect(modal.getByText('Daily cloud limit saved.')).toBeVisible();
   await expect(limit).toHaveValue(initial);
   await modal.getByRole('button', { name: 'Sign out' }).click();
-  await expect(page.getByLabel('Personal access key')).toBeVisible();
+  await expect(await accessKey(page)).toBeVisible();
   expect(errors).toEqual([]);
 });
 
@@ -676,19 +675,19 @@ test('a multi-part desktop file retains both sheets and every PDF byte', async (
   await page.goto('/');
   if (process.env.BLUEWING_SCREENSHOTS)
     await page.screenshot({ path: 'tmp/hosted-login.png' });
-  await page
-    .getByLabel('Personal access key')
-    .fill(
-      (
-        await readFile(
-          String(baseURL).startsWith('https:')
-            ? 'output/test-owner.txt'
-            : 'output/local-owner.txt',
-          'utf8',
-        )
-      ).trim(),
-    );
-  await page.getByRole('button', { name: 'Sign in' }).click();
+  await (
+    await accessKey(page)
+  ).fill(
+    (
+      await readFile(
+        String(baseURL).startsWith('https:')
+          ? 'output/test-owner.txt'
+          : 'output/local-owner.txt',
+        'utf8',
+      )
+    ).trim(),
+  );
+  await page.getByRole('button', { name: 'Sign in', exact: true }).click();
   await page.getByRole('button', { name: 'Open project', exact: true }).click();
   const modal = page.getByRole('dialog', { name: 'Workspace settings' });
   await expect(
@@ -761,7 +760,7 @@ test('a multi-part desktop file retains both sheets and every PDF byte', async (
   if (process.env.BLUEWING_SCREENSHOTS)
     await page.screenshot({ path: 'tmp/hosted-agents.png' });
   await modal.getByRole('button', { name: 'Sign out' }).click();
-  await expect(page.getByLabel('Personal access key')).toBeVisible();
+  await expect(await accessKey(page)).toBeVisible();
 });
 
 test('the web uploader indexes only original bytes and reuses them across imports', async ({
@@ -772,10 +771,8 @@ test('the web uploader indexes only original bytes and reuses them across import
     ? 'output/test-owner.txt'
     : 'output/local-owner.txt';
   await page.goto('/');
-  await page
-    .getByLabel('Personal access key')
-    .fill((await readFile(path, 'utf8')).trim());
-  await page.getByRole('button', { name: 'Sign in' }).click();
+  await (await accessKey(page)).fill((await readFile(path, 'utf8')).trim());
+  await page.getByRole('button', { name: 'Sign in', exact: true }).click();
   const pdf = Buffer.concat([
     studioPdf(9 * 1024 * 1024),
     Buffer.from('\n% ' + crypto.randomUUID() + '\n'),
@@ -832,10 +829,8 @@ test('a lost save reply retries the same operation and catches the following edi
   const name = 'Lost reply ' + crypto.randomUUID().slice(0, 6);
   const updated = name + ' revised';
   await page.goto('/');
-  await page
-    .getByLabel('Personal access key')
-    .fill((await readFile(path, 'utf8')).trim());
-  await page.getByRole('button', { name: 'Sign in' }).click();
+  await (await accessKey(page)).fill((await readFile(path, 'utf8')).trim());
+  await page.getByRole('button', { name: 'Sign in', exact: true }).click();
   await page
     .getByRole('button', { name: 'Create project', exact: true })
     .click();
@@ -926,10 +921,8 @@ test('team storage shows stopped transfers and only discards after confirmation'
   const id = crypto.randomUUID();
   const name = 'Interrupted ' + id.slice(0, 8);
   await page.goto('/');
-  await page
-    .getByLabel('Personal access key')
-    .fill((await readFile(path, 'utf8')).trim());
-  await page.getByRole('button', { name: 'Sign in' }).click();
+  await (await accessKey(page)).fill((await readFile(path, 'utf8')).trim());
+  await page.getByRole('button', { name: 'Sign in', exact: true }).click();
   await expect(
     page.getByRole('button', { name: 'Create project', exact: true }),
   ).toBeVisible();
@@ -1002,10 +995,8 @@ test('a silent project socket reconnects and catches up without reopening the ed
     });
   });
   await page.goto('/');
-  await page
-    .getByLabel('Personal access key')
-    .fill((await readFile(path, 'utf8')).trim());
-  await page.getByRole('button', { name: 'Sign in' }).click();
+  await (await accessKey(page)).fill((await readFile(path, 'utf8')).trim());
+  await page.getByRole('button', { name: 'Sign in', exact: true }).click();
   await page
     .getByRole('button', { name: 'Create project', exact: true })
     .click();
@@ -1074,10 +1065,8 @@ test('socket handshakes alone do not reset failed sync backoff', async ({
     } else await route.continue();
   });
   await page.goto('/');
-  await page
-    .getByLabel('Personal access key')
-    .fill((await readFile(key, 'utf8')).trim());
-  await page.getByRole('button', { name: 'Sign in' }).click();
+  await (await accessKey(page)).fill((await readFile(key, 'utf8')).trim());
+  await page.getByRole('button', { name: 'Sign in', exact: true }).click();
   await page
     .getByRole('button', { name: 'Create project', exact: true })
     .click();
@@ -1108,10 +1097,8 @@ test('projects open before a slow or failed chat and never show another conversa
     ? 'output/test-owner.txt'
     : 'output/local-owner.txt';
   await page.goto('/');
-  await page
-    .getByLabel('Personal access key')
-    .fill((await readFile(key, 'utf8')).trim());
-  await page.getByRole('button', { name: 'Sign in' }).click();
+  await (await accessKey(page)).fill((await readFile(key, 'utf8')).trim());
+  await page.getByRole('button', { name: 'Sign in', exact: true }).click();
   await expect(
     page.getByRole('button', { name: 'Create project', exact: true }),
   ).toBeVisible();
