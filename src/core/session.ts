@@ -15,6 +15,7 @@ import {
   calculateSnapshot,
   freeze,
   changesCalculation,
+  sameCalculationInput,
   type CalculationSnapshot,
 } from './calculation-state';
 import {
@@ -91,6 +92,13 @@ interface HistoryEntry extends Changes {
   label: string;
   origin: string;
   calculationChanged: boolean;
+}
+/** Finished results for the project on the other side of one history entry. */
+interface KeptCalculations {
+  entry: Changes;
+  project: Project;
+  main: CalculationSnapshot | undefined;
+  takeoffs: Map<string, CalculationSnapshot>;
 }
 /** The state at `revision` came from applying `changes` toward `direction`. */
 export interface RevisionChange {
@@ -776,6 +784,8 @@ export class ProjectSession {
   #project: Project;
   #calculation: CalculationSnapshot | undefined;
   #takeoffCalculations = new Map<string, CalculationSnapshot>();
+  /** Results are large, so only the latest calculation change keeps its other side. */
+  #kept: KeptCalculations | undefined;
   #queue: Promise<void> = Promise.resolve();
   #undo: HistoryEntry[] = [];
   #redo: HistoryEntry[] = [];
@@ -910,6 +920,7 @@ export class ProjectSession {
     this.#project = next;
     this.#calculation = undefined;
     this.#takeoffCalculations.clear();
+    this.#kept = undefined;
     this.#publish();
   }
 
@@ -1480,7 +1491,15 @@ export class ProjectSession {
       Object.keys(this.#project.takeoffs).length === 1,
     );
     validateProject(next);
-    await this.#save(next, entry, entry.calculationChanged);
+    const kept = this.#kept;
+    const reused =
+      entry.calculationChanged &&
+      kept?.entry === entry &&
+      sameCalculationInput(kept.project, next)
+        ? kept
+        : undefined;
+    await this.#save(next, entry, entry.calculationChanged, reused?.main);
+    if (reused) this.#takeoffCalculations = reused.takeoffs;
     source.pop();
     destination.push(entry);
     this.#log(entry, undo ? 'undo' : 'redo');
@@ -1529,9 +1548,17 @@ export class ProjectSession {
       }
     }
     if (next.geometries !== this.#project.geometries) rememberGeometry(next);
-    this.#project = next;
     // A reader may have warmed the accepted cache while persistence was pending.
-    if (calculationChanged) this.#takeoffCalculations.clear();
+    if (calculationChanged) {
+      const main = this.#calculation;
+      const takeoffs = this.#takeoffCalculations;
+      this.#kept =
+        changes && (main || takeoffs.size)
+          ? { entry: changes, project: this.#project, main, takeoffs }
+          : undefined;
+      this.#takeoffCalculations = new Map();
+    }
+    this.#project = next;
     this.#calculation = calculationChanged
       ? calculation
       : (this.#calculation ?? calculation);
