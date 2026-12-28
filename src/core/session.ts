@@ -891,12 +891,15 @@ export class ProjectSession {
   /** Apply authoritative commits in order. An older tab can catch up with a snapshot. */
   protected synchronize(update: Project | JournalChange[]): void {
     let next = this.#project;
+    let invalidate = !Array.isArray(update);
     if (Array.isArray(update)) {
       for (const [index, record] of update.entries()) {
         if (record.revision <= next.revision) continue;
         if (record.revision !== next.revision + 1)
           throw new Error('Missing project revision');
         const change = unpackRevision(record, next.groups);
+        // Older journals may omit the flag. Only explicit false permits reuse.
+        invalidate ||= !Object.is(change.changes.calculationChanged, false);
         // Share untouched records on a single commit. For longer catch-ups,
         // make one private copy rather than copying each map for every step.
         if (next === this.#project)
@@ -918,9 +921,11 @@ export class ProjectSession {
     // Hosted commits bypass #save. Keep their accepted UI views immutable too.
     freeze(next);
     this.#project = next;
-    this.#calculation = undefined;
-    this.#takeoffCalculations.clear();
-    this.#kept = undefined;
+    if (invalidate) {
+      this.#calculation = undefined;
+      this.#takeoffCalculations.clear();
+      this.#kept = undefined;
+    }
     this.#publish();
   }
 
