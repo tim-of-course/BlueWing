@@ -1,12 +1,15 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { execute } from '../../src/cloud/browser-compute';
-import type { SheetTask } from '../../src/cloud/jobs';
+import { closeCalculator, execute } from '../../src/cloud/browser-compute';
+import { calculate } from '../../src/cloud/calculate';
+import type { ModelTask, SheetTask } from '../../src/cloud/jobs';
+import type { Project } from '../../src/core/types';
 import { PdfDocuments } from '../../src/pdf/documents';
 import type {
   PdfWorkerRequest,
   PdfWorkerResponse,
 } from '../../src/pdf/worker-protocol';
+import { fixture as quantityProject } from '../fixtures/quantity-project';
 
 const title: SheetTask = {
   kind: 'text',
@@ -109,5 +112,115 @@ void test('closing the project discards a PDF an abandoned job left loading', as
     arrive(new Uint8Array(4));
     await settle();
     assert.equal(PdfWorker.all.length, 0);
+  });
+});
+
+/** The real calculation worker, counting starts and project copies. */
+class ModelWorker extends Worker {
+  static started = 0;
+  static stopped = 0;
+  static projects = 0;
+  constructor(url: string | URL, options?: WorkerOptions) {
+    super(url, options);
+    ModelWorker.started++;
+  }
+  override postMessage(message: { project?: string }) {
+    if (message.project !== undefined) ModelWorker.projects++;
+    super.postMessage(message);
+  }
+  override terminate() {
+    ModelWorker.stopped++;
+    super.terminate();
+  }
+}
+const counts = () => [
+  ModelWorker.started,
+  ModelWorker.stopped,
+  ModelWorker.projects,
+];
+const noPdf = new PdfDocuments(() => Promise.reject(new Error('No PDF')));
+const estimate = (
+  project: Project,
+  offset = 0,
+  changes: Partial<ModelTask> = {},
+): ModelTask => ({
+  kind: 'calculate',
+  project,
+  takeoffId: 'main',
+  command: { name: 'totals', payload: {} },
+  offset,
+  limit: 1,
+  ...changes,
+});
+const answer = async (task: ModelTask, signal = new AbortController().signal) =>
+  new TextDecoder().decode(await execute(noPdf, task, signal));
+const fresh = async (task: ModelTask) => JSON.stringify(await calculate(task));
+
+void test('estimate pages share one worker but never another draft or takeoff', async () => {
+  await withWorker(ModelWorker, async () => {
+    ModelWorker.started = ModelWorker.stopped = ModelWorker.projects = 0;
+    const project = quantityProject();
+    // Same project and revision, different content: two drafts in parallel.
+    const draft = structuredClone(project);
+    const output = draft.recipes.tee?.outputs[0];
+    assert.ok(output);
+    output.formula = '80';
+    draft.takeoffs.option = {
+      id: 'option',
+      name: 'Option',
+      kind: 'phase',
+      owned: {},
+    };
+    const option = { takeoffId: 'option' };
+    try {
+      for (const task of [
+        estimate(project),
+        estimate(project, 1),
+        estimate(structuredClone(project)),
+      ])
+        assert.equal(await answer(task), await fresh(task));
+      assert.deepEqual(counts(), [1, 0, 1]);
+      assert.notEqual(
+        await fresh(estimate(project)),
+        await fresh(estimate(draft)),
+      );
+      for (const task of [
+        estimate(draft),
+        estimate(project),
+        estimate(draft),
+        estimate(draft, 0, option),
+        estimate(draft),
+      ])
+        assert.equal(await answer(task), await fresh(task));
+      assert.deepEqual(counts(), [1, 0, 4]);
+      // Overlapping jobs never share a worker. Only one stays afterwards.
+      const pair = [estimate(project), estimate(draft)];
+      assert.deepEqual(
+        await Promise.all(pair.map((task) => answer(task))),
+        await Promise.all(pair.map(fresh)),
+      );
+      assert.deepEqual(counts().slice(0, 2), [2, 1]);
+    } finally {
+      closeCalculator();
+    }
+    assert.deepEqual(counts().slice(0, 2), [2, 2]);
+  });
+});
+
+void test('an aborted, failed or closed calculation ends its worker', async () => {
+  await withWorker(ModelWorker, async () => {
+    ModelWorker.started = ModelWorker.stopped = ModelWorker.projects = 0;
+    const task = estimate(quantityProject());
+    const abort = new AbortController();
+    const stopped = answer(task, abort.signal);
+    abort.abort();
+    await assert.rejects(stopped);
+    assert.deepEqual(counts().slice(0, 2), [1, 1]);
+    await assert.rejects(answer({ ...task, takeoffId: 'missing' }));
+    assert.deepEqual(counts().slice(0, 2), [2, 2]);
+    const closing = answer(task);
+    closeCalculator();
+    assert.equal(await closing, await fresh(task));
+    assert.deepEqual(counts().slice(0, 2), [3, 3]);
   });
 });

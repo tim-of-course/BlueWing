@@ -12,9 +12,13 @@ import { api, CloudError, request, retry } from './api';
 import { uploadSource } from './upload';
 import { heartbeat } from './heartbeat';
 import { smallFile } from '../pdf/seek-index';
-import { assist } from './browser-compute';
+import {
+  assist,
+  closeCalculator,
+  type SerializedRequest,
+} from './browser-compute';
 import { Conversation } from './conversation';
-import { reuseModel, type DeviceRequest, type ReuseRequest } from './jobs';
+import type { DeviceRequest, ReuseRequest } from './jobs';
 import type {
   Directory,
   EditResult,
@@ -37,6 +41,7 @@ class HostedSession extends ProjectSession {
   private tail = Promise.resolve();
   private loading = false;
   private pending = false;
+  private serialized: { revision: number; text: string } | undefined;
   closed = false;
   constructor(
     project: Project,
@@ -62,6 +67,14 @@ class HostedSession extends ProjectSession {
     this.synchronize(sync.snapshot ?? sync.changes ?? []);
     this.store.synced(this);
     this.store.offerModel(this);
+  }
+  /** Each page of an estimate asks for this. Only the server's commits, which
+   * always raise the revision, can change a hosted project. */
+  override serializeProject() {
+    const revision = this.observation.expectedRevision;
+    if (this.serialized?.revision !== revision)
+      this.serialized = { revision, text: super.serializeProject() };
+    return this.serialized.text;
   }
   private queue<T>(operation: () => Promise<T>) {
     const result = this.tail.then(operation);
@@ -395,7 +408,7 @@ export class CloudStorage implements ProjectStorage {
       this.monitor?.received();
       if (typeof event.data !== 'string' || event.data === 'pong') return;
       let message = JSON.parse(event.data) as
-        LiveNotice | DeviceRequest | ReuseRequest;
+        LiveNotice | DeviceRequest | ReuseRequest | SerializedRequest;
       if (message.kind === 'model') {
         const head = this.current?.observation;
         if (
@@ -408,7 +421,13 @@ export class CloudStorage implements ProjectStorage {
           this.offerModel();
           return;
         }
-        message = reuseModel(message, this.current.project);
+        const { jobId, job } = message;
+        const project = this.current.serializeProject();
+        message = {
+          kind: 'compute',
+          jobId,
+          job: { ...job, task: { ...job.task, project } },
+        };
       }
       if (message.kind === 'compute') {
         if (this.device && this.pdf && this.projectId)
@@ -561,6 +580,7 @@ export class CloudStorage implements ProjectStorage {
     this.projectId = null;
     this.initial = undefined;
     this.pdf = undefined;
+    closeCalculator();
     this.disconnect();
     this.discardStagedAssets();
     this.status = 'Cloud';

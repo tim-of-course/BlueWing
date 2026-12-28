@@ -1,25 +1,65 @@
 import { paintOverlay } from '../components/canvas/overlay';
 import type { PdfDocuments } from '../pdf/documents';
-import { frame, type ComputeTask, type DeviceRequest } from './jobs';
+import {
+  frame,
+  type ComputeTask,
+  type DeviceRequest,
+  type ModelTask,
+  type ReuseRequest,
+} from './jobs';
 import { labelSurvey } from './survey';
 import { fitJpeg } from './jpeg';
+import type { ModelRequest } from './model-worker';
 
 function bytes(data: unknown) {
   return new TextEncoder().encode(JSON.stringify(data));
 }
 
-export async function execute(
-  pdf: PdfDocuments,
-  task: ComputeTask,
+/** A project's exact text can stand in for the project. */
+type SerializedModelTask = Omit<ModelTask, 'project'> & { project: string };
+
+// The next page of an estimate usually follows within seconds. Keep one worker
+// with its latest calculation. A job takes the worker out while it runs, and
+// only a finished job returns it, so a reply can never reach another job.
+interface Calculator {
+  worker: Worker;
+  project: string;
+}
+let spare: Calculator | undefined;
+let expiry: ReturnType<typeof setTimeout> | undefined;
+let closings = 0;
+
+function discard() {
+  clearTimeout(expiry);
+  spare?.worker.terminate();
+  spare = undefined;
+}
+/** Also stops a running job from keeping the closed project's worker. */
+export function closeCalculator() {
+  closings++;
+  discard();
+}
+
+async function calculate(
+  { project, ...task }: ModelTask | SerializedModelTask,
   signal: AbortSignal,
 ) {
-  if (task.kind === 'calculate') {
-    const worker = new Worker(new URL('./model-worker.ts', import.meta.url), {
+  const opened = closings;
+  // Compare the content itself. Every draft restarts its revisions at zero.
+  const text = typeof project === 'string' ? project : JSON.stringify(project);
+  const { worker, project: held } = spare ?? {
+    worker: new Worker(new URL('./model-worker.ts', import.meta.url), {
       type: 'module',
-    });
-    try {
-      return await new Promise<Uint8Array<ArrayBuffer>>((resolve, reject) => {
-        const fail = () => {
+    }),
+    project: undefined,
+  };
+  spare = undefined;
+  clearTimeout(expiry);
+  let fail = () => {};
+  try {
+    const output = await new Promise<Uint8Array<ArrayBuffer>>(
+      (resolve, reject) => {
+        fail = () => {
           reject(new Error('Calculation unavailable'));
         };
         worker.onmessage = (
@@ -35,12 +75,32 @@ export async function execute(
         };
         worker.onerror = fail;
         signal.addEventListener('abort', fail, { once: true });
-        worker.postMessage(task);
-      });
-    } finally {
-      worker.terminate();
-    }
+        worker.postMessage({
+          task,
+          ...(held === text ? {} : { project: text }),
+        } satisfies ModelRequest);
+      },
+    );
+    if (opened === closings) {
+      discard();
+      spare = { worker, project: text };
+      expiry = setTimeout(discard, 60_000);
+    } else worker.terminate();
+    return output;
+  } catch (error) {
+    worker.terminate();
+    throw error;
+  } finally {
+    signal.removeEventListener('abort', fail);
   }
+}
+
+export async function execute(
+  pdf: PdfDocuments,
+  task: ComputeTask | SerializedModelTask,
+  signal: AbortSignal,
+) {
+  if (task.kind === 'calculate') return calculate(task, signal);
   const { sheet, bounds, dimension } = task;
   const read = <T>(id: string, job: () => Promise<T>) => {
     signal.throwIfAborted();
@@ -131,11 +191,14 @@ export async function execute(
     ? encode(width, height)
     : fitJpeg(canvas, task.maxImageBytes, encode);
 }
+export type SerializedRequest = Pick<DeviceRequest, 'kind' | 'jobId'> & {
+  job: ReuseRequest['job'] & { task: SerializedModelTask };
+};
 export async function assist(
   pdf: PdfDocuments,
   projectId: string,
   socket: WebSocket,
-  request: DeviceRequest,
+  request: DeviceRequest | SerializedRequest,
 ) {
   const { jobId, job } = request;
   const abort = new AbortController();
