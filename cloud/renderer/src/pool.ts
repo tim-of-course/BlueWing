@@ -21,10 +21,12 @@ interface Item {
   resolve: (bytes: Uint8Array) => void;
   reject: (e: Error) => void;
   queuedAt: number;
+  passed: number;
 }
 interface Slot {
   worker: Worker;
   key: string;
+  size: number;
   models: string[];
   busy: boolean;
   last: number;
@@ -36,6 +38,14 @@ export type Reply =
 
 // A saturated pool can recover without changing the drawing or the crop.
 export class RendererBusy extends Error {}
+
+// Later requests that can start before any one request.
+const maxPasses = 16;
+const largeFile = 128 * 1024 * 1024;
+const opened = (slot: Slot, { task, key }: Item) =>
+  task.kind === 'calculate'
+    ? slot.models.includes(task.model)
+    : slot.key === key;
 
 export class Pool {
   private readonly reads = new SourceReads();
@@ -73,6 +83,7 @@ export class Pool {
         resolve,
         reject,
         queuedAt: Date.now(),
+        passed: 0,
       });
       this.pump();
     });
@@ -83,11 +94,12 @@ export class Pool {
   }
   private pump() {
     while (this.queue.length) {
-      const oldest = this.queue[0];
+      const blocked = this.slots.some((s) => s.busy && s.size > largeFile);
+      const ready = this.queue.filter((q) => !blocked || q.size <= largeFile);
+      const oldest = ready[0];
       if (!oldest) return;
-      const age = Date.now() - oldest.queuedAt;
-      if (age > 45_000) {
-        this.queue.shift();
+      if (Date.now() - oldest.queuedAt > 45_000) {
+        this.queue.splice(this.queue.indexOf(oldest), 1);
         oldest.reject(
           new RendererBusy('Renderer queue expired. Retry shortly.'),
         );
@@ -95,14 +107,16 @@ export class Pool {
       }
       const idle = this.slots.filter((s) => !s.busy);
       if (!idle.length && this.slots.length >= this.capacity) return;
-      const warm = ({ task, key }: Item) =>
-        idle.find((s) =>
-          task.kind === 'calculate'
-            ? s.models.includes(task.model)
-            : s.key === key,
-        );
-      // Give the next free thread to the oldest request after ten seconds.
-      const item = (age < 10_000 && this.queue.find(warm)) || oldest;
+      const warm = (item: Item) => idle.find((s) => opened(s, item));
+      // Prefer work a free thread already has open. Stop at a request that
+      // has been passed often enough, so nothing waits long for its turn.
+      // Moving work off a busy thread repeats it, so that takes twice as long.
+      const last = ready.findIndex((q) => q.passed >= maxPasses);
+      const found = ready.findIndex(warm);
+      const next = found < 0 || (last >= 0 && found > last) ? 0 : found;
+      const item = ready[next] ?? oldest;
+      for (const older of ready.slice(0, next))
+        older.passed += this.slots.some((s) => opened(s, older)) ? 0.5 : 1;
       let slot = warm(item);
       // PDFium keeps a bounded range cache even on very large plans.
       // Zero-byte jobs never open a source. They can borrow any idle thread
@@ -115,8 +129,12 @@ export class Pool {
         this.remove(victim);
       }
       if (!slot) {
+        if (item.size > largeFile)
+          for (const other of idle)
+            if (other.size > largeFile) this.remove(other);
         slot = {
           key: item.key,
+          size: item.size,
           models: [],
           worker: new Worker(new URL('./engine.mjs', import.meta.url)),
           busy: false,

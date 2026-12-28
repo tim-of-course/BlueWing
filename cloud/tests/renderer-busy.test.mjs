@@ -1,6 +1,10 @@
 import { test } from 'bun:test';
 import assert from 'node:assert/strict';
 import { Pool, RendererBusy } from '../renderer/src/pool.ts';
+import { Models } from '../renderer/src/models.ts';
+import { createProject } from '../../src/core/geometry.ts';
+import { createLibrary } from '../../src/core/assemblies.ts';
+import { populate } from './wall-model.mjs';
 
 test('renderer saturation and queue expiry are retryable without starting another thread', async () => {
   // Zero slots make the queue deterministic. No PDF, worker or real wait.
@@ -20,28 +24,52 @@ test('renderer saturation and queue expiry are retryable without starting anothe
   assert.equal(pool.slots.length, 0);
 });
 
-test('a second large plan can pass a queued calculation only for ten seconds', () => {
-  const size = 300 * 1024 * 1024;
-  for (const aged of [false, true]) {
-    const pool = new Pool(2);
-    const slot = { key: 'plan', busy: true, models: [] };
-    pool.slots.push({ key: 'other', size, busy: true, models: [] }, slot);
-    const started = [];
-    pool.start = (worker, item) => {
-      worker.busy = true;
-      started.push(item.key);
-    };
-    void pool.run('model', 0, {
-      kind: 'calculate',
-      takeoffId: 'main',
-      project: {},
-    });
-    if (aged) pool.queue[0].queuedAt -= 10000;
-    void pool.run('plan', size, { kind: 'text' });
+test('sixteen later warm requests can pass a cold one, and the seventeenth waits', () => {
+  const pool = new Pool(1);
+  const slot = { key: 'plan', size: 1, busy: true, models: [] };
+  pool.slots.push(slot);
+  const started = [];
+  pool.start = (worker, item) => {
+    worker.busy = true;
+    started.push(item.key);
+  };
+  void pool.run('model', 0, { kind: 'calculate', takeoffId: 'a', project: {} });
+  for (let i = 0; i < 20; i++) void pool.run('plan', 1, { kind: 'text' });
+  while (pool.queue.length) {
     slot.busy = false;
     pool.pump();
-    assert.deepEqual(started, [aged ? 'model' : 'plan']);
   }
+  assert.equal(started.indexOf('model'), 16);
+  assert.equal(started.length, 21);
+});
+
+test('a second very large plan waits while other work uses the free thread', () => {
+  const pool = new Pool(2);
+  const size = 300 * 1024 * 1024;
+  const other = { key: 'other', size: 0, busy: false, models: [] };
+  pool.slots.push({ key: 'plan', size, busy: true, models: [] }, other);
+  const started = [];
+  pool.start = (slot, item) => {
+    slot.busy = true;
+    started.push(item.key);
+  };
+  void pool.run('second', size, { kind: 'text' });
+  void pool.run('other', 1, { kind: 'text' });
+  assert.deepEqual(started, ['other']);
+  assert.equal(pool.queue[0].key, 'second');
+});
+
+test('kept calculations are limited by their pieces, and the latest always stays', () => {
+  const project = createProject('Steel');
+  populate(project, 'source', createLibrary(), 3000, 484);
+  const text = JSON.stringify(project);
+  const models = new Models();
+  const open = (model) =>
+    models.open({ model, project: text, takeoffId: 'main' });
+  const first = open('0');
+  assert.equal(open('0'), first);
+  for (const id of ['1', '2', '3']) open(id);
+  assert.deepEqual(models.ids, ['1', '2', '3']);
 });
 
 test('model affinity distinguishes same-revision drafts and takeoffs on PDF workers', () => {

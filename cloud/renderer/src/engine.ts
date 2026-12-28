@@ -1,11 +1,11 @@
 import { parentPort } from 'node:worker_threads';
 import type { Work } from './pool';
-import { ProjectSession } from '../../../src/core/session';
+import { Models } from './models';
 import { createCanvas, ImageData, Path2D } from '@napi-rs/canvas';
 import { PdfiumDocument } from '../../../src/pdf/pdfium-document';
 import { openFile } from '../../../src/pdf/random-file';
 import { paintOverlay } from '../../../src/components/canvas/overlay';
-import { frame, type ModelTask } from '../../../src/cloud/jobs';
+import { frame } from '../../../src/cloud/jobs';
 import { calculate } from '../../../src/cloud/calculate';
 import { labelSurvey } from '../../../src/cloud/survey';
 import { fitJpeg } from '../../../src/cloud/jpeg';
@@ -39,30 +39,9 @@ async function open(size: number) {
   );
   return document;
 }
-// Model pages, totals and diagnostics reuse the same immutable calculation.
-// Project ID and revision alone cannot distinguish parallel draft workspaces.
-const budget = 8 * 1024 * 1024;
-const models = new Map<
-  string,
-  { project: ModelTask['project']; session: ProjectSession; bytes: number }
->();
+const models = new Models();
 async function report(work: Extract<Work, { kind: 'calculate' }>) {
-  const key = work.model;
-  let model = models.get(key);
-  models.delete(key);
-  if (!model) {
-    const bytes = Buffer.byteLength(work.project);
-    let total = bytes;
-    for (const entry of models.values()) total += entry.bytes;
-    for (const [id, entry] of models) {
-      if (models.size < 8 && total <= budget) break;
-      models.delete(id);
-      total -= entry.bytes;
-    }
-    const project = JSON.parse(work.project) as ModelTask['project'];
-    model = { project, session: new ProjectSession(project), bytes };
-  }
-  if (model.bytes <= budget) models.set(key, model);
+  const model = models.open(work);
   const task = { ...work, project: model.project };
   if (task.render)
     return renderModel(
@@ -158,7 +137,7 @@ port.on(
     void perform(message.task, message.size).then(
       (data) => {
         const bytes = Uint8Array.from(data);
-        port.postMessage({ bytes, models: [...models.keys()] }, [bytes.buffer]);
+        port.postMessage({ bytes, models: models.ids }, [bytes.buffer]);
       },
       (error: unknown) => {
         port.postMessage({
