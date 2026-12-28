@@ -336,6 +336,8 @@ test('later cloud pages name only the exact project the renderer was sent', asyn
   unwrap(await rename(ledger, 0, 'Changed'));
   assert.equal(await estimateReference(ledger, args), undefined);
   assert.notEqual(send(ledger), sent);
+});
+
 /** Fail on the reads that only a full project load needs. */
 function withoutProject(rows, journal = false) {
   const { get } = rows.kv;
@@ -511,4 +513,56 @@ test('a cold room prepares several large bases with one journal replay', () => {
   // Loading the session afterward does not change the exported base.
   assert.equal(ledger.session.projectName, 'Large');
   assert.equal(ledger.exportBase(0), first);
+});
+test('ownership deltas are sent to version 2 readers and never saved', async () => {
+  const project = createProject('owned');
+  project.sheets.s = {
+    id: 's',
+    name: 'Plan',
+    assetId: 'asset',
+    pageIndex: 0,
+    width: 612,
+    height: 396,
+  };
+  const ids = Array.from({ length: 200 }, (_, i) => 'trace-' + String(i));
+  for (const id of ids)
+    project.geometries[id] = {
+      id,
+      name: 'Count',
+      kind: 'count',
+      sheetId: 's',
+      points: [{ x: 1, y: 1 }],
+    };
+  project.takeoffs.co = {
+    id: 'co',
+    name: 'Change',
+    kind: 'change-order',
+    mainTakeoffId: 'main',
+    owned: { geometries: ids, groups: [], recipes: [], assignments: [] },
+  };
+  const storage = store();
+  const ledger = new Ledger(storage, true);
+  ledger.initialize(project);
+  unwrap(
+    await ledger.run(() =>
+      ledger.edit(actor, {
+        expectedRevision: 0,
+        name: 'geometry.delete',
+        takeoffId: 'co',
+        payload: { id: ids[50] },
+        operationId: 'delete-one',
+      }),
+    ),
+  );
+  const saved = storage.rows.get('edit:1');
+  assert.equal(saved, JSON.stringify(ledger.session.lastChange));
+  const send = (version) => ledger.sync(actor, 0, version).changes;
+  assert.equal(
+    JSON.stringify(send(false)),
+    JSON.stringify([JSON.parse(saved)]),
+  );
+  assert.equal(JSON.stringify(send(true)), JSON.stringify(send(false)));
+  assert.equal(send(2)[0].format, 'members/2');
+  assert.equal(ledger.modelChanges(0, 2)[0].format, 'members/2');
+  assert.ok(!('format' in ledger.modelChanges(0, true)[0]));
 });

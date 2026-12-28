@@ -84,7 +84,10 @@ async function api(request: Request, env: Env, url: URL) {
   if (path === '/api/version' && method === 'GET') return json({ apiVersion });
   const match = /^\/api\/projects\/([^/]+)(?:\/(.*))?$/.exec(path);
   const action = match?.[2] ?? '';
-  const compact = request.headers.get('x-bluewing-members-v1') === '1';
+  const compact =
+    request.headers.get('x-bluewing-members-v2') === '1'
+      ? (2 as const)
+      : request.headers.get('x-bluewing-members-v1') === '1';
   if (device)
     requireThat(
       match &&

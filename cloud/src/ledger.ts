@@ -1,4 +1,9 @@
 import { indexChanges } from '../../src/cloud/change-index';
+import {
+  packOwnership,
+  type DeltaVersion,
+  type WireChange,
+} from '../../src/cloud/ownership-delta';
 import { commandRegistry } from '../../src/core/commands';
 import {
   packRevision,
@@ -344,9 +349,16 @@ export class Ledger {
     this.sizes = [];
     this.active = session;
   }
-  private changes(after: number, compact: boolean): JournalChange[] {
+  private changes(after: number, compact: DeltaVersion): WireChange[] {
     const updates = this.session.changesSince(after);
-    return compact ? updates.map((entry) => packRevision(entry)) : updates;
+    return this.pack(updates, compact);
+  }
+  private pack(updates: JournalChange[], compact: DeltaVersion): WireChange[] {
+    if (!compact) return updates;
+    const packed = updates.map((entry) =>
+      'format' in entry ? entry : packRevision(entry),
+    );
+    return compact === 2 ? packed.map(packOwnership) : packed;
   }
   get canShareView() {
     if (this.pinned) return false;
@@ -381,7 +393,7 @@ export class Ledger {
   }
   // A helper which already has this head needs only the accepted suffix.
   // Never serve an unbounded history scan on behalf of a cache hint.
-  modelChanges(after: number, compact = false) {
+  modelChanges(after: number, compact: DeltaVersion = false) {
     const revision = this.session.observation.expectedRevision;
     const count = revision - after;
     if (count === 0) return [];
@@ -464,7 +476,11 @@ export class Ledger {
     }
     return { entries, sizes };
   }
-  sync(actor: Actor, after: number, compact = false): ProjectSync {
+  sync(
+    actor: Actor,
+    after: number,
+    compact: DeltaVersion = false,
+  ): ProjectSync {
     const revision = this.head;
     const own = ({ undo, redo }: ProjectSession['history']) => ({
       undo: undo.at(-1)?.origin === actor.id ? undo : [],
@@ -481,11 +497,7 @@ export class Ledger {
       if (compact || !recent.some((entry) => 'format' in entry))
         return {
           revision,
-          changes: compact
-            ? recent.map((entry) =>
-                'format' in entry ? entry : packRevision(entry),
-              )
-            : recent,
+          changes: this.pack(recent, compact),
           history: own(
             historyStacks(
               stored.entries.map((stored) => {

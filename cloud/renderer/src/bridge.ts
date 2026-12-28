@@ -197,6 +197,7 @@ async function serve(
     'x-bluewing-search-v1': '1',
     'x-bluewing-survey-v1': '1',
     'x-bluewing-members-v1': '1',
+    'x-bluewing-members-v2': '1',
     'x-bluewing-claims-v1': '1',
     'x-bluewing-fit-v1': '1',
   });

@@ -25,6 +25,7 @@ import {
   type SerializedRequest,
 } from './browser-compute';
 import { Conversation } from './conversation';
+import { expandOwnership } from './ownership-delta';
 import type { DeviceRequest, ReuseRequest } from './jobs';
 import type {
   Directory,
@@ -49,6 +50,8 @@ class HostedSession extends ProjectSession {
   private loading = false;
   private pending = false;
   private serialized: { revision: number; text: string } | undefined;
+  /** An update did not fit this tab's copy. Replace it with a snapshot. */
+  private stale = false;
   closed = false;
   constructor(
     project: Project,
@@ -70,8 +73,20 @@ class HostedSession extends ProjectSession {
   private apply(sync: ProjectSync) {
     if (this.closed || sync.revision < this.observation.expectedRevision)
       return;
+    let update;
+    try {
+      update =
+        sync.snapshot ??
+        expandOwnership(sync.changes ?? [], () => this.workspaceView());
+    } catch {
+      // The server already saved these edits, so do not report one as failed.
+      this.stale = true;
+      this.refresh();
+      return;
+    }
+    if (sync.snapshot) this.stale = false;
     this.timeline = sync.history;
-    this.synchronize(sync.snapshot ?? sync.changes ?? []);
+    this.synchronize(update);
     this.store.synced(this);
     this.store.offerModel(this);
   }
@@ -94,7 +109,7 @@ class HostedSession extends ProjectSession {
   private latest() {
     const { projectId, expectedRevision } = this.observation;
     return api<ProjectSync>(
-      `projects/${projectId}?after=${String(expectedRevision)}`,
+      `projects/${projectId}?after=${String(this.stale ? -1 : expectedRevision)}`,
     );
   }
   refresh(onlyPending = false) {

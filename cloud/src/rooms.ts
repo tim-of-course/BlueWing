@@ -1,3 +1,4 @@
+import type { DeltaVersion } from '../../src/cloud/ownership-delta';
 import { DurableObject } from 'cloudflare:workers';
 import { indexChanges } from '../../src/cloud/change-index';
 import type {
@@ -241,7 +242,7 @@ export class ProjectRoom extends DurableObject<Env> {
       return this.ledger.session.project;
     });
   }
-  sync(actor: Actor, after: number, compact = false) {
+  sync(actor: Actor, after: number, compact: DeltaVersion = false) {
     return this.ledger.run(() => this.ledger.sync(actor, after, compact));
   }
   version(actor: Actor, revision: number) {
