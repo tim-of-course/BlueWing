@@ -1142,7 +1142,7 @@ test('projects open before a slow or failed chat and never show another conversa
   }, tag);
   if (!first || !second) throw new Error('Expected two projects');
   const chat = (id: string) => new RegExp('/api/projects/' + id + '/messages$');
-  const live = page.getByRole('button', { name: 'Cloud · Live' });
+  const live = syncedSettings(page);
   const title = page.locator('.project-title');
   const log = page.getByRole('log', { name: 'Messages' });
   const composer = page.getByLabel('Message', { exact: true });
