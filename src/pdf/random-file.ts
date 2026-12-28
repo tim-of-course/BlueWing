@@ -1,5 +1,5 @@
-import type { PdfRuntimeModule, Ptr } from '@embedpdf/engine-runtime';
-import { customFile } from './file-access';
+import type { PdfRuntimeModule } from '@embedpdf/engine-runtime';
+import { customFile, type CustomFile } from './file-access';
 import { indexBlock, smallFile, unpackIndex } from './seek-index';
 
 export type Range = { begin: number; end: number; buffer: SharedArrayBuffer };
@@ -26,7 +26,7 @@ export function openFile(
   length: number,
   directory?: Uint8Array,
   failed?: () => void,
-): Ptr {
+): CustomFile {
   let broken = false;
   const blocks: Range[] = [];
   const fast = unpackIndex(directory);

@@ -308,6 +308,27 @@ test('a page range read failure rejects rendering and permits retry', async ({
   expect(errors).toEqual([]);
 });
 
+test('a worker reused for the next small PDF reads and draws it like a new one', async ({
+  page,
+}) => {
+  const errors = await captureErrors(page);
+  await page.goto('/tests/browser/pdf-rendering-harness.html');
+  const result = await page.evaluate(async () => ({
+    clean: await window.pdfRendering.reuse(false),
+    failed: await window.pdfRendering.reuse(true),
+  }));
+  expect(result.clean.opened).toEqual([3, 3]);
+  expect(result.clean.actual).toEqual(result.clean.expected);
+  expect(result.clean.differences).toBe(0);
+  // Without blocking reads a failed one ends the worker and rejects the import.
+  expect(result.failed.first).toBe('Fixture range read failed');
+  expect(result.failed.opened).toEqual([1, 3, 2]);
+  expect(result.failed.actual.slice(1)).toEqual(
+    result.failed.expected.slice(1),
+  );
+  expect(errors).toEqual([]);
+});
+
 // Desktop pages are cross-origin isolated, so their worker can block on a range.
 test('isolated PDFs seek, recover from failed reads and stop while blocked', async ({
   page,
@@ -339,6 +360,8 @@ test('isolated PDFs seek, recover from failed reads and stop while blocked', asy
       failed: await pdf.rangeFailure(),
       blockedOpen: await pdf.cancelRange('clear'),
       blockedRender: await pdf.cancelRenderRange(),
+      reused: await pdf.reuse(false),
+      reusedAfterFailure: await pdf.reuse(true),
     };
   });
   const red = [255, 0, 0, 255],
@@ -369,6 +392,14 @@ test('isolated PDFs seek, recover from failed reads and stop while blocked', asy
   for (const blocked of [result.blockedOpen, result.blockedRender]) {
     expect(blocked.outcome).toBe('cancelled');
     expect(blocked.reopened).toEqual(split);
+  }
+  expect(result.reused.opened).toEqual([3, 3]);
+  // The worker that recovered from a failed read never opens another PDF.
+  expect(result.reusedAfterFailure.first).toBeUndefined();
+  expect(result.reusedAfterFailure.opened).toEqual([1, 5]);
+  for (const reused of [result.reused, result.reusedAfterFailure]) {
+    expect(reused.actual).toEqual(reused.expected);
+    expect(reused.differences).toBe(0);
   }
   expect(errors).toEqual([]);
 });

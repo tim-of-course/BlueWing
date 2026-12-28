@@ -6,7 +6,7 @@ October 20, 2026. Bluewing uses PDFium WebAssembly in the real application. The 
 
 ## Rendering and coordinates
 
-Each document owns one worker. PDFium parses page content and draws RGBA pixels there; an OffscreenCanvas supplies transferable display bitmaps and subsequent PNG encoding. Selected pixels arrive before encoding completes. Background jobs yield between parsing/drawing slices and can be paused, cancelled or preempted by foreground jobs. The 12 ms budget is cooperative: a single expensive native operation can exceed it.
+Each open document owns one worker. A worker that has only read small PDFs can close one and open the next; one that drew a page, or had a failed read or a recovery, is replaced. PDFium parses page content and draws RGBA pixels there; an OffscreenCanvas supplies transferable display bitmaps and subsequent PNG encoding. Selected pixels arrive before encoding completes. Background jobs yield between parsing/drawing slices and can be paused, cancelled or preempted by foreground jobs. The 12 ms budget is cooperative: a single expensive native operation can exceed it.
 
 Import reads page dictionaries without parsing all page content. Sheets retain physical points at 72/inch, a top-left origin, positive Y downward and the original-PDF-to-sheet transform. MediaBox/CropBox intersection, inherited rotation and `/UserUnit` determine dimensions and transforms. Rendering normalizes PDFium's intrinsic rotation, then applies the sheet rotation, physical scale and exact region translation. Existing saved sheet geometry stays aligned.
 

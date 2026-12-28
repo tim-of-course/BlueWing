@@ -6,6 +6,8 @@ function pointer(value: number): Ptr {
 }
 const CHUNK = 256 * 1024;
 const TRANSFER_CHUNKS = 4;
+// Never repeats within a worker, so a late answer cannot reach another PDF.
+let sequence = 0;
 type RangeResult = Extract<PdfWorkerRequest, { type: 'range-result' }>;
 export class PdfAvailabilityError extends Error {
   constructor() {
@@ -26,10 +28,11 @@ export class PdfiumSource {
   private readonly missed = new Set<number>();
   private readVersion = 0;
   private checkingAvailability = false;
-  private sequence = 0;
   private readonly file: Ptr;
   private readonly availability: Ptr;
   private readonly hints: Ptr;
+  private readonly callbacks: ReturnType<PdfRuntimeModule['cb']['register']>[] =
+    [];
   readonly handle: Ptr;
 
   constructor(
@@ -51,6 +54,11 @@ export class PdfiumSource {
     this.file = allocate(12);
     this.availability = allocate(8);
     this.hints = allocate(8);
+    const register: typeof module.cb.register = (kind, run) => {
+      const callback = module.cb.register(kind, run);
+      this.callbacks.push(callback);
+      return callback;
+    };
     const available = (offset: number, size: number) => {
       if (offset < 0 || size < 0 || offset + size > length) return false;
       let found = true;
@@ -78,7 +86,7 @@ export class PdfiumSource {
     runtime.poke(
       this.file,
       'ptr',
-      module.cb.register('iiiii', (...args) => {
+      register('iiiii', (...args) => {
         const [, offset, destination, size] = args.map(Number) as [
           number,
           number,
@@ -108,7 +116,7 @@ export class PdfiumSource {
     runtime.poke(
       this.availability,
       'ptr',
-      module.cb.register('iiii', (...args) =>
+      register('iiii', (...args) =>
         Number(available(Number(args[1]), Number(args[2]))),
       ),
       4,
@@ -117,7 +125,7 @@ export class PdfiumSource {
     runtime.poke(
       this.hints,
       'ptr',
-      module.cb.register('viii', (...args) => {
+      register('viii', (...args) => {
         const offset = Number(args[1]),
           size = Number(args[2]);
         for (
@@ -134,9 +142,10 @@ export class PdfiumSource {
     if (!this.handle) throw new Error('Unable to open the PDF source');
   }
 
-  receive(message: RangeResult): void {
+  /** False for an answer this document did not ask for. */
+  receive(message: RangeResult): boolean {
     const request = this.requests.get(message.rangeId);
-    if (!request) return;
+    if (!request) return false;
     this.requests.delete(message.rangeId);
     if (message.error !== undefined || message.bytes?.length !== request.size) {
       request.reject(
@@ -151,13 +160,14 @@ export class PdfiumSource {
       }
       request.resolve();
     }
+    return true;
   }
 
   private fetch(index: number, count: number): Promise<void> {
     if (this.chunks.has(index)) return Promise.resolve();
     const existing = this.pending.get(index);
     if (existing) return existing;
-    const rangeId = ++this.sequence;
+    const rangeId = ++sequence;
     const begin = index * CHUNK;
     const size = Math.min(count * CHUNK, this.length - begin);
     const promise = new Promise<void>((resolve, reject) => {
@@ -260,7 +270,12 @@ export class PdfiumSource {
     }
   }
 
-  releaseChunks(): void {
+  /** Close the document read from this source first. */
+  dispose(): void {
+    this.module.fn.FPDFAvail_Destroy(this.handle);
+    for (const callback of this.callbacks) this.module.cb.dispose(callback);
+    for (const struct of [this.file, this.availability, this.hints])
+      this.module.mem.free(struct);
     this.chunks.clear();
   }
 

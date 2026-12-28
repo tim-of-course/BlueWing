@@ -5,6 +5,7 @@ import {
   type Ptr,
 } from '@embedpdf/engine-runtime';
 import type { Sheet } from '../core/types';
+import type { CustomFile } from './file-access';
 import { PdfAvailabilityError, PdfiumSource } from './pdfium-source';
 import type { PdfRenderBounds } from './worker-protocol';
 import {
@@ -46,32 +47,40 @@ export function yieldPdf(): Promise<void> {
 export class PdfiumDocument {
   private source: PdfiumSource | undefined;
   private document = NULL_PTR;
+  private buffer = NULL_PTR;
+  private release: (() => void) | undefined;
   private constructor(readonly runtime: PdfRuntimeModule) {}
 
   static async open(
     input:
       | { bytes: Uint8Array }
       | { length: number }
-      | { openFile: (runtime: PdfRuntimeModule) => Ptr },
+      | { openFile: (runtime: PdfRuntimeModule) => CustomFile },
     request: (rangeId: number, begin: number, end: number) => void,
     attach: (source: PdfiumSource) => void,
     check: Check,
     wasmUrl?: string,
+    warm?: PdfRuntimeModule,
   ): Promise<PdfiumDocument> {
-    const runtime = await createPdfRuntime({
-      prefer: 'wasm',
-      ...(wasmUrl ? { wasmUrl } : {}),
-    });
+    const runtime =
+      warm ??
+      (await createPdfRuntime({
+        prefer: 'wasm',
+        ...(wasmUrl ? { wasmUrl } : {}),
+      }));
     const module = runtime.fn;
-    module.EPDF_InitThread();
+    if (!warm) module.EPDF_InitThread();
     check();
     const result = new PdfiumDocument(runtime);
     if ('openFile' in input) {
-      result.document = input.openFile(runtime);
+      const file = input.openFile(runtime);
+      result.document = file.document;
+      result.release = file.release;
     } else if ('bytes' in input) {
       const pointer = result.allocate(input.bytes.length);
       runtime.mem.writeBytes(pointer, input.bytes);
-      // LoadMemDocument retains this buffer until its owning worker is destroyed.
+      // LoadMemDocument reads from this buffer until the document closes.
+      result.buffer = pointer;
       result.document = module.FPDF_LoadMemDocument64(
         pointer,
         input.bytes.length,
@@ -108,6 +117,17 @@ export class PdfiumDocument {
     );
   }
 
+  /** Frees the document and returns its runtime, ready to open another. */
+  close(): PdfRuntimeModule {
+    this.runtime.fn.FPDF_CloseDocument(this.document);
+    this.source?.dispose();
+    this.release?.();
+    if (this.buffer) this.runtime.mem.free(this.buffer);
+    this.document = this.buffer = NULL_PTR;
+    this.source = this.release = undefined;
+    return this.runtime;
+  }
+
   get numPages(): number {
     return this.runtime.fn.FPDF_GetPageCount(this.document);
   }
@@ -132,9 +152,9 @@ export class PdfiumDocument {
       );
       if (!document) throw new Error('Unable to open PDF');
       if (this.document) this.runtime.fn.FPDF_CloseDocument(this.document);
-      this.runtime.fn.FPDFAvail_Destroy(source.handle);
-      source.releaseChunks();
+      source.dispose();
       this.document = document;
+      this.buffer = buffer;
       this.source = undefined;
     } catch (error) {
       this.runtime.mem.free(buffer);

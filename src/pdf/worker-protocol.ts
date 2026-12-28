@@ -91,6 +91,8 @@ export type PdfWorkerResponse =
     }
   | { type: 'range'; rangeId: number; begin: number; end: number }
   | { type: 'block'; range: Range }
+  /** Sent before the affected result: never open another PDF here. */
+  | { type: 'retire' }
   | { type: 'fatal'; error: PdfWorkerError }
   | { type: 'error'; id: number; error: PdfWorkerError }
   | { type: 'render-settled'; id: number }
