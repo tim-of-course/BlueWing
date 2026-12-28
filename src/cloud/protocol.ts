@@ -2,6 +2,10 @@ import type { HistoryItem, Changes } from '../core/session';
 import type { JournalChange } from '../core/membership-delta';
 import type { CommandCall, CommandResult, Project } from '../core/types';
 
+/** Largest shared page preview. Real plan pages reach about 260 KB, and
+ * editors skip larger images. */
+export const maxPreview = 384 * 1024;
+
 export type Role = 'owner' | 'editor' | 'viewer';
 export interface Member {
   id: string;

@@ -1067,6 +1067,8 @@ export function createWorkspace(
     acquireSheet: (sheet, maxDimension, signal) =>
       app.pageImages.acquire(sheet, maxDimension, signal),
     previewSheet: (sheet, signal) => app.pageImages.preview(sheet, signal),
+    yieldToFirstPage: (sheet, signal) =>
+      app.pageImages.yieldToFirstPage(sheet, signal),
     cachedSheetPreview: (sheet) =>
       app.pageImages.peek(sheet, PAGE_PREVIEW_DIMENSION),
     cachedSheetImage: (sheet, dimension = pageImageDimension(sheet)) =>

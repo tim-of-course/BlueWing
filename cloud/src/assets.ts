@@ -5,6 +5,7 @@ import {
   indexedPart,
   selectBlocks,
 } from './pdf-index';
+import { previewApi } from './previews';
 import {
   body,
   bytes,
@@ -214,6 +215,16 @@ export async function assetApi(
   const original = row.sourceProject
     ? objectKey(actor.orgId, row.sourceProject, row.sourceAsset ?? asset)
     : key;
+  const preview = /^preview(?:-(\d+))?$/.exec(path);
+  if (preview) {
+    requireThat(row.ready, 404, 'PDF not found');
+    const source = {
+      key: original,
+      bytes: row.bytes,
+      copied: original !== key,
+    };
+    return previewApi(env, actor, project, source, preview[1], request);
+  }
   if (path === 'parts' && request.method === 'GET') {
     requireThat(row.ready, 404, 'PDF not found');
     const meta = (await env.FILES.head(directoryKey(original)))?.customMetadata;

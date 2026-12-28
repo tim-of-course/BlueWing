@@ -80,6 +80,8 @@ node --test cloud/renderer/test.mjs cloud/renderer/heartbeat.test.mjs cloud/scri
 bun run test:cloud
 ```
 
+Run `bun test cloud/tests/previews.test.mjs` for shared page previews. These 640-pixel images sit under `.pdf.preview/` beside a PDF over 4 MiB, with the same access rules. Only the web editor reads them, and they can be deleted at any time.
+
 With the two local processes running, use `node cloud/tests/NAME.mjs` for the following integration checks. Each creates synthetic data. For a remote test, set `BLUEWING_URL` to the pilot's HTTPS origin and provision the separate QA users described below. Run sequentially to avoid tripping sign-in protection. These tests write projects, consume storage and can incur charges. Keep QA separate from customer organizations. Run `allowance`, `check`, `policy`, the hosted browser suite, `transfers`, `reuse` and `copies` without other writers in that organization because they temporarily change the QA cloud limit or check exact storage deltas. Restore the previous daily allowance after an interrupted test.
 
 | Name                                    | Coverage                                                                                                                                                                                                                                                                                                       |

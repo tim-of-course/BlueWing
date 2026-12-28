@@ -8,16 +8,24 @@ import {
   displayDimension,
   pageImageDimension,
   PAGE_PREVIEW_DIMENSION,
+  PAGE_RENDERER_VERSION,
 } from './image-resolution';
 
-export { pageImageDimension, PAGE_PREVIEW_DIMENSION };
-export const PAGE_RENDERER_VERSION =
-  'pdfium-embedpdf-3.0.0-next.15-worker-v1-200dpi';
+export { pageImageDimension, PAGE_PREVIEW_DIMENSION, PAGE_RENDERER_VERSION };
 export interface PageImageStore {
   read(key: string): Promise<Uint8Array | null>;
   write(key: string, bytes: Uint8Array): Promise<void>;
   exists(key: string): Promise<boolean>;
 }
+/** Placeholders from a project's other editors. They may be absent, late or
+ * wrong, so only the 640-pixel preview uses them and a local render replaces it. */
+export interface SharedPreviews {
+  read(sheet: Sheet): Promise<Uint8Array | null>;
+  /** Unreadable bytes. Let the next local render replace them. */
+  discard(sheet: Sheet): void;
+  write(sheet: Sheet, bytes: Uint8Array): Promise<void>;
+}
+const SHARED_PREVIEW_WAIT = 5_000;
 type RenderPage = (
   sheet: Sheet,
   dimension: number,
@@ -68,6 +76,13 @@ function size(sheet: Sheet, dimension: number) {
     height: Math.ceil(sheet.height * scale),
   };
 }
+function firstPageLoad() {
+  let end!: () => void;
+  const ended = new Promise<void>((resolve) => {
+    end = resolve;
+  });
+  return { ended, end, users: 0 };
+}
 function waitFor<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
   signal?.throwIfAborted();
   if (!signal) return promise;
@@ -105,6 +120,9 @@ export class PageImages {
   private memoryLimit = Infinity;
   private notBefore = 0;
   private epoch = 0;
+  /** The project's first page is loading. Settles however that load ends. */
+  private firstPage: ReturnType<typeof firstPageLoad> | undefined;
+  private firstPageDone = false;
   private cancelScheduled: (() => void) | undefined;
   constructor(
     private readonly renderPage: RenderPage,
@@ -112,6 +130,7 @@ export class PageImages {
     private readonly memoryBytes = 512 * 1024 * 1024,
     private readonly previewBytes = 32 * 1024 * 1024,
     private readonly recorder?: PerformanceRecorder,
+    private readonly shared?: SharedPreviews,
   ) {}
 
   subscribe(listener: () => void) {
@@ -157,6 +176,18 @@ export class PageImages {
       signal,
       (entry) => entry.resource.bytes,
     );
+  }
+  /** Row previews nobody asked for must not slow a project's first page.
+   * Images already on this device need no download, so they never wait. */
+  async yieldToFirstPage(sheet: Sheet, signal: AbortSignal): Promise<void> {
+    const { firstPage } = this;
+    if (!this.shared || !firstPage) return;
+    const key = pageImageKey(sheet, PAGE_PREVIEW_DIMENSION);
+    if (
+      !this.images.has(key) &&
+      !(await this.store?.exists(key).catch(() => false))
+    )
+      await waitFor(firstPage.ended, signal);
   }
   /** A loading placeholder never starts another PDF render. */
   peek(sheet: Sheet, dimension = PAGE_PREVIEW_DIMENSION): RasterLease | null {
@@ -283,7 +314,12 @@ export class PageImages {
         const value = use(cached);
         return value instanceof Promise ? await waitFor(value, signal) : value;
       }
-      if (foreground) this.foreground++;
+      if (foreground) {
+        this.foreground++;
+        if (!this.firstPageDone) this.firstPage ??= firstPageLoad();
+      }
+      const firstPage = foreground ? this.firstPage : undefined;
+      if (firstPage) firstPage.users++;
       const job = this.job(sheet, dimension, false);
       try {
         job.users++;
@@ -299,6 +335,9 @@ export class PageImages {
         if (foreground) {
           job.foregroundUsers--;
           this.foreground--;
+          // Opening another page before the first is sharp extends the wait.
+          if (firstPage && !--firstPage.users && firstPage === this.firstPage)
+            this.endFirstPage();
         }
         if (!job.users && !job.background && !job.done) job.abort.abort();
         this.finish(key, job);
@@ -344,6 +383,11 @@ export class PageImages {
     this.changed();
     this.deferPreparation();
   }
+  private endFirstPage() {
+    this.firstPage?.end();
+    this.firstPage = undefined;
+    this.firstPageDone = true;
+  }
   deferPreparation() {
     this.notBefore = performance.now() + 750;
     this.cancelScheduled?.();
@@ -352,6 +396,8 @@ export class PageImages {
   }
   clear() {
     this.epoch++;
+    this.endFirstPage();
+    this.firstPageDone = false;
     this.cancelScheduled?.();
     this.cancelScheduled = undefined;
     this.queue = [];
@@ -461,6 +507,10 @@ export class PageImages {
         }
       }
       if (fullKey !== key) {
+        const shared =
+          this.shared &&
+          (await this.sharedPreview(this.shared, sheet, key, job));
+        if (shared) return { entry: shared };
         // Cold thumbnails use the master render too. They neither defer nor
         // block preparation, and a selected-page viewer can promote this work.
         const fullJob = this.job(sheet, pageImageDimension(sheet), true);
@@ -530,9 +580,62 @@ export class PageImages {
       job.resources.push(previewResource);
       this.put(previewKey, preview, job.background && !job.foregroundUsers);
       saves.push(preview.saved);
+      if (this.shared && dimension === pageImageDimension(sheet))
+        void previewResource.bytes
+          .then((bytes) => this.shared?.write(sheet, bytes))
+          .catch(() => {
+            /* Another editor can still render this page. */
+          });
     }
     job.saved = Promise.all(saves).then((results) => results.every(Boolean));
     return { entry, ...(preview ? { preview } : {}) };
+  }
+  private async sharedPreview(
+    shared: SharedPreviews,
+    sheet: Sheet,
+    key: string,
+    job: ImageJob,
+  ) {
+    const signal = job.abort.signal;
+    let received = false;
+    try {
+      const bytes = await waitFor(
+        shared.read(sheet),
+        AbortSignal.any([signal, AbortSignal.timeout(SHARED_PREVIEW_WAIT)]),
+      );
+      if (!bytes) return;
+      received = true;
+      const result = await this.previewDecoder.decode(
+        bytes,
+        size(sheet, PAGE_PREVIEW_DIMENSION),
+        signal,
+      );
+      const resource = new RasterResource(
+        result.bitmap,
+        Promise.resolve(result.bytes),
+      );
+      job.resources.push(resource);
+      signal.throwIfAborted();
+      // This device may have finished its own render in the meantime.
+      const local = this.images.get(key);
+      if (local) {
+        local.resource.retain();
+        job.resources.push(local.resource);
+        return local;
+      }
+      const entry = {
+        resource,
+        preview: true,
+        saved: this.save(key, resource),
+      };
+      this.put(key, entry, job.background && !job.foregroundUsers);
+      job.saved = entry.saved;
+      return entry;
+    } catch {
+      signal.throwIfAborted();
+      if (received) shared.discard(sheet);
+      return;
+    }
   }
   private async thumbnail(sheet: Sheet, job: ImageJob, bytes: Uint8Array) {
     const signal = job.abort.signal;

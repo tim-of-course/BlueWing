@@ -11,6 +11,7 @@ import type { PdfDocuments } from '../pdf/documents';
 import { api, CloudError, request, retry } from './api';
 import { uploadSource } from './upload';
 import { heartbeat } from './heartbeat';
+import { sharedPreviews } from './previews';
 import { smallFile } from '../pdf/seek-index';
 import { assist } from './browser-compute';
 import { Conversation } from './conversation';
@@ -147,6 +148,10 @@ class HostedSession extends ProjectSession {
 /** Browser-side project adapter. Mutations send commands and get deltas back.
  * UI measurements, interactive previews and page preparation stay local. */
 export class CloudStorage implements ProjectStorage {
+  readonly previews = sharedPreviews(
+    () => this.path(),
+    () => this.directory.user.role !== 'viewer',
+  );
   readonly chat = new Conversation();
   private projectId: string | null = null;
   private initial: ProjectSync | undefined;
