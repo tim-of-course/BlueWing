@@ -100,6 +100,56 @@ void test('read-only wall validation reuses defaults but editing isolates every 
   assert.deepEqual(resolveConstruction(project).walls, read);
 });
 
+void test('a selective lookup skips unrelated overrides but still checks their IDs', () => {
+  const { session, wall } = fixture();
+  const { project } = executeCommand(session.project, {
+    name: 'wall.put',
+    payload: wall,
+  });
+  const assignment = Object.values(project.assignments)[0];
+  assert.ok(assignment);
+  let reads = 0;
+  assignment.geometryDetails = {
+    g: {
+      id: 'custom',
+      get wall() {
+        reads++;
+        return { height: 9 };
+      },
+    },
+  };
+  const lookup = () =>
+    resolveConstruction(project, 'read', (id) => id === 'other');
+  assert.deepEqual(lookup().walls, {});
+  assert.equal(reads, 0);
+  project.assignments.duplicate = { ...assignment, id: 'duplicate' };
+  assert.throws(lookup, { message: 'Duplicate applied wall id: custom' });
+});
+
+void test('copy avoids an application ID already authored on a different trace', async () => {
+  const { session, call, wall } = fixture();
+  await call({ name: 'wall.put', payload: wall });
+  const assignment = Object.values(session.project.assignments)[0];
+  assert.ok(assignment);
+  const occupied = `${assignment.id}/new/path`;
+  const line = session.project.geometries.g;
+  assert.ok(line);
+  await call({ name: 'geometry.put', payload: { ...line, id: 'other' } });
+  await call({
+    name: 'wall.put',
+    payload: { ...wall, id: occupied, geometryId: 'other' },
+  });
+  await call({
+    name: 'geometry.copy',
+    payload: { id: 'g', newId: 'new/path', dx: 1 },
+  });
+  const { walls } = resolveConstruction(session.project);
+  assert.equal(walls[occupied]?.geometryId, 'other');
+  assert.ok(
+    Object.values(walls).some((item) => item.geometryId === 'new/path'),
+  );
+});
+
 void test('construction commands save, preview, undo and redo without changing authored plan coordinates', async () => {
   const { session, call, wall, saves } = fixture();
   const points = session.project.geometries.g?.points;

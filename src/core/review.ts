@@ -430,9 +430,11 @@ export function validateReview(
 }
 
 /** Explicit deletes prune references in the same undoable command. */
-export function pruneReview(project: Project): void {
+export function pruneReview(
+  project: Project,
+  construction: ConstructionData,
+): void {
   if (!project.review) return;
-  const construction = resolveConstruction(project);
   for (const [id, snippet] of Object.entries(project.review.snippets)) {
     if (!project.sheets[snippet.sheetId]) {
       Reflect.deleteProperty(project.review.snippets, id);
