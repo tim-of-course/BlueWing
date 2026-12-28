@@ -1,6 +1,12 @@
 import { commandRegistry } from '../core/commands';
 import { ProjectConflictError, ProjectSession } from '../core/session';
-import type { CommandRequest, CommandResult, Project } from '../core/types';
+import type {
+  CommandCall,
+  CommandRequest,
+  CommandResult,
+  Project,
+  Sheet,
+} from '../core/types';
 import type { LibraryStorage } from '../platform/assembly-library';
 import type {
   Asset,
@@ -106,7 +112,9 @@ class HostedSession extends ProjectSession {
       project: this.project,
     }));
   }
-  override dispatchWithoutProject(call: CommandRequest): Promise<Summary> {
+  override async dispatchWithoutProject(
+    call: CommandRequest,
+  ): Promise<Summary> {
     if (!this.mutation(call)) return super.dispatchWithoutProject(call);
     const { name, payload, takeoffId, expectedRevision, projectId } =
       structuredClone(call);
@@ -117,30 +125,54 @@ class HostedSession extends ProjectSession {
       expectedRevision,
       operationId: crypto.randomUUID(),
     };
-    return this.queue(async () => {
+    const check = () => {
       if (this.closed || projectId !== this.observation.projectId)
         throw new Error('Project is no longer active');
       if (this.store.directory.user.role === 'viewer')
         throw new Error('This project is read only.');
+    };
+    check();
+    const upload = this.store.upload({ name, payload });
+    const pages = upload && (await upload);
+    const commit = async () => {
+      check();
+      // Only a batch of new PDF pages is independent of intervening edits.
+      if (pages) {
+        const current = this.workspaceView().sheets;
+        if (pages.some((sheet) => Object.hasOwn(current, sheet.id)))
+          throw new Error('A sheet with this ID already exists.');
+        if (edit.expectedRevision < this.observation.expectedRevision) {
+          edit.expectedRevision = this.observation.expectedRevision;
+          let order = Math.max(
+            -1,
+            ...Object.values(current).map((s) => s.order ?? s.pageIndex),
+          );
+          for (const sheet of pages) sheet.order = ++order;
+        }
+      }
+      const reply = await retry(() =>
+        api<Commit>('projects/' + projectId + '/edit', 'POST', edit),
+      );
+      this.apply(reply.sync);
+      return reply.result;
+    };
+    for (let attempt = 0; ; attempt++) {
       try {
-        await this.store.upload();
-        const reply = await retry(() =>
-          api<Commit>('projects/' + projectId + '/edit', 'POST', edit),
-        );
-        this.apply(reply.sync);
-        return reply.result;
+        return await this.queue(commit);
       } catch (error) {
-        if (error instanceof CloudError && error.status === 409) {
-          this.refresh();
+        if (!(error instanceof CloudError) || error.status !== 409) throw error;
+        this.refresh();
+        // A teammate's sheet change can beat its socket notice. Retry once
+        // behind the refresh, with a new operation ID for the new payload.
+        if (!pages || attempt || this.store.drafting())
           throw new ProjectConflictError(
             projectId,
             this.observation.expectedRevision,
             error.message,
           );
-        }
-        throw error;
+        edit.operationId = crypto.randomUUID();
       }
-    });
+    }
   }
 }
 
@@ -150,7 +182,11 @@ export class CloudStorage implements ProjectStorage {
   readonly chat = new Conversation();
   private projectId: string | null = null;
   private initial: ProjectSync | undefined;
-  private staged = new Map<string, Asset & { blocks?: number[] }>();
+  private staged = new Map<
+    string,
+    Asset & { blocks?: number[]; upload?: Promise<void> }
+  >();
+  private uploads = new AbortController();
   private current: HostedSession | undefined;
   private socket: WebSocket | undefined;
   private monitor: ReturnType<typeof heartbeat> | undefined;
@@ -445,27 +481,53 @@ export class CloudStorage implements ProjectStorage {
     if (file) file.blocks = blocks;
   }
   discardStagedAssets() {
+    this.uploads.abort();
+    this.uploads = new AbortController();
+    this.progress = '';
     this.staged.clear();
   }
-  async upload() {
-    for (const [id, asset] of this.staged) {
-      const { data, name } = asset;
-      await uploadSource(
-        this.path(),
-        {
-          id,
-          name,
-          length: data.length,
-          ...(asset.blocks ? { blocks: asset.blocks } : {}),
-          read: (offset, length) => data.subarray(offset, offset + length),
-        },
-        (status) => {
-          this.progress = status;
-          this.publish();
-        },
-      );
+  upload(edit: CommandCall) {
+    if (!this.staged.size) return;
+    const commands =
+      edit.name === 'batch'
+        ? (edit.payload as { commands: CommandCall[] }).commands
+        : [edit];
+    const pages = commands
+      .filter((c) => c.name === 'sheet.put')
+      .map((c) => c.payload as Sheet);
+    const assets = new Set(pages.map((page) => page.assetId));
+    const uploads = [...assets]
+      .map((id) => this.uploadAsset(id))
+      .filter((pending) => pending !== undefined);
+    if (!uploads.length) return;
+    const append =
+      uploads.length === assets.size && pages.length === commands.length;
+    return Promise.all(uploads).then(() => (append ? pages : undefined));
+  }
+  private uploadAsset(id: string) {
+    const asset = this.staged.get(id);
+    if (!asset) return;
+    const { signal } = this.uploads;
+    const { data, name } = asset;
+    return (asset.upload ??= uploadSource(
+      this.path(),
+      {
+        id,
+        name,
+        length: data.length,
+        ...(asset.blocks ? { blocks: asset.blocks } : {}),
+        read: (offset, length) => data.subarray(offset, offset + length),
+      },
+      (status) => {
+        if (signal.aborted) return;
+        this.progress = status;
+        this.publish();
+      },
+      signal,
+    ).then(() => {
+      signal.throwIfAborted();
       this.staged.delete(id);
-    }
+    }));
   }
   async openAsset(id: string): Promise<AssetRange> {
     const path = this.path() + '/assets/' + encodeURIComponent(id);
