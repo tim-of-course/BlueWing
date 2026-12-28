@@ -26,6 +26,10 @@ import {
 export const PDFIUM_VERSION = 'embedpdf-3.0.0-next.15';
 type Check = () => void;
 type Wait = (pending: Promise<void>) => Promise<void>;
+interface Heap {
+  readonly HEAPU8: Uint8Array;
+}
+const heapLimit = 256 * 1024 * 1024;
 interface ParsedPage {
   page: Ptr;
   text: Ptr;
@@ -51,7 +55,10 @@ export function yieldPdf(): Promise<void> {
 export class PdfiumDocument {
   private source: PdfiumSource | undefined;
   private document = NULL_PTR;
-  private constructor(readonly runtime: PdfRuntimeModule) {}
+  private constructor(
+    readonly runtime: PdfRuntimeModule,
+    private readonly heap: Heap,
+  ) {}
 
   static async open(
     input:
@@ -63,14 +70,22 @@ export class PdfiumDocument {
     check: Check,
     wasmUrl?: string,
   ): Promise<PdfiumDocument> {
+    let heap: Heap | undefined;
     const runtime = await createPdfRuntime({
       prefer: 'wasm',
+      // Emscripten replaces this module's view whenever the heap grows.
+      wasm: {
+        preRun: (module: Heap) => {
+          heap = module;
+        },
+      },
       ...(wasmUrl ? { wasmUrl } : {}),
     });
     const module = runtime.fn;
     module.EPDF_InitThread();
     check();
-    const result = new PdfiumDocument(runtime);
+    if (!heap) throw new Error('PDFium memory is not available');
+    const result = new PdfiumDocument(runtime, heap);
     if ('openFile' in input) {
       result.document = input.openFile(runtime);
     } else if ('bytes' in input) {
@@ -137,7 +152,7 @@ export class PdfiumDocument {
       const previous = this.document;
       // A progressive draw or parse may still own pages on the old document.
       // Let those operations unwind before releasing their backing storage.
-      void Promise.all(this.busy.values()).then(() => {
+      void Promise.all(this.running).then(() => {
         if (previous) this.runtime.fn.FPDF_CloseDocument(previous);
         this.runtime.fn.FPDFAvail_Destroy(source.handle);
         source.releaseChunks();
@@ -273,11 +288,10 @@ export class PdfiumDocument {
     }
   }
 
-  // Only idle pages are evictable. A single exclusive user per sheet also
-  // protects PDFium's per-page progressive rendering state. Worker termination
-  // destroys the entire runtime, including these document-local handles.
-  private readonly busy = new Map<number, Promise<void>>();
+  // An operation takes a kept page out of this map while using it. Another
+  // one on the same sheet opens its own copy, so nothing waits for a page.
   private readonly idle = new Map<number, ParsedPage>();
+  private readonly running = new Set<Promise<void>>();
   private fullDraws = 0;
 
   private closePage({ page, text }: ParsedPage) {
@@ -290,22 +304,22 @@ export class PdfiumDocument {
     this.idle.clear();
   }
 
+  // The WASM heap grows but never shrinks. Past this size keep only the
+  // current sheet, so later pages use no more memory than without this cache.
+  private get crowded() {
+    return this.heap.HEAPU8.length > heapLimit;
+  }
+
   private retain(index: number, entry: ParsedPage) {
+    if (this.crowded) this.clearPages();
+    const other = this.idle.get(index);
+    if (other) this.closePage(other);
+    this.idle.delete(index);
     this.idle.set(index, entry);
-    // WASM exposes no per-page allocation size. On a 12-sheet plan sample
-    // (191 MiB heap growth), allow for paths, text and shared/nested resources.
-    const fn = this.runtime.fn;
-    let bytes = 0;
-    const cost = ({ page, text }: ParsedPage) =>
-      2 * 1024 * 1024 +
-      320 * fn.FPDFPage_CountObjects(page) +
-      (text ? 128 * fn.FPDFText_CountChars(text) : 0);
-    for (const item of this.idle.values()) bytes += cost(item);
-    for (const [key, item] of this.idle) {
-      if (this.idle.size <= 12 && bytes <= 256 * 1024 * 1024) break;
-      bytes -= cost(item);
-      this.idle.delete(key);
-      this.closePage(item);
+    const [oldest] = this.idle;
+    if (oldest && this.idle.size > 12) {
+      this.idle.delete(oldest[0]);
+      this.closePage(oldest[1]);
     }
   }
 
@@ -317,24 +331,16 @@ export class PdfiumDocument {
     draw?: 'crop' | 'full',
   ): Promise<T> {
     check();
-    for (;;) {
-      const active = this.busy.get(index);
-      if (!active) break;
-      await wait(active);
-      check();
-    }
     let release!: () => void;
-    this.busy.set(
-      index,
-      new Promise<void>((resolve) => {
-        release = resolve;
-      }),
-    );
+    const finished = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    this.running.add(finished);
     const source = this.source;
     const attempt = async () => {
       const cached = this.idle.get(index);
       this.idle.delete(index);
-      if (draw === 'full') this.clearPages();
+      if (draw === 'full' || (!cached && this.crowded)) this.clearPages();
       const entry = cached ?? {
         page: await this.page(index, check, wait),
         text: NULL_PTR,
@@ -372,7 +378,7 @@ export class PdfiumDocument {
       return value;
     } finally {
       if (draw === 'full') this.fullDraws--;
-      this.busy.delete(index);
+      this.running.delete(finished);
       release();
     }
   }

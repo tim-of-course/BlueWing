@@ -60,7 +60,7 @@ void test('availability fallback closes idle text and page handles before the ol
   assert.ok(closed.includes('document'));
 });
 
-void test('concurrent lookups and crops share one parse until a full-sheet render', async () => {
+void test('later lookups and crops share one parse until a full-sheet render', async () => {
   const { pdf, second, fn } = await open();
   let pages = 0,
     texts = 0,
@@ -81,17 +81,15 @@ void test('concurrent lookups and crops share one parse until a full-sheet rende
     return reset(p);
   };
   const bounds = { x: 0, y: 0, width: 100, height: 100 };
-  await Promise.all([
-    pdf.text(second, check),
-    pdf.find(second, 'PLAN', check),
-    pdf.lines(
-      second,
-      { bounds, includeText: true, axis: 'any', minLength: 1, limit: 10 },
-      check,
-    ),
-    pdf.pixels(second, bounds, 1, check, wait),
-    pdf.pixels(second, bounds, 2, check, wait),
-  ]);
+  await pdf.text(second, check);
+  await pdf.find(second, 'PLAN', check);
+  await pdf.lines(
+    second,
+    { bounds, includeText: true, axis: 'any', minLength: 1, limit: 10 },
+    check,
+  );
+  await pdf.pixels(second, bounds, 1, check, wait);
+  await pdf.pixels(second, bounds, 2, check, wait);
   assert.deepEqual([pages, texts, resets], [1, 1, 2]);
   await pdf.pixels(
     second,
@@ -157,16 +155,50 @@ void test('fallback keeps the old document alive through an active parse', async
   assert.ok(closed);
 });
 
-void test('oversized parsed pages are closed after each lookup', async () => {
+void test('a lookup opens its own page while a drawing of the same sheet waits', async () => {
   const { pdf, second, fn } = await open();
+  const start = fn.EPDF_RenderPageBitmapWithMatrix_Start;
   const close = fn.FPDF_ClosePage;
   let closed = 0;
   fn.FPDF_ClosePage = (p) => {
     closed++;
     close(p);
   };
-  fn.FPDFPage_CountObjects = () => 1_000_000;
+  fn.EPDF_RenderPageBitmapWithMatrix_Start = (...args) => {
+    start(...args);
+    return 1;
+  };
+  const expected = await pdf.text(second, check);
+  let resume!: () => void;
+  const paused = new Promise<void>((resolve) => {
+    resume = resolve;
+  });
+  const bounds = { x: 0, y: 0, width: 100, height: 100 };
+  const drawing = pdf.pixels(second, bounds, 1, check, () => paused);
+  assert.deepEqual(await pdf.text(second, check), expected);
+  assert.equal(closed, 0);
+  resume();
+  await drawing;
+  // Only one copy of a sheet is kept.
+  assert.equal(closed, 1);
+});
+
+void test('a large PDFium heap keeps only the current sheet', async () => {
+  const { pdf, first, second, fn } = await open();
+  const close = fn.FPDF_ClosePage;
+  let closed = 0;
+  fn.FPDF_ClosePage = (p) => {
+    closed++;
+    close(p);
+  };
+  await pdf.text(first, check);
   await pdf.text(second, check);
+  assert.equal(closed, 0);
+  pdf.runtime.mem.free(pdf.runtime.mem.alloc(300 * 1024 * 1024));
   await pdf.text(second, check);
+  assert.equal(closed, 1);
+  await pdf.text(second, check);
+  assert.equal(closed, 1);
+  await pdf.text(first, check);
   assert.equal(closed, 2);
 });
