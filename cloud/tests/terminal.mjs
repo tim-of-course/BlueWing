@@ -1,7 +1,15 @@
 import { Pilot, origin, uuid, edit, sheet, trace } from './pilot.mjs';
 import { spawn } from 'node:child_process';
 import { setTimeout as delay } from 'node:timers/promises';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import {
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
+import { createServer } from 'node:http';
+import { text } from 'node:stream/consumers';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import process from 'node:process';
@@ -343,9 +351,98 @@ try {
     (await run(['call', 'project_read'])).result.counts.geometries,
     2,
   );
+  // Count the calls one wait makes while the project changes ten times, then
+  // repeat behind a server from before messagesOnly.
+  let older = false;
+  const calls = [];
+  const relay = createServer((request, response) => {
+    void (async () => {
+      const body = await text(request);
+      const { name, arguments: args } = JSON.parse(body).params;
+      calls.push(name);
+      response.setHeader('content-type', 'application/json');
+      if (older && 'messagesOnly' in args) {
+        response.end(
+          JSON.stringify({
+            jsonrpc: '2.0',
+            id: 1,
+            result: {
+              isError: true,
+              content: [
+                {
+                  type: 'text',
+                  text: 'Input validation error: Invalid arguments for tool activity: Unrecognized key: "messagesOnly"',
+                },
+              ],
+            },
+          }),
+        );
+        return;
+      }
+      const { authorization, accept } = request.headers;
+      const reply = await fetch(origin + request.url, {
+        method: 'POST',
+        headers: {
+          authorization,
+          accept,
+          'content-type': 'application/json',
+          'mcp-protocol-version': request.headers['mcp-protocol-version'],
+        },
+        body,
+      });
+      response.setHeader('content-type', reply.headers.get('content-type'));
+      response.end(await reply.text());
+    })().catch(() => response.destroy());
+  });
+  await new Promise((ready) => relay.listen(0, '127.0.0.1', ready));
+  try {
+    const home = join(root, 'relay');
+    mkdirSync(home, { mode: 0o700 });
+    writeFileSync(
+      join(home, liveId + '.json'),
+      JSON.stringify({
+        ...JSON.parse(readFileSync(join(root, liveId + '.json'), 'utf8')),
+        origin: 'http://127.0.0.1:' + String(relay.address().port),
+      }),
+      { mode: 0o600 },
+    );
+    let { revision } = await qa.api(base);
+    for (const id of [5, 6]) {
+      older = id === 6;
+      calls.length = 0;
+      const waiting = run(
+        ['wait', '--seconds', '20', '--after', String(id - 1)],
+        null,
+        false,
+        home,
+      );
+      while (!calls.includes('activity')) await delay(50);
+      for (let i = 0; i < 10; i++) {
+        await qa.api(
+          base + '/edit',
+          'POST',
+          edit(revision++, trace('busy' + String(id) + String(i), 200 + i)),
+        );
+        await delay(250);
+      }
+      const held = calls.filter((name) => name === 'activity').length;
+      if (older) assert(held > 2, 'An older server still wakes on edits');
+      else assert.equal(held, 1);
+      await qa.api(base + '/messages', 'POST', {
+        id,
+        operationId: uuid(),
+        text: 'Question ' + String(id),
+      });
+      const answer = await waiting;
+      assert.equal(answer.messages[0].text, 'Question ' + String(id));
+      assert.equal(answer.next, id);
+    }
+  } finally {
+    relay.close();
+  }
   await run(['logout']);
   console.log(
-    'Pairing, live edit, submit, discard, denial, access, replay, PNG, wait, worker isolation, 12 drafts and cascading revoke passed.',
+    'Pairing, live edit, submit, discard, denial, access, replay, PNG, quiet wait, older server, worker isolation, 12 drafts and cascading revoke passed.',
   );
 } finally {
   for (const key of credentials) await qa.revoke(key);

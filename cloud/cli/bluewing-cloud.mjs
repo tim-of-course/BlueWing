@@ -318,6 +318,7 @@ async function wait(config, options) {
   const remaining = () => Math.max(1, end - Date.now());
   let revision = 0;
   let fetchMessages = true;
+  let messagesOnly = true;
   while (Date.now() < end || fetchMessages) {
     if (fetchMessages) {
       // Never start a read that marks messages seen with only the last
@@ -347,12 +348,21 @@ async function wait(config, options) {
           {
             after: revision,
             waitSeconds: Math.min(25, Math.ceil(remaining() / 1000)),
+            ...(messagesOnly ? { messagesOnly } : {}),
           },
           remaining(),
         )
       ).result;
     } catch (error) {
       if (error.name === 'TimeoutError') break;
+      // An older server names the field it does not know. Wake on edits there.
+      if (
+        messagesOnly &&
+        String(error.details?.detail).includes('messagesOnly')
+      ) {
+        messagesOnly = false;
+        continue;
+      }
       throw error;
     }
     if (activity.paused) return { paused: true, next: cursor };
@@ -427,9 +437,9 @@ async function finish(config, connection, claim) {
       next:
         'Use --connection ' +
         connection +
-        ' with tools, call or wait. Check for new requests using wait --after ' +
+        ' with tools, call or wait. Check for new requests using wait --seconds 100 --after ' +
         cursor +
-        ' then --after <next>. Reply via call wingman_send --stdin with JSON {"text":"..."}, when permitted. Use worker for subagents.',
+        ' then --after <next>. Allow the command two minutes. Reply via call wingman_send --stdin with JSON {"text":"..."}, when permitted. Use worker for subagents.',
     };
   }
   throw new Failure(

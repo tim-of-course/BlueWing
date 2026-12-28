@@ -81,14 +81,73 @@ try {
     (await run('activity', { after: 4, waitSeconds: 1 })).reason,
     'timeout',
   );
-  const watching = wait(4, true);
+  // A message wait sleeps through edits and queue work, then wakes at once.
+  const quiet = (waitSeconds, error = false) =>
+    run('activity', { after: 0, waitSeconds, messagesOnly: true }, error);
+  const say = (id) =>
+    user.api(base + '/messages', 'POST', {
+      id,
+      text: 'Message ' + String(id),
+      operationId: uuid(),
+    });
+  let woke = false;
+  const messageWait = quiet(20).finally(() => (woke = true));
+  await delay(remote ? 900 : 100);
+  let revision = 4;
+  for (let i = 0; i < 10; i++)
+    await save(edit(revision++, trace('busy-' + String(i), 70 + i)));
+  await run('work_start', {
+    operationId: uuid(),
+    agents: [
+      { scope: 'quiet', agent: 'quiet', sheetId: 'sheet', takeoffId: 'main' },
+    ],
+  });
+  await delay(300);
+  assert.equal(woke, false);
+  const sent = Date.now();
+  await say(2);
+  const heard = await messageWait;
+  assert.ok(Date.now() - sent < (remote ? 5000 : 1000));
+  assert.equal(heard.reason, 'message');
+  assert.equal(heard.unreadUserMessage, 2);
+  assert.equal(heard.revision, revision);
+  // A message sent while nobody waits is there before the next wait sleeps.
+  await run('wingman_read', { after: 1 });
+  await say(3);
+  assert.equal((await quiet(8)).unreadUserMessage, 3);
+  await run('wingman_read', { after: 2 });
+  assert.equal((await quiet(1)).reason, 'timeout');
+  const pausing = quiet(8);
+  await delay(remote ? 900 : 100);
+  await user.api(base + '/pause', 'POST', { paused: true });
+  assert.equal((await pausing).paused, true);
+  await user.api(base + '/pause', 'POST', { paused: false });
+  assert.equal(
+    (
+      await run(
+        'activity',
+        {
+          queue: 'none',
+          waitSeconds: 1,
+          waitForBatch: true,
+          messagesOnly: true,
+        },
+        true,
+      )
+    ).status,
+    400,
+  );
+  const held = quiet(3, true);
+  const watching = wait(revision, true);
   await delay(remote ? 900 : 100);
   await user.revoke(credential);
   revoked = true;
-  await save(edit(4, trace('private', 60)));
+  await save(edit(revision, trace('private', 60)));
   assert.equal((await watching).status, 403);
+  // An idle message wait rechecks access when its hold ends.
+  assert.equal((await held).status, 403);
   console.log(
-    'Idle wait released on edits and private replies, with an independent timeout, exact delta pagination over undo/redo and access rechecked on wake.',
+    'Idle wait released on edits and private replies, message waits asleep through edits and work, with an independent timeout, exact delta pagination over undo/redo and access rechecked on wake.',
   );
 } finally {
   await client.close();
