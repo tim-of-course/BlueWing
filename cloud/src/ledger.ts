@@ -444,7 +444,8 @@ export class Ledger {
     const changes = [];
     let next: { after: number; offset: number } | null = null;
     let remaining = limit,
-      readBudget = 1_000_000;
+      readBudget = 1_000_000,
+      length = 0;
     for (let i = after + 1; i <= revision; i++) {
       const text = raw(this.kv, 'edit:' + String(i));
       readBudget -= text.length;
@@ -463,13 +464,21 @@ export class Ledger {
         remaining,
       );
       requireThat(start <= total, 400, 'Invalid offset');
+      const change = { revision: i, command: edit.label, action, records };
+      length += JSON.stringify(change).length;
+      // Small edits share a page only while the reply stays short enough for
+      // an agent. Record IDs have no length limit in an imported project.
+      if (changes.length >= 12 && length > 40_000) {
+        next = { after: i - 1, offset: 0 };
+        break;
+      }
       remaining -= records.length;
-      changes.push({ revision: i, command: edit.label, action, records });
+      changes.push(change);
       if (start + records.length < total) {
         next = { after: i - 1, offset: start + records.length };
         break;
       }
-      if (!remaining || readBudget <= 0 || changes.length >= 12) {
+      if (!remaining || readBudget <= 0 || changes.length >= 150) {
         if (i < revision) next = { after: i, offset: 0 };
         break;
       }
