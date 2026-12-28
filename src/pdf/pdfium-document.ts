@@ -26,6 +26,15 @@ import {
 export const PDFIUM_VERSION = 'embedpdf-3.0.0-next.15';
 type Check = () => void;
 type Wait = (pending: Promise<void>) => Promise<void>;
+interface Heap {
+  readonly HEAPU8: Uint8Array;
+}
+const heapLimit = 256 * 1024 * 1024;
+interface ParsedPage {
+  page: Ptr;
+  text: Ptr;
+}
+
 function add(pointer: Ptr, bytes: number): Ptr {
   return (pointer + BigInt(bytes)) as Ptr;
 }
@@ -46,7 +55,10 @@ export function yieldPdf(): Promise<void> {
 export class PdfiumDocument {
   private source: PdfiumSource | undefined;
   private document = NULL_PTR;
-  private constructor(readonly runtime: PdfRuntimeModule) {}
+  private constructor(
+    readonly runtime: PdfRuntimeModule,
+    private readonly heap: Heap,
+  ) {}
 
   static async open(
     input:
@@ -58,14 +70,22 @@ export class PdfiumDocument {
     check: Check,
     wasmUrl?: string,
   ): Promise<PdfiumDocument> {
+    let heap: Heap | undefined;
     const runtime = await createPdfRuntime({
       prefer: 'wasm',
+      // Emscripten replaces this module's view whenever the heap grows.
+      wasm: {
+        preRun: (module: Heap) => {
+          heap = module;
+        },
+      },
       ...(wasmUrl ? { wasmUrl } : {}),
     });
     const module = runtime.fn;
     module.EPDF_InitThread();
     check();
-    const result = new PdfiumDocument(runtime);
+    if (!heap) throw new Error('PDFium memory is not available');
+    const result = new PdfiumDocument(runtime, heap);
     if ('openFile' in input) {
       result.document = input.openFile(runtime);
     } else if ('bytes' in input) {
@@ -120,20 +140,30 @@ export class PdfiumDocument {
 
   private async fallbackToMemory(check: Check): Promise<void> {
     const source = this.source;
-    if (!source) throw new Error('PDF data could not be read');
+    if (!source) return;
     const buffer = this.allocate(source.length);
     try {
       await source.copyAll(buffer, check);
       check();
+      if (this.source !== source) {
+        this.runtime.mem.free(buffer);
+        return;
+      }
       const document = this.runtime.fn.FPDF_LoadMemDocument64(
         buffer,
         source.length,
         '',
       );
       if (!document) throw new Error('Unable to open PDF');
-      if (this.document) this.runtime.fn.FPDF_CloseDocument(this.document);
-      this.runtime.fn.FPDFAvail_Destroy(source.handle);
-      source.releaseChunks();
+      this.clearPages();
+      const previous = this.document;
+      // A progressive draw or parse may still own pages on the old document.
+      // Let those operations unwind before releasing their backing storage.
+      void Promise.all(this.running).then(() => {
+        if (previous) this.runtime.fn.FPDF_CloseDocument(previous);
+        this.runtime.fn.FPDFAvail_Destroy(source.handle);
+        source.releaseChunks();
+      });
       this.document = document;
       this.source = undefined;
     } catch (error) {
@@ -240,7 +270,15 @@ export class PdfiumDocument {
           // Linearized PDFs can have a page tree that PDFium has not loaded,
           // even when a metadata lookup requested no additional bytes.
           try {
-            await this.source.page(index, check, (pending) => pending);
+            await this.source.page(
+              index,
+              () => {
+                check();
+                // Another page can finish fallback while metadata awaits a range.
+                if (!this.source) throw new PdfAvailabilityError();
+              },
+              (pending) => pending,
+            );
           } catch (availabilityError) {
             if (!(availabilityError instanceof PdfAvailabilityError))
               throw availabilityError;
@@ -255,6 +293,107 @@ export class PdfiumDocument {
     } finally {
       mem.free(memory);
     }
+  }
+
+  // An operation takes a kept page out of this map while using it. Another
+  // one on the same sheet opens its own copy, so nothing waits for a page.
+  private readonly idle = new Map<number, ParsedPage>();
+  private readonly running = new Set<Promise<void>>();
+  private fullDraws = 0;
+
+  private closePage({ page, text }: ParsedPage) {
+    if (text) this.runtime.fn.FPDFText_ClosePage(text);
+    this.runtime.fn.FPDF_ClosePage(page);
+  }
+
+  private clearPages() {
+    for (const entry of this.idle.values()) this.closePage(entry);
+    this.idle.clear();
+  }
+
+  // The WASM heap grows but never shrinks. Past this size keep only the
+  // current sheet, so later pages use no more memory than without this cache.
+  private get crowded() {
+    return this.heap.HEAPU8.length > heapLimit;
+  }
+
+  private retain(index: number, entry: ParsedPage) {
+    if (this.crowded) this.clearPages();
+    const other = this.idle.get(index);
+    if (other) this.closePage(other);
+    this.idle.delete(index);
+    this.idle.set(index, entry);
+    const [oldest] = this.idle;
+    if (oldest && this.idle.size > 12) {
+      this.idle.delete(oldest[0]);
+      this.closePage(oldest[1]);
+    }
+  }
+
+  private async withPage<T>(
+    index: number,
+    check: Check,
+    run: (entry: ParsedPage) => T | Promise<T>,
+    wait: Wait = (pending) => pending,
+    draw?: 'crop' | 'full',
+  ): Promise<T> {
+    check();
+    let release!: () => void;
+    const finished = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    this.running.add(finished);
+    const source = this.source;
+    const attempt = async () => {
+      const cached = this.idle.get(index);
+      this.idle.delete(index);
+      if (draw === 'full' || (!cached && this.crowded)) this.clearPages();
+      const entry = cached ?? {
+        page: await this.page(index, check, wait),
+        text: NULL_PTR,
+      };
+      try {
+        check();
+        return { entry, value: await run(entry) };
+      } catch (error) {
+        this.closePage(entry);
+        throw error;
+      }
+    };
+    try {
+      if (draw === 'full') this.fullDraws++;
+      // Discard native state as well as output on a missing range.
+      const { entry, value } = source
+        ? await source.complete(
+            attempt,
+            ({ entry }) => {
+              this.closePage(entry);
+            },
+            check,
+            wait,
+          )
+        : await attempt();
+      // Reusing decoded images from a different scale can change crop pixels.
+      if (
+        this.fullDraws ||
+        source !== this.source ||
+        (draw === 'crop' &&
+          !this.runtime.fn.EPDFPage_ResetRenderCache(entry.page))
+      )
+        this.closePage(entry);
+      else this.retain(index, entry);
+      return value;
+    } finally {
+      if (draw === 'full') this.fullDraws--;
+      this.running.delete(finished);
+      release();
+    }
+  }
+
+  private textPage(entry: ParsedPage) {
+    entry.text ||= this.runtime.fn.FPDFText_LoadPage(entry.page);
+    if (!entry.text) throw new Error('Could not load PDF text');
+    return entry.text;
   }
 
   private page(index: number, check: Check, wait: Wait): Promise<Ptr> {
@@ -348,31 +487,22 @@ export class PdfiumDocument {
       sheet.height,
     ]);
     const prior = this.vectorIndex.get(key);
-    const run = async () => {
-      if (prior && !probe.includeText) return { index: prior };
-      const page = await this.page(
-        sheet.pageIndex,
-        check,
-        (pending) => pending,
-      );
-      try {
-        const index = prior ?? indexLines(this.runtime, page, sheet, check);
-        if (!probe.includeText) return { index };
-        const { text, truncated } = this.readText(
-          page,
-          sheet,
-          check,
-          probe.bounds,
-          4000,
-        );
-        return { index, labels: { text, truncated } };
-      } finally {
-        this.runtime.fn.FPDF_ClosePage(page);
-      }
-    };
-    const { index, labels } = this.source
-      ? await this.source.complete(run, () => {}, check)
-      : await run();
+    const { index, labels } =
+      prior && !probe.includeText
+        ? { index: prior, labels: undefined }
+        : await this.withPage(sheet.pageIndex, check, (entry) => {
+            const index =
+              prior ?? indexLines(this.runtime, entry.page, sheet, check);
+            if (!probe.includeText) return { index };
+            const { text, truncated } = this.readText(
+              entry,
+              sheet,
+              check,
+              probe.bounds,
+              4000,
+            );
+            return { index, labels: { text, truncated } };
+          });
     const previous = this.vectorIndex.get(key);
     if (previous) {
       this.vectorIndex.delete(key);
@@ -398,23 +528,22 @@ export class PdfiumDocument {
       needle.includes(String.fromCharCode(0))
     )
       throw new Error('Invalid search string');
-    const run = () => this.findOnce(sheet, needle, check);
-    return this.source ? this.source.complete(run, () => {}, check) : run();
+    return this.withPage(sheet.pageIndex, check, (entry) =>
+      this.findOnce(entry, sheet, needle, check),
+    );
   }
-  private async findOnce(
+  private findOnce(
+    entry: ParsedPage,
     sheet: Sheet,
     needle: string,
     check: Check,
-  ): Promise<PageMatches> {
-    const page = await this.page(sheet.pageIndex, check, (pending) => pending);
+  ): PageMatches {
     const fn = this.runtime.fn,
       mem = this.runtime.mem;
-    let text = NULL_PTR,
-      buffer = NULL_PTR,
+    const text = this.textPage(entry);
+    let buffer = NULL_PTR,
       search = NULL_PTR;
     try {
-      text = fn.FPDFText_LoadPage(page);
-      if (!text) throw new Error('Could not load PDF text');
       const matches: PageMatches['matches'] = [];
       if (fn.FPDFText_CountChars(text) === 0)
         return { hasText: false, more: false, matches };
@@ -463,8 +592,6 @@ export class PdfiumDocument {
     } finally {
       if (search) fn.FPDFText_FindClose(search);
       if (buffer) mem.free(buffer);
-      if (text) fn.FPDFText_ClosePage(text);
-      fn.FPDF_ClosePage(page);
     }
   }
 
@@ -474,25 +601,13 @@ export class PdfiumDocument {
     region = titleBlockRegion(sheet),
     limit = TITLE_TEXT_LIMIT,
   ) {
-    const run = () => this.textOnce(sheet, check, region, limit);
-    return this.source ? this.source.complete(run, () => {}, check) : run();
+    return this.withPage(sheet.pageIndex, check, (entry) =>
+      this.readText(entry, sheet, check, region, limit),
+    );
   }
 
-  private async textOnce(
-    sheet: Sheet,
-    check: Check,
-    region: PdfRenderBounds,
-    limit: number,
-  ): Promise<PageText> {
-    const page = await this.page(sheet.pageIndex, check, (pending) => pending);
-    try {
-      return this.readText(page, sheet, check, region, limit);
-    } finally {
-      this.runtime.fn.FPDF_ClosePage(page);
-    }
-  }
   private readText(
-    page: Ptr,
+    entry: ParsedPage,
     sheet: Sheet,
     check: Check,
     region: PdfRenderBounds,
@@ -501,11 +616,9 @@ export class PdfiumDocument {
     const bounds = pdfTitleBlockBounds(sheet, region);
     const module = this.runtime.fn,
       memoryAccess = this.runtime.mem;
-    let text = NULL_PTR,
-      memory = NULL_PTR;
+    const text = this.textPage(entry);
+    let memory = NULL_PTR;
     try {
-      text = module.FPDFText_LoadPage(page);
-      if (!text) throw new Error('Unable to read title-block text');
       check();
       // Native bounded extraction excludes drawing text BEFORE counting/capping.
       // Two calls replace thousands of JS/WASM per-character geometry calls.
@@ -550,7 +663,6 @@ export class PdfiumDocument {
       };
     } finally {
       if (memory) memoryAccess.free(memory);
-      if (text) module.FPDFText_ClosePage(text);
     }
   }
 
@@ -585,20 +697,24 @@ export class PdfiumDocument {
     check: Check,
     wait: Wait,
   ) {
-    const run = () => this.drawOnce(sheet, bounds, scale, check, wait);
-    return this.source
-      ? this.source.complete(run, () => {}, check, wait)
-      : run();
+    const full = bounds.width >= sheet.width && bounds.height >= sheet.height;
+    return this.withPage(
+      sheet.pageIndex,
+      check,
+      ({ page }) => this.drawOnce(page, sheet, bounds, scale, check, wait),
+      wait,
+      full ? 'full' : 'crop',
+    );
   }
 
   private async drawOnce(
+    page: Ptr,
     sheet: Sheet,
     bounds: PdfRenderBounds,
     scale: number,
     check: Check,
     wait: Wait,
   ) {
-    const page = await this.page(sheet.pageIndex, check, wait);
     const module = this.runtime.fn;
     const mem = this.runtime.mem;
     const width = Math.ceil(bounds.width * scale),
@@ -668,7 +784,6 @@ export class PdfiumDocument {
       if (clip) mem.free(clip);
       if (matrix) mem.free(matrix);
       if (pixels) mem.free(pixels);
-      module.FPDF_ClosePage(page);
     }
   }
 }
