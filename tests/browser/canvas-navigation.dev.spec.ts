@@ -4,7 +4,7 @@ import { expect, test, type Locator } from '@playwright/test';
 import { expectNoDiagnostics, expectNoSilentHolds } from '@solidjs/diagnostics';
 import { captureBrowserArtifact } from '@solidjs/diagnostics/playwright';
 import type { paintTakeoff as PaintTakeoff } from '../../src/components/canvas/paint';
-import { drawWall, pagePoint, startProject } from './takeoff';
+import { pagePoint, startProject } from './takeoff';
 
 async function view(canvas: Locator) {
   return canvas.evaluate((element) => {
@@ -69,6 +69,7 @@ test('wheel and pinch anchor the cursor; pan and resize preserve the drawing vie
   const canvas = page.getByLabel('Drawing canvas', { exact: true });
   const drawing = await canvas.evaluateHandle((element) => {
     const sources = new Set<CanvasImageSource>();
+    const retained = new WeakSet<CanvasImageSource>();
     let count = 0;
     let smoothed = true;
     const original = Object.getOwnPropertyDescriptor(
@@ -78,9 +79,10 @@ test('wheel and pinch anchor the cursor; pan and resize preserve the drawing vie
     CanvasRenderingContext2D.prototype.drawImage = new Proxy(original, {
       apply(target, context: CanvasRenderingContext2D, args) {
         const source = args[0] as CanvasImageSource;
-        // The PDF lease is an ImageBitmap. Trace previews and draft
-        // snapshots are canvases with separate smoothing requirements.
-        if (context.canvas === element && source instanceof ImageBitmap) {
+        // A pointer frame may restore a copy of the viewport. Only exclude
+        // canvases we actually saw take their pixels from this drawing.
+        if (source === element) retained.add(context.canvas);
+        if (context.canvas === element && !retained.has(source)) {
           sources.add(source);
           count++;
           smoothed &&=
@@ -292,87 +294,6 @@ test('wheel and pinch anchor the cursor; pan and resize preserve the drawing vie
   expectNoDiagnostics(artifact);
   expectNoSilentHolds(artifact);
   expect(errors).toEqual([]);
-});
-
-test('wheel frames reuse trace pixels and settle at native resolution', async ({
-  page,
-}) => {
-  await startProject(page);
-  await drawWall(page);
-  const canvas = page.getByLabel('Drawing canvas', { exact: true });
-  const observer = await canvas.evaluateHandle(async (element) => {
-    const frame = () =>
-      new Promise<void>((resolve) =>
-        requestAnimationFrame(() => {
-          resolve();
-        }),
-      );
-    await frame();
-    await frame();
-    const proto = CanvasRenderingContext2D.prototype;
-    const stroke = Object.getOwnPropertyDescriptor(proto, 'stroke')
-      ?.value as CanvasRenderingContext2D['stroke'];
-    const draw = Object.getOwnPropertyDescriptor(proto, 'drawImage')
-      ?.value as CanvasRenderingContext2D['drawImage'];
-    let direct = 0;
-    let cached = 0;
-    const layers = new Set<HTMLCanvasElement>();
-    proto.stroke = new Proxy(stroke, {
-      apply(target, ctx: CanvasRenderingContext2D, args) {
-        if (ctx.canvas === element) direct++;
-        else cached++;
-        Reflect.apply(target, ctx, args);
-      },
-    });
-    proto.drawImage = new Proxy(draw, {
-      apply(target, ctx: CanvasRenderingContext2D, args) {
-        if (ctx.canvas === element && args[0] instanceof HTMLCanvasElement)
-          layers.add(args[0]);
-        Reflect.apply(target, ctx, args);
-      },
-    });
-    const rect = element.getBoundingClientRect();
-    const frames = [];
-    for (let i = 0; i < 4; i++) {
-      element.dispatchEvent(
-        new WheelEvent('wheel', {
-          deltaY: -20,
-          clientX: rect.left + rect.width / 2,
-          clientY: rect.top + rect.height / 2,
-          cancelable: true,
-        }),
-      );
-      await Promise.resolve();
-      await Promise.resolve();
-      await frame();
-      frames.push(cached);
-    }
-    return {
-      frames,
-      layers: layers.size,
-      direct: () => direct,
-      restore: () => {
-        proto.stroke = stroke;
-        proto.drawImage = draw;
-      },
-    };
-  });
-  try {
-    const { frames, layers } = await observer.evaluate((o) => ({
-      frames: o.frames,
-      layers: o.layers,
-    }));
-    expect(layers).toBe(1);
-    expect(frames[0]).toBeGreaterThan(0);
-    expect(new Set(frames).size).toBe(1);
-    await expect
-      .poll(() => observer.evaluate((o) => o.direct()))
-      .toBeGreaterThan(0);
-  } finally {
-    await observer.evaluate((o) => {
-      o.restore();
-    });
-  }
 });
 
 test('returning to a sheet restores its camera', async ({ page }) => {

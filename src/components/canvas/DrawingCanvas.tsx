@@ -44,7 +44,14 @@ import type { AnnotationKind } from '../../core/annotations';
 import { createAnnotationEditor } from './annotation-editor';
 import type { WingmanVisual } from '../../app/wingman-types';
 import { paintAnnotation, paintViewAnnotations } from './annotations';
-import { drawTraces, nearTrace, TraceLayer } from './trace-layer';
+import {
+  draggedItems,
+  dragTarget,
+  drawTraces,
+  MovingTraces,
+  nearTrace,
+  needsLayers,
+} from './trace-layer';
 import { paintTakeoff } from './paint';
 import type { PlanView, ViewportPort } from '../../app/wingman-types';
 import { paintPlanPresentation } from '../WingmanPreview';
@@ -116,6 +123,7 @@ type Edit =
   | { kind: 'point'; geometry: Geometry; expected: Observation }
   | {
       kind: 'move';
+      geometries: Geometry[];
       ids: string[];
       dx: number;
       dy: number;
@@ -139,6 +147,7 @@ type Gesture =
   | {
       kind: 'move';
       start: Point;
+      geometries: Geometry[];
       ids: string[];
       expected: Observation;
     };
@@ -899,33 +908,23 @@ export default function DrawingCanvas(props: {
   const previewingAnnotation = createMemo(
     () => editingAnnotations() && !!annotationEditor.preview(),
   );
-  const moving = createMemo(() => {
-    const current = edit();
-    return current?.kind === 'move' ? current.ids : current?.geometry.id;
-  });
   const traces = createMemo(
     () => {
       if (props.active === false) return null;
       const project = props.controller.project();
       const items = geometries();
-      const target = moving();
-      const ids = new Set(typeof target === 'string' ? [target] : target);
       return {
         items,
-        fixed:
-          target === undefined
-            ? items
-            : items.filter((item) => !ids.has(item.id)),
-        translated: Array.isArray(target)
-          ? items.filter((item) => ids.has(item.id))
-          : [],
         selected: selectedIds(),
         colors: geometryColors(),
         deductionIds: project ? deductionGeometryIds(project) : [],
+        layered: needsLayers(items),
       };
     },
     { name: 'canvas.traces' },
   );
+  // Keep every input to the retained pixels together. The image lease is
+  // imperative and is checked separately at paint time.
   const planState = createMemo(
     () => {
       const scene = traces();
@@ -996,75 +995,48 @@ export default function DrawingCanvas(props: {
       props.controller.renderRegion(sheet, bounds, dimension, signal),
     schedulePaint,
   );
-  const fixedLayer = new TraceLayer();
-  const movingLayer = new TraceLayer();
+  const movingTraces = new MovingTraces();
   let previous: Plan | undefined;
   let settle: ReturnType<typeof setTimeout> | undefined;
   function releaseTraces() {
     clearTimeout(settle);
-    fixedLayer.release();
-    movingLayer.release();
+    movingTraces.release();
     previous = undefined;
   }
   onCleanup(releaseTraces);
 
   function paintTraces(ctx: CanvasRenderingContext2D, state: Plan) {
     const { scene, camera, size, edit, presentation } = state;
-    const changed =
-      previous?.scene !== scene ||
-      previous.size !== size ||
-      previous.sheet !== state.sheet;
-    const inMotion =
-      (!changed && previous?.camera !== camera) ||
-      (edit && previous?.edit !== edit);
-    if (changed) releaseTraces();
-    previous = state;
-    // Only a moving preview lifts the edit above other objects. Once still,
-    // composite directly over the plan in document order, at native resolution.
-    if (!presentation && inMotion && scene.items.length) {
-      fixedLayer.draw(ctx, scene.fixed, scene, camera, size);
-      if (edit?.kind === 'point')
-        drawTraces(ctx, [edit.geometry], scene, camera, size);
-      if (edit?.kind === 'move')
-        movingLayer.draw(
-          ctx,
-          scene.translated,
-          scene,
-          {
-            ...camera,
-            x: camera.x + edit.dx * camera.zoom,
-            y: camera.y + edit.dy * camera.zoom,
-          },
-          size,
-        );
+    // Only a crowded sheet whose view or drag alone changed is in motion. Any
+    // other paint is a full draw that keeps nothing for the next one.
+    if (
+      scene.layered &&
+      !presentation &&
+      previous?.scene === scene &&
+      previous.size === size &&
+      previous.sheet === state.sheet &&
+      (previous.camera !== camera || (edit && previous.edit !== edit))
+    ) {
+      if (dragTarget(previous.edit) !== dragTarget(edit))
+        movingTraces.release();
+      previous = state;
+      movingTraces.draw(ctx, scene, edit, camera, size);
       clearTimeout(settle);
       settle = setTimeout(() => {
-        releasePlan();
+        releaseTraces();
         schedulePaint();
       }, 130);
       return;
     }
+    releaseTraces();
+    previous = state;
     let displayed = scene.items;
     if (presentation?.mode === 'plan') displayed = [];
-    else if (edit?.kind === 'point')
-      displayed = displayed.map((item) =>
-        item.id === edit.geometry.id ? edit.geometry : item,
-      );
-    else if (edit?.kind === 'move') {
-      const moved = new Set(edit.ids);
-      displayed = displayed.map((item) =>
-        moved.has(item.id)
-          ? {
-              ...item,
-              points: item.points.map((p) => ({
-                x: p.x + edit.dx,
-                y: p.y + edit.dy,
-              })),
-            }
-          : item,
-      );
+    else if (edit) {
+      const moved = new Map(draggedItems(edit).map((item) => [item.id, item]));
+      displayed = displayed.map((item) => moved.get(item.id) ?? item);
     }
-    drawTraces(ctx, displayed, scene, camera, size, () => {
+    drawTraces(ctx, displayed, scene, camera, size, displayed, () => {
       if (presentation)
         paintPlanPresentation(
           ctx,
@@ -1283,7 +1255,10 @@ export default function DrawingCanvas(props: {
   );
   onSettled(() => {
     if (!canvas) return;
-    const unregister = registerCanvasCapture(canvas, flushPaint);
+    const unregister = registerCanvasCapture(canvas, () => {
+      releaseTraces();
+      flushPaint();
+    });
     return () => {
       unregister();
       if (paintFrame) cancelAnimationFrame(paintFrame);
@@ -1611,15 +1586,12 @@ export default function DrawingCanvas(props: {
     props.controller.setActiveGroupId(null);
     const selected = props.controller.selection();
     const membership = selectedIds();
-    const tolerance = 7 / camera().zoom;
-    for (const geometry of geometries()) {
-      if (
-        !membership.has(geometry.id) ||
-        !nearTrace(geometry, point, tolerance)
-      )
-        continue;
+    const selectedGeometries = geometries().filter((item) =>
+      membership.has(item.id),
+    );
+    for (const geometry of selectedGeometries) {
       const index = geometry.points.findIndex(
-        (endpoint) => distance(point, endpoint) <= tolerance,
+        (endpoint) => distance(point, endpoint) <= 7 / camera().zoom,
       );
       if (index !== -1 && !event.shiftKey && !event.altKey) {
         gesture = {
@@ -1657,6 +1629,10 @@ export default function DrawingCanvas(props: {
     gesture = {
       kind: 'move',
       start: point,
+      geometries:
+        ids === selected
+          ? selectedGeometries
+          : geometries().filter((item) => item.id === hit.id),
       ids,
       expected: props.controller.observe(),
     };
@@ -1736,6 +1712,7 @@ export default function DrawingCanvas(props: {
       if (Math.hypot(dx, dy) * camera().zoom < 2 && !edit()) return;
       setEdit({
         kind: 'move',
+        geometries: gesture.geometries,
         ids: gesture.ids,
         dx,
         dy,
@@ -1885,10 +1862,6 @@ export default function DrawingCanvas(props: {
       resize();
     });
     observer.observe(element);
-    const checkDpr = () => {
-      if (viewport().dpr !== window.devicePixelRatio) resize();
-    };
-    window.addEventListener('resize', checkDpr);
     const keydown = (event: KeyboardEvent) => {
       if (
         props.reviewing ||
@@ -2025,7 +1998,6 @@ export default function DrawingCanvas(props: {
     window.addEventListener('blur', blur);
     return () => {
       observer.disconnect();
-      window.removeEventListener('resize', checkDpr);
       surface?.removeEventListener('wheel', wheel);
       window.removeEventListener('keydown', hidePopover, true);
       window.removeEventListener('keydown', keydown);
