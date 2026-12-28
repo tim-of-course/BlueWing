@@ -368,6 +368,18 @@ fn setup_desktop(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>>
                     .body(Cow::Owned(data))
                     .unwrap();
             }
+            // Bundled and downloaded pages both need these for SharedArrayBuffer,
+            // which lets PDFium wait for the ranges it needs. Without isolation
+            // the web app reads more. Not yet verified on the macOS scheme.
+            #[cfg(windows)]
+            for (name, value) in [
+                ("cross-origin-opener-policy", "same-origin"),
+                ("cross-origin-embedder-policy", "require-corp"),
+            ] {
+                response
+                    .headers_mut()
+                    .insert(name, tauri::http::HeaderValue::from_static(value));
+            }
         })
         .build()?;
     app.set_menu(tauri::menu::Menu::default(app.handle())?)?;

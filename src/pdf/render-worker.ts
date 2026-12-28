@@ -35,6 +35,11 @@ const jobs = new Map<number, RenderJob>();
 const operations = new Map<number, Operation>();
 let pdf: PdfiumDocument | undefined;
 let rangeTransport: PdfiumSource | undefined;
+// This document blocks the thread for each range it needs. After one failed
+// read its results are unusable, so `recovery` replaces it.
+let seeking: { pdf: PdfiumDocument; length: number } | undefined;
+let seekFailed = false;
+let recovery: Promise<void> | undefined;
 let capture: ReturnType<typeof observeDirectory> | undefined;
 let active: RenderJob | undefined;
 let opened = false;
@@ -100,6 +105,88 @@ async function operation(
   }
 }
 
+function openDocument(
+  input: Parameters<typeof PdfiumDocument.open>[0],
+  check: () => void,
+): Promise<PdfiumDocument> {
+  return PdfiumDocument.open(
+    input,
+    (rangeId, begin, end) => {
+      post({ type: 'range', rangeId, begin, end });
+    },
+    (source) => {
+      rangeTransport = source;
+    },
+    check,
+    wasmUrl,
+  );
+}
+
+/** Damaged or unreadable files are left to the ranged reader and its errors. */
+async function openSeeking(
+  length: number,
+  directory: Uint8Array | undefined,
+  check: () => void,
+): Promise<PdfiumDocument | undefined> {
+  try {
+    const document = await openDocument(
+      {
+        openFile: (runtime) =>
+          openFile(
+            runtime,
+            (range) => {
+              post({ type: 'block', range });
+            },
+            length,
+            directory,
+            () => {
+              seekFailed = true;
+            },
+          ),
+      },
+      check,
+    );
+    // Indexed cloud plans were already opened whole when they were imported.
+    if (seekFailed || (!directory && !document.intact)) return undefined;
+    seeking = { pdf: document, length };
+    return document;
+  } catch {
+    check();
+    return undefined;
+  }
+}
+
+async function recover(length: number): Promise<void> {
+  try {
+    pdf = await openDocument({ length }, () => {
+      if (fatalError) throw fatalError;
+    });
+  } catch (error) {
+    fatal(error instanceof Error ? error : new Error(String(error)));
+    throw error;
+  }
+}
+
+/** PDFium can report success with content missing after a failed read. Discard
+ * that result and repeat the operation with the ranged document. */
+async function usePdf<T>(
+  check: () => void,
+  run: (pdf: PdfiumDocument) => Promise<T>,
+): Promise<T> {
+  const current = documentProxy();
+  const source = current === seeking?.pdf ? seeking : undefined;
+  try {
+    const value = await run(current);
+    if (!source || !seekFailed) return value;
+  } catch (error) {
+    if (!source || !seekFailed) throw error;
+  }
+  check();
+  await (recovery ??= recover(source.length));
+  check();
+  return run(documentProxy());
+}
+
 async function open(
   message: Extract<PdfWorkerRequest, { type: 'open' }>,
   check: () => void,
@@ -118,34 +205,21 @@ async function open(
   }
   const tracked = capture;
   const source = message.source;
-  pdf = await PdfiumDocument.open(
+  if (
+    'length' in source &&
+    // Over a network, unindexed plans reread too much after cache eviction.
+    (source.directory || import.meta.env.VITE_BLUEWING_CLOUD !== '1') &&
+    globalThis.crossOriginIsolated &&
+    typeof SharedArrayBuffer === 'function'
+  )
+    pdf = await openSeeking(source.length, source.directory, check);
+  pdf ??= await openDocument(
     tracked && data
       ? {
           openFile: (runtime) => customFile(runtime, data.length, tracked.read),
         }
-      : 'directory' in source &&
-          globalThis.crossOriginIsolated &&
-          typeof SharedArrayBuffer === 'function'
-        ? {
-            openFile: (runtime) =>
-              openFile(
-                runtime,
-                (range) => {
-                  post({ type: 'block', range });
-                },
-                source.length,
-                source.directory,
-              ),
-          }
-        : source,
-    (rangeId, begin, end) => {
-      post({ type: 'range', rangeId, begin, end });
-    },
-    (source) => {
-      rangeTransport = source;
-    },
+      : source,
     check,
-    wasmUrl,
   );
   check();
   post({
@@ -159,10 +233,8 @@ async function importSheets(
   message: Extract<PdfWorkerRequest, { type: 'import' }>,
   check: () => void,
 ): Promise<void> {
-  const sheets = await documentProxy().import(
-    message.assetId,
-    message.name,
-    check,
+  const sheets = await usePdf(check, (pdf) =>
+    pdf.import(message.assetId, message.name, check),
   );
   check();
   const blocks = capture?.finish();
@@ -304,16 +376,15 @@ async function raster(job: RenderJob): Promise<void> {
         ? imageDimension(bounds, job.dimension)
         : Math.min(4096, Math.max(64, job.dimension))) /
       Math.max(bounds.width, bounds.height);
-    canvas = await documentProxy().draw(
-      job.sheet,
-      bounds,
-      scale,
-      () => {
-        checkJob(job);
-      },
-      (pending) => Promise.race([pending, interrupted]),
+    const check = () => {
+      checkJob(job);
+    };
+    canvas = await usePdf(check, (pdf) =>
+      pdf.draw(job.sheet, bounds, scale, check, (pending) =>
+        Promise.race([pending, interrupted]),
+      ),
     );
-    checkJob(job);
+    check();
     const drawMs = performance.now() - started;
     if (job.encode && job.dimension > PAGE_PREVIEW_DIMENSION) {
       // Match the cache's dimensions without compounding full-raster rounding.
@@ -441,10 +512,8 @@ scope.addEventListener('message', ({ data: message }) => {
       break;
     case 'lines':
       void operation(message.id, async (check) => {
-        const value = await documentProxy().lines(
-          message.sheet,
-          message.probe,
-          check,
+        const value = await usePdf(check, (pdf) =>
+          pdf.lines(message.sheet, message.probe, check),
         );
         check();
         post({ type: 'result', id: message.id, value });
@@ -452,10 +521,8 @@ scope.addEventListener('message', ({ data: message }) => {
       break;
     case 'find':
       void operation(message.id, async (check) => {
-        const value = await documentProxy().find(
-          message.sheet,
-          message.needle,
-          check,
+        const value = await usePdf(check, (pdf) =>
+          pdf.find(message.sheet, message.needle, check),
         );
         check();
         post({ type: 'result', id: message.id, value });
@@ -463,11 +530,13 @@ scope.addEventListener('message', ({ data: message }) => {
       break;
     case 'text':
       void operation(message.id, async (check) => {
-        const value = await documentProxy().text(
-          message.sheet,
-          check,
-          message.region,
-          message.region ? 12000 : undefined,
+        const value = await usePdf(check, (pdf) =>
+          pdf.text(
+            message.sheet,
+            check,
+            message.region,
+            message.region ? 12000 : undefined,
+          ),
         );
         check();
         post({ type: 'result', id: message.id, value });

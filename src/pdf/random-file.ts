@@ -18,12 +18,16 @@ export function provide(range: Range, bytes?: Uint8Array) {
   Atomics.notify(ready, 0);
 }
 
+/** With `failed`, an unavailable range fails this and every later read, so the
+ * owner can discard the document. Without it, the read throws. */
 export function openFile(
   module: PdfRuntimeModule,
   request: (range: Range) => void,
   length: number,
   directory?: Uint8Array,
+  failed?: () => void,
 ): Ptr {
+  let broken = false;
   const blocks: Range[] = [];
   const fast = unpackIndex(directory);
   let used = 0;
@@ -70,11 +74,19 @@ export function openFile(
   return customFile(module, length, (offset, remaining) => {
     const hit = fast.get(Math.floor(offset / indexBlock));
     if (hit) return hit.subarray(offset % indexBlock);
-    const block = read(offset, remaining);
-    return new Uint8Array(
-      block.buffer,
-      4 + offset - block.begin,
-      block.end - offset,
-    );
+    if (broken) return;
+    try {
+      const block = read(offset, remaining);
+      return new Uint8Array(
+        block.buffer,
+        4 + offset - block.begin,
+        block.end - offset,
+      );
+    } catch (error) {
+      if (!failed) throw error;
+      broken = true;
+      failed();
+      return;
+    }
   });
 }
