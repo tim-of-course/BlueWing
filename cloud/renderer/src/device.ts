@@ -232,6 +232,7 @@ function connect() {
     socket.send('batch:text');
     socket.send('survey:1');
     socket.send('members:1');
+    socket.send('members:2');
     socket.send('ready:' + String(concurrency));
     if (probe) {
       void probe().then(

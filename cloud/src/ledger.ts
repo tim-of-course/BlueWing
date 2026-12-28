@@ -5,6 +5,7 @@ import {
   unpackRevision,
   previousRevision,
   type JournalChange,
+  type MembershipVersion,
 } from '../../src/core/membership-delta';
 import {
   applyChanges,
@@ -289,9 +290,11 @@ export class Ledger {
     this.sizes = [];
     this.active = session;
   }
-  private changes(after: number, compact: boolean): JournalChange[] {
+  private changes(after: number, compact: MembershipVersion): JournalChange[] {
     const updates = this.session.changesSince(after);
-    return compact ? updates.map((entry) => packRevision(entry)) : updates;
+    return compact
+      ? updates.map((entry) => packRevision(entry, compact))
+      : updates;
   }
   get canShareView() {
     return !!this.active && !this.pinned && this.sizeBound <= 1_000_000;
@@ -317,7 +320,7 @@ export class Ledger {
   }
   // A helper which already has this head needs only the accepted suffix.
   // Never serve an unbounded history scan on behalf of a cache hint.
-  modelChanges(after: number, compact = false) {
+  modelChanges(after: number, compact: MembershipVersion = false) {
     const revision = this.session.observation.expectedRevision;
     const count = revision - after;
     if (count === 0) return [];
@@ -350,8 +353,9 @@ export class Ledger {
     for (let i = start + 1; i <= revision; i++) {
       const edit = unpackRevision(
         read(this.kv, 'edit:' + String(i)) as JournalChange,
-        project.groups,
+        project,
       );
+      requireThat(edit.revision === i, 500, 'Wrong project journal revision');
       applyChanges(project, edit.changes, edit.direction);
       project.revision = i;
     }
@@ -363,7 +367,10 @@ export class Ledger {
       requireThat(revision !== undefined, 404, 'Project not initialized');
       const current = this.snapshot(revision);
       const session = new ProjectSession(current);
-      const groups = { ...current.groups };
+      const base = {
+        groups: { ...current.groups },
+        takeoffs: { ...current.takeoffs },
+      };
       this.sizeBound =
         !revision && this.pinned
           ? this.pinned.text.length
@@ -377,7 +384,15 @@ export class Ledger {
         const stored = JSON.parse(text) as JournalChange;
         const size = 'format' in stored ? stored.expandedLength : text.length;
         if (size > budget) break;
-        recent.unshift(previousRevision(stored, groups));
+        // A checkpoint can still supply a valid head if an older delta is
+        // damaged. Never offer undo or a sync suffix across that gap.
+        if (stored.revision !== i) break;
+        try {
+          recent.unshift(previousRevision(stored, base));
+        } catch (error) {
+          if (!('format' in stored)) throw error;
+          break;
+        }
         this.sizes.unshift(size);
         budget -= size;
       }
@@ -386,7 +401,11 @@ export class Ledger {
     }
     return this.active;
   }
-  sync(actor: Actor, after: number, compact = false): ProjectSync {
+  sync(
+    actor: Actor,
+    after: number,
+    compact: MembershipVersion = false,
+  ): ProjectSync {
     const session = this.session;
     const revision = session.observation.expectedRevision;
     const { undo, redo } = session.history;
@@ -483,9 +502,7 @@ export class Ledger {
           413,
           'Operation exceeds the pilot history limit.',
         );
-        const record = this.compact
-          ? packRevision(entry, change.length)
-          : entry;
+        const record = this.compact ? packRevision(entry, 2, change) : entry;
         const persisted = record === entry ? change : JSON.stringify(record);
         write(this.kv, 'edit:' + String(revision), persisted, historyBudget);
         this.sizes.push(change.length);

@@ -1436,7 +1436,10 @@ export async function mcp(
     ? {
         workId: found[1] ?? '',
         revision: Number(found[2]),
-        compact: request.headers.get('x-bluewing-members-v1') === '1',
+        compact:
+          request.headers.get('x-bluewing-members-v2') === '1'
+            ? (2 as const)
+            : request.headers.get('x-bluewing-members-v1') === '1',
       }
     : undefined;
   const handler = createMcpHandler(

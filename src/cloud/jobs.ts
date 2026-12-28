@@ -1,7 +1,10 @@
 import type { Survey } from './survey';
 import type { Project, Geometry, Sheet, CommandCall } from '../core/types';
 import type { Changes } from '../core/session';
-import type { JournalChange } from '../core/membership-delta';
+import type {
+  JournalChange,
+  MembershipVersion,
+} from '../core/membership-delta';
 import type { SheetAnnotation } from '../core/annotations';
 import type { Probe } from '../pdf/vector-lines';
 import type { ViewPreset } from '../three/scene';
@@ -151,7 +154,7 @@ export interface Job {
 export interface ModelBase {
   workId: string;
   revision: number;
-  compact?: boolean;
+  compact?: MembershipVersion;
 }
 export interface ModelUpdate extends Omit<Job, 'task'> {
   task: Omit<ModelTask, 'project'>;

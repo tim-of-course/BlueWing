@@ -103,7 +103,7 @@ export class LocalModels {
       for (const record of delta.changes) {
         if (project.revision + 1 !== record.revision)
           throw new Error('Missing model revision');
-        const change = unpackRevision(record, project.groups);
+        const change = unpackRevision(record, project);
         applyChanges(project, change.changes, change.direction);
         project.revision = change.revision;
       }

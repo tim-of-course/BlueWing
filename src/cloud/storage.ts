@@ -55,11 +55,37 @@ class HostedSession extends ProjectSession {
   override get history() {
     return structuredClone(this.timeline);
   }
-  private apply(sync: ProjectSync) {
+  private async apply(sync: ProjectSync) {
+    try {
+      this.accept(sync);
+    } catch (error) {
+      if (!sync.changes || sync.snapshot) throw error;
+      // A failed suffix is atomic. Recover the accepted head without
+      // resubmitting an edit that the server already committed.
+      const full = await api<ProjectSync>(
+        'projects/' + this.observation.projectId,
+      );
+      if (!full.snapshot || full.revision < sync.revision) throw error;
+      this.accept(full);
+    }
+  }
+  private accept(sync: ProjectSync) {
     if (this.closed || sync.revision < this.observation.expectedRevision)
       return;
+    if (
+      !sync.snapshot &&
+      sync.revision > this.observation.expectedRevision &&
+      sync.changes?.at(-1)?.revision !== sync.revision
+    )
+      throw new Error('Incomplete project update');
+    const previous = this.timeline;
     this.timeline = sync.history;
-    this.synchronize(sync.snapshot ?? sync.changes ?? []);
+    try {
+      this.synchronize(sync.snapshot ?? sync.changes ?? []);
+    } catch (error) {
+      this.timeline = previous;
+      throw error;
+    }
     this.store.synced(this);
     this.store.offerModel(this);
   }
@@ -84,7 +110,7 @@ class HostedSession extends ProjectSession {
           const data = await api<ProjectSync>(
             `projects/${projectId}?after=${String(expectedRevision)}`,
           );
-          if (!this.store.drafting()) this.apply(data);
+          if (!this.store.drafting()) await this.apply(data);
           else this.pending = true;
         }
       } catch (reason) {
@@ -127,7 +153,7 @@ class HostedSession extends ProjectSession {
         const reply = await retry(() =>
           api<Commit>('projects/' + projectId + '/edit', 'POST', edit),
         );
-        this.apply(reply.sync);
+        await this.apply(reply.sync);
         return reply.result;
       } catch (error) {
         if (error instanceof CloudError && error.status === 409) {
