@@ -810,6 +810,9 @@ export default function App(props: {
         controller={controller}
         onSetup={startWingman}
         cloudMenu={props.cloudMenu}
+        onSettings={() => {
+          props.application?.cloud?.show('projects');
+        }}
         blocked={recipeOpen() || constructionOpen() || reviewOpen()}
         hasDraft={hasDraft()}
         drawing={draft()}

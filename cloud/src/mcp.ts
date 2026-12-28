@@ -963,9 +963,10 @@ function createServer(
   );
   tool(
     'wingman_read',
-    'Read your private user and agent messages, saved view coordinates and pause status. Pass after with the last message ID to only read new messages.',
+    'Read your private user and agent messages, saved view coordinates and pause status. Pass after with the last message ID. To stay in Wingman, use waitSeconds 25, renew on timeout and after every reply, and stop when chatOnly or paused.',
     {
       ...project,
+      waitSeconds: z.int().min(0).max(25).optional(),
       after: z.int().nonnegative().optional(),
       limit: z.int().min(1).max(50).optional(),
     },
@@ -975,6 +976,7 @@ function createServer(
           actor,
           Number(args.after ?? -1),
           Number(args.limit ?? 20),
+          Number(args.waitSeconds ?? 0),
         ),
       );
       return result(data);

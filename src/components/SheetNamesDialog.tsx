@@ -106,7 +106,7 @@ export default function SheetNamesDialog(props: {
               title blocks.
             </p>
             <p class="hint">
-              Review proposed names in Cloud → Agents. Read-only connections
+              Review proposed names in Settings → Agents. Read-only connections
               suggest names in chat. Edit access applies them in one undoable
               step.
             </p>

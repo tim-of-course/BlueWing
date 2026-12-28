@@ -194,6 +194,15 @@ async function api(request: Request, env: Env, url: URL) {
     const value = await body(request);
     return json(unwrap(await object.send(actor, id(value.operationId), value)));
   }
+  if (action === 'chat-mode' && method === 'POST') {
+    const { chatOnly } = await body(request, 256);
+    requireThat(
+      typeof chatOnly === 'boolean',
+      400,
+      'Choose a conversation mode.',
+    );
+    return json(unwrap(await object.setChatOnly(actor, chatOnly)));
+  }
   if (action === 'pause' && method === 'POST') {
     const { paused } = await body(request, 256);
     requireThat(typeof paused === 'boolean', 400, 'Choose pause or resume');

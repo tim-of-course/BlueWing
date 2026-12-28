@@ -110,6 +110,7 @@ export function RecentProjects(props: {
 interface HeaderProps {
   controller: WorkspaceController;
   onSetup(): void;
+  onSettings(): void;
   cloudMenu: ((controller: WorkspaceController) => JSX.Element) | undefined;
   blocked: boolean;
   hasDraft: boolean;
@@ -160,6 +161,17 @@ export default function WorkspaceHeader(props: HeaderProps) {
         }
       >
         <div class="menu-heading">{c.project()?.name ?? 'Bluewing'}</div>
+        <Show when={props.cloudMenu}>
+          <button
+            type="button"
+            onClick={() => {
+              props.onSettings();
+            }}
+          >
+            <Icon name="gear" />
+            {c.project() ? 'Project settings' : 'Workspace settings'}
+          </button>
+        </Show>
         <Show when={props.cloudMenu && c.project()}>
           <button
             type="button"

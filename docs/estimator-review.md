@@ -14,13 +14,13 @@ After signing in, choose **Start with Wingman**. Pick an existing project or cre
 2. Check the app and project on the Bluewing approval screen. **Propose changes** lets an agent reply and prepare drafts without publishing changes. **Read only** keeps replies in the external AI chat. Viewers have read-only access.
 3. Enable Bluewing in your AI chat. Copy the test prompt from setup and send it there. Approve the message if requested. Open Wingman when a new reply arrives. Only a new incoming message changes the panel to **New reply in Wingman**. Another agent on the same private conversation could also send it, so check the reply itself.
 
-For the next question, send a message in Wingman. Ask your AI to “check Wingman” if it is idle. Setup does not run a model in the background. Reopen setup from **Wingman options → Connect AI app**. Use **Cloud → Agents** for advanced settings and revocation.
+For the next question, send a message in Wingman. Ask your AI to “check Wingman” if it is idle. Setup does not run a model in the background. Reopen setup from **Wingman options → Connect AI app**. Use **Settings → Agents** for advanced settings and revocation.
 
 The native desktop app offers a local connection prompt for agents that can run commands on the same computer. Keep Bluewing open while the agent works.
 
 ## Desktop
 
-Two stacked control rows become one 50 px header. The project name opens the file menu. The active takeoff stays visible on the left, workspace views are in the middle, and edit history and tools are on the right. **Cloud** stays available in the hosted build. A narrow window drops secondary icons and shortens long names.
+Two stacked control rows become one 50 px header. The project name opens the file menu. The active takeoff stays visible on the left, workspace views are in the middle, and edit history and tools are on the right. The hosted app has a **Settings** gear and a **Project settings** entry in the project menu. Connection warnings appear only when sync needs attention. A narrow window drops secondary icons and shortens long names.
 
 | To do this                                                             | Go here                                                                                                                              |
 | ---------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
@@ -33,14 +33,14 @@ Two stacked control rows become one 50 px header. The project name opens the fil
 | Duplicate or delete                                                    | Select an item to reveal these actions at the bottom.                                                                                |
 | Zoom to the sheet or selection                                         | Controls in the corner of the plan                                                                                                   |
 | Choose a model angle or display                                        | Controls on the model. **Model filters** holds page scope, level, role, material and alignment.                                      |
-| See storage, manage connectors, or review agent drafts                 | **Cloud** in the hosted app                                                                                                          |
+| See storage, manage connectors, or review agent drafts                 | **Settings** in the hosted app                                                                                                       |
 | Send diagnostics                                                       | Project name → **Record performance**. Save from the status bar.                                                                     |
 
 Preserve the estimator's mouse choices. On the plan the wheel zooms around the pointer. Middle-drag or Space-drag pans. Left-drag retains selection and drawing behavior. In the model, left-drag orbits, middle-drag or Shift-drag pans, and right-drag or the wheel zooms. Keep pinning, hover previews, resize handles, compact tree rows and saved panel widths. Keep the current edit visible if the window narrows while a draft is open.
 
 ## Phone walkthrough
 
-1. Open a shared project link and sign in. To find another job, open **Cloud** and search the project names. **Project files and history** holds imports, downloads, copies and recovery. Tap the sheet title to search the set, switch takeoffs, or narrow the visible categories. The subtitle identifies the takeoff and project.
+1. Open a shared project link and sign in. To find another job, open **Settings** and search the project names. **Project files and history** holds imports, downloads, copies and recovery. Tap the sheet title to search the set, switch takeoffs, or narrow the visible categories. The subtitle identifies the takeoff and project.
 2. In **Plan**, use one finger to pan and pinch to zoom. Tap an item to see its measurement, groups and calculated materials. **Fit selection** frames it above the card. Use **Fit** to see the whole sheet again.
 3. In **3D**, drag to orbit, pinch to zoom, and use two fingers to pan. Tap a member for its material and source. **Show on plan** selects the source on its sheet. Switching away releases the model renderer. Reopening 3D on the same sheet restores the last inspected view.
 4. Tap **Ask Wingman** on a plan item or model member. Mark up the captured view or leave it as is. **Done** adds it to a message draft. **Cancel** returns to the item. Only **Send** shares the message. Use **Wingman** at the bottom to start with a question or revisit the conversation.

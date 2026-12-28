@@ -182,6 +182,12 @@ export class Messaging {
   private queue: Promise<unknown> = Promise.resolve();
   private listeners = new Set<(change: MessagingChange) => void>();
   private conversationToken: string = crypto.randomUUID();
+  private channel:
+    { project: string; chatOnly: boolean; listening: boolean } | undefined;
+  setChannel(project: string, chatOnly: boolean, listening: boolean) {
+    this.channel = { project, chatOnly, listening };
+    if (project === this.projectId) this.publish();
+  }
   private waiters = new Set<symbol>();
   private get waitToken() {
     return `${this.conversationToken}.${String(this.resumes)}`;
@@ -248,7 +254,11 @@ export class Messaging {
     return {
       projectId: this.projectId,
       paused: this.paused,
-      waiting: this.waiters.size > 0,
+      waiting:
+        this.waiters.size > 0 ||
+        (this.channel?.project === this.projectId && this.channel.listening),
+      chatOnly:
+        this.channel?.project === this.projectId && this.channel.chatOnly,
       loading: this.loading,
       loadError: this.loadError,
       activityError: this.activityError,

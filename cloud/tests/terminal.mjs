@@ -297,6 +297,22 @@ try {
   await run(worker('tools'), null, true);
   assert(!(await qa.api('/api/account')).connections.some((c) => c.id === id));
   assert.deepEqual((await run(['connections'])).connections, []);
+  await qa.api(base + '/chat-mode', 'POST', { chatOnly: true });
+  const chatId = await start();
+  const chat = await run(connect(chatId));
+  await qa.api(path(chatId), 'POST', { projectId, code: chat.code });
+  const paired = await run([...connect(chatId), '--wait', '--chat']);
+  assert.equal(paired.greeting, false);
+  assert.equal(
+    (await run(['call', 'project_read'])).result.counts.geometries,
+    0,
+  );
+  assert.equal(
+    (await run(['listen', '--after', '4', '--seconds', '1'])).chatOnly,
+    true,
+  );
+  await run(['logout']);
+  await qa.api(base + '/chat-mode', 'POST', { chatOnly: false });
   const liveId = await start();
   const liveClaim = await run(connect(liveId));
   await qa.api(path(liveId), 'POST', {

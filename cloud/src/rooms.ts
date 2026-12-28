@@ -32,7 +32,7 @@ import {
 } from './common';
 import { Devices, type DeviceRoute } from './devices';
 import type { ExtractedPage, PageLookup } from './compute';
-import { append, conversation, paused, unread } from './chat';
+import { append, conversation, paused, unread, chatOnly } from './chat';
 import {
   attempt,
   command,
@@ -139,13 +139,15 @@ export class ProjectRoom extends DurableObject<Env> {
   private watchers = new Set<{
     member: string;
     messages: boolean;
-    messagesOnly: boolean;
+    messagesOnly?: boolean;
+    listening?: boolean;
     finish: (reason: string) => void;
   }>();
   private wake(reason: string, member?: string) {
     for (const watcher of this.watchers)
       if (
         (!member || watcher.member === member) &&
+        (!watcher.listening || reason === 'message' || reason === 'control') &&
         (reason !== 'message' || watcher.messages) &&
         !(watcher.messagesOnly && ['revision', 'work'].includes(reason))
       )
@@ -158,7 +160,7 @@ export class ProjectRoom extends DurableObject<Env> {
     label: string,
     visual?: SharedPlan,
   ) {
-    if (kind !== 'agent') this.wake(kind, actor.id);
+    if (kind !== 'agent' && label !== 'listener') this.wake(kind, actor.id);
     this.ctx.waitUntil(
       this.devices.broadcast(
         {
@@ -196,10 +198,82 @@ export class ProjectRoom extends DurableObject<Env> {
         this.devices.offer(actor, calculation.workId, calculation.team),
     };
   }
-  messages(actor: Actor, after: number, limit: number) {
-    return this.ledger.run(() =>
-      conversation(this.ledger, actor, after, limit),
+  private listening(actor: Actor) {
+    return Array.from(this.watchers).some(
+      (w) => w.member === actor.id && w.listening,
     );
+  }
+  setChatOnly(actor: Actor, external: boolean) {
+    return this.ledger.run(() => {
+      requireThat(
+        actor.kind === 'session',
+        403,
+        'Only the signed-in user can switch chats.',
+      );
+      if (chatOnly(this.ledger, actor) !== external) {
+        this.ledger.kv.put('chat:' + actor.id + ':external', external);
+        this.privateNotice(actor, 'control', 'channel');
+      }
+      return { chatOnly: external };
+    });
+  }
+  messages(actor: Actor, after: number, limit: number, waitSeconds = 0) {
+    return attempt(async () => {
+      let pending: Promise<void> | undefined;
+      const read = () => ({
+        ...conversation(this.ledger, actor, after, limit),
+        listening: this.listening(actor),
+      });
+      const initial = unwrap(
+        await this.ledger.run(() => {
+          const current = read();
+          if (
+            !waitSeconds ||
+            current.chatOnly ||
+            current.paused ||
+            current.messages.length
+          )
+            return current;
+          requireThat(
+            !actor.parentId &&
+              actor.kind !== 'session' &&
+              after >= 0 &&
+              waitSeconds <= 25,
+            400,
+            'Wait with the last processed message ID.',
+          );
+          requireThat(this.watchers.size < 128, 429, 'Too many watchers.');
+          // Register before releasing the ledger, then wait outside its write queue.
+          pending = new Promise<void>((resolve) => {
+            const watcher = {
+              member: actor.id,
+              messages: true,
+              listening: true,
+              finish: () => {
+                clearTimeout(timer);
+                this.watchers.delete(watcher);
+                if (!this.listening(actor))
+                  this.privateNotice(actor, 'control', 'listener');
+                resolve();
+              },
+            };
+            const timer = setTimeout(watcher.finish, waitSeconds * 1000);
+            this.watchers.add(watcher);
+            if (!current.listening)
+              this.privateNotice(actor, 'control', 'listener');
+          });
+          return current;
+        }),
+      );
+      if (!pending) return initial;
+      await pending;
+      await checkReader(
+        this.env,
+        actor,
+        this.ledger.session.observation.projectId,
+      );
+      return unwrap(await this.ledger.run(read));
+    });
   }
   pause(actor: Actor, state: boolean) {
     return this.ledger.run(() => {

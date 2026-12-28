@@ -433,7 +433,7 @@ export class CloudStorage implements ProjectStorage {
     // The failed read is already our probe. Do not run it again on close.
     this.reconnect();
   }
-  private connect() {
+  private connect(retrying = false) {
     if (!this.current || !this.projectId) return;
     if (this.limitedUntil > Date.now()) {
       this.reconnect();
@@ -444,13 +444,13 @@ export class CloudStorage implements ProjectStorage {
     url.protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
     url.searchParams.set('member', this.directory.user.id);
     if (this.device) url.searchParams.set('compute', '1');
-    this.status = this.failures ? 'Reconnecting' : 'Connecting';
+    this.status = retrying || this.failures ? 'Reconnecting' : 'Connecting';
     this.publish();
     const socket = new WebSocket(url);
     this.socket = socket;
     this.retryTimer = window.setTimeout(() => {
       if (this.socket === socket && socket.readyState === WebSocket.CONNECTING)
-        this.connect();
+        this.connect(true);
     }, 15_000);
     socket.onopen = () => {
       if (this.socket !== socket) return;
@@ -461,7 +461,7 @@ export class CloudStorage implements ProjectStorage {
           socket.send('ping');
         },
         () => {
-          if (this.socket === socket) this.connect();
+          if (this.socket === socket) this.connect(true);
         },
       );
       this.ready = true;
