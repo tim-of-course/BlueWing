@@ -169,15 +169,17 @@ test('many small PDFs import in order through a few workers, up to a damaged fil
   page.on('worker', (worker) => {
     if (worker.url().includes('render-worker')) workers.push(worker.url());
   });
+  // Drawing a page makes its worker unfit for reuse, so only the opened sheet
+  // may draw here. Page preparation waits for pointer or key input, which these
+  // click events avoid, and the folded Sheets panel requests no thumbnails.
+  const press = (name: string) =>
+    page.getByRole('button', { name, exact: true }).dispatchEvent('click');
   await page.goto('/');
-  await page
-    .getByRole('button', { name: 'Create project', exact: true })
-    .click();
+  await press('Create project');
   await page.getByLabel('Project name', { exact: true }).fill('Many files');
-  await page.getByRole('button', { name: 'Save', exact: true }).click();
-  await openPanel(page, 'Sheets');
+  await press('Save');
   const choosing = page.waitForEvent('filechooser');
-  await page.getByRole('button', { name: 'Import PDF', exact: true }).click();
+  await press('Import PDF plans');
   const valid = await readFile('tests/fixtures/assessment-plan.pdf');
   const names = Array.from(
     { length: 12 },
@@ -206,8 +208,12 @@ test('many small PDFs import in order through a few workers, up to a damaged fil
       new RegExp(` · ${name}\\b`),
     );
   await expect(rows.first()).toHaveAttribute('aria-current', 'page');
-  // The opened sheet, two idle documents, and at most one more in between.
-  expect(workers.length).toBeLessThanOrEqual(5);
+  await expect(
+    page.getByRole('button', { name: /^Pin Sheets\b/ }),
+  ).toBeVisible();
+  // The first two files, and a third if the opened sheet is still drawing.
+  // Every later file, including the damaged one, reuses an idle worker.
+  expect(workers.length).toBeLessThanOrEqual(3);
   // Each file is still its own undo step.
   await page.getByRole('button', { name: /^Undo/ }).first().click();
   await expect(rows).toHaveCount(names.length - 1);
