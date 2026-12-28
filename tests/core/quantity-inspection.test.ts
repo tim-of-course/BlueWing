@@ -1,4 +1,4 @@
-﻿import assert from 'node:assert/strict';
+import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { calculateProject, quantityReport } from '../../src/core/calculations';
 import { executeCommandOnDraft } from '../../src/core/commands';
