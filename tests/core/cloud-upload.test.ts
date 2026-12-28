@@ -148,25 +148,24 @@ void test('refresh and unrelated edits pass a pending import, which appends afte
     );
   }));
 
-void test('closing the project cancels pending parts and never sends a sheet edit', () =>
+void test('closing the project stops after the parts in flight and never sends a sheet edit', () =>
   hosted(async (store, session) => {
-    const started = gate();
+    const started = gate(),
+      sent = gate();
     const methods: string[] = [];
     globalThis.fetch = (url, init) => {
       methods.push(String(init?.method));
       if ((url as string).endsWith('/start'))
-        return Promise.resolve(Response.json({ partSize: 8 }));
+        return Promise.resolve(Response.json({ partSize: 1 }));
       if (init?.method === 'PUT') {
         started.release();
-        return new Promise((_, reject) =>
-          init.signal?.addEventListener('abort', () => {
-            reject(new Error('cancelled'));
-          }),
+        return sent.promise.then(() =>
+          Response.json({ partNumber: 1, etag: 'one' }),
         );
       }
       return Promise.resolve(Response.json({}));
     };
-    store.stageAsset({ id: 'new', name: 'plan.pdf', data: new Uint8Array(1) });
+    store.stageAsset({ id: 'new', name: 'plan.pdf', data: new Uint8Array(9) });
     const pending = session.dispatchWithoutProject({
       ...session.observation,
       name: 'sheet.put',
@@ -175,8 +174,9 @@ void test('closing the project cancels pending parts and never sends a sheet edi
     await started.promise;
     const rejected = assert.rejects(pending, /abort/i);
     await store.close();
+    sent.release();
     await rejected;
-    assert.deepEqual(methods, ['POST', 'PUT', 'DELETE']);
+    assert.deepEqual(methods, ['POST', 'PUT', 'PUT', 'PUT', 'DELETE']);
   }));
 
 void test('an import outlasts repeated sheet conflicts, even during a draft, without uploading again', () =>

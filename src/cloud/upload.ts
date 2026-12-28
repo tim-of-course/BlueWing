@@ -108,6 +108,8 @@ export async function uploadSource(
       partHashes,
     });
   const info = await retryUpload(signal, begin);
+  const retry = <T>(action: () => Promise<T>) =>
+    retryUpload(signal, action, begin);
   if (info.ready) return;
   const pieces = Math.ceil(file.length / info.partSize);
   const parts: { partNumber: number; etag: string }[] = [];
@@ -128,19 +130,15 @@ export async function uploadSource(
               b * indexBlock >= start && b * indexBlock < start + data.length,
           )
           .slice(0, indexPerPart);
-        parts[index] = await retryUpload(
-          signal,
-          () =>
-            api(
-              base + '/' + String(index + 1),
-              'PUT',
-              data,
-              blocks?.length
-                ? { 'x-bluewing-blocks': blocks.join(',') }
-                : undefined,
-              signal,
-            ),
-          begin,
+        parts[index] = await retry(() =>
+          api(
+            base + '/' + String(index + 1),
+            'PUT',
+            data,
+            blocks?.length
+              ? { 'x-bluewing-blocks': blocks.join(',') }
+              : undefined,
+          ),
         );
         done++;
         progress(

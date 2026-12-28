@@ -25,7 +25,6 @@ export async function request(
   method = 'GET',
   input?: unknown,
   headers?: HeadersInit,
-  signal?: AbortSignal,
 ) {
   const values = new Headers(headers);
   values.set('x-bluewing-api', apiVersion);
@@ -37,7 +36,6 @@ export async function request(
     credentials: 'same-origin',
     redirect: 'error',
     cache: 'no-store',
-    ...(signal ? { signal } : {}),
   };
   if (input instanceof Blob) init.body = input;
   else if (input instanceof Uint8Array)
@@ -66,11 +64,8 @@ export async function api<T>(
   method = 'GET',
   input?: unknown,
   headers?: HeadersInit,
-  signal?: AbortSignal,
 ): Promise<T> {
-  return (await (
-    await request(path, method, input, headers, signal)
-  ).json()) as T;
+  return (await (await request(path, method, input, headers)).json()) as T;
 }
 /** Retry safe reads or writes that carry an operation or upload identity. */
 export async function retry<T>(action: () => Promise<T>) {
