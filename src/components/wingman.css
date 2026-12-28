@@ -451,3 +451,82 @@
   width: 100%;
   min-height: 120px;
 }
+
+.wingman-mode {
+  display: flex;
+  gap: 2px;
+  background: #101923;
+  border-radius: 8px;
+  padding: 3px;
+}
+.wingman-header > strong {
+  margin-right: auto;
+}
+.wingman-header .wingman-mode {
+  background: transparent;
+  padding: 0;
+  gap: 18px;
+  margin-right: auto;
+  min-width: 0;
+}
+.wingman-header .wingman-mode button {
+  position: relative;
+  padding: 0 2px;
+  height: 32px;
+  white-space: nowrap;
+  background: none;
+  font-weight: 500;
+  color: #9eb0c6;
+}
+.wingman-header .wingman-mode button:hover {
+  color: #f0f6ff;
+}
+.wingman-header .wingman-mode button[aria-pressed='true'] {
+  color: #eaf3ff;
+}
+.wingman-header .wingman-mode button[aria-pressed='true']::after {
+  content: '';
+  position: absolute;
+  inset: auto 0 -5px;
+  height: 2px;
+  border-radius: 2px;
+  background: #85caff;
+}
+.workspace[data-review] .wingman-header .wingman-mode button {
+  font-size: 14px;
+  height: 42px;
+}
+.wingman-mode button {
+  flex: 1;
+  background: transparent;
+  border: 0;
+  border-radius: 6px;
+  color: #afc1d3;
+  padding: 6px;
+  font-size: 12px;
+}
+.wingman-setup .wingman-mode button[aria-pressed='true'] {
+  background: #284462;
+  color: #ecf5ff;
+}
+.wingman-route {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: #b0c3d8;
+  font-size: 12px;
+  line-height: 1.4;
+  margin: 6px 10px 4px;
+  justify-content: space-between;
+}
+.wingman-route button {
+  flex: none;
+  padding: 6px 0;
+  background: none;
+  border: 0;
+  color: #9bcaff;
+  font-size: 12px;
+}
+.wingman-chat form[hidden] {
+  display: none;
+}

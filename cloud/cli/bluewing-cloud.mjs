@@ -21,13 +21,15 @@ const root =
   process.env.BLUEWING_CLOUD_HOME || join(homedir(), '.bluewing-cloud');
 const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 const help = `bluewing-cloud <command> [--connection ID]
-  connect <setup URL> [--wait]   Pair with Wingman. --wait finishes automatically after approval.
+  connect <setup URL> [--wait] [--chat]   Pair with Wingman. --wait finishes automatically after approval.
   connections           List local connection IDs
   status                Verify identity, scope and expiration
   hello                 Send the setup greeting once
   tools [tool]          List available tools or inspect one schema
   call <tool>           JSON via --stdin or --file PATH (default {})
   wait [--after ID] [--seconds 25]   Wait up to 300 seconds for Wingman
+  listen --after ID     Wait for a Wingman question for up to five minutes
+  reply --after ID --stdin   Send {"text":"..."} and listen again
   worker [--worker-id UUID]   Create a restricted worker or retry by ID
   logout                Revoke access and remove this credential
 Use BLUEWING_CONNECTION or --connection when several connections exist.
@@ -316,8 +318,37 @@ async function wait(config, options) {
   check(Number.isSafeInteger(cursor) && cursor >= 0, 'Invalid message cursor.');
   const end = Date.now() + seconds * 1000;
   const remaining = () => Math.max(1, end - Date.now());
+  if (options.listening) {
+    do {
+      const { result } = await call(
+        config,
+        'wingman_read',
+        {
+          after: cursor,
+          waitSeconds: Math.min(25, Math.ceil(remaining() / 1000)),
+        },
+        Math.min(25000, remaining()) + 15000,
+      );
+      if (result.chatOnly)
+        return {
+          chatOnly: true,
+          next: cursor,
+          instruction: 'Stop listening. Continue in the original AI chat.',
+        };
+      if (result.paused) return { paused: true, next: cursor };
+      const next = result.messages.at(-1)?.id ?? cursor;
+      const messages = result.messages.filter((m) => m.sender === 'user');
+      cursor = next;
+      if (messages.length) return { ...result, messages, next };
+      // A server without long polling should never receive a tight retry loop.
+      if (result.listening === undefined && !result.messages.length)
+        await sleep(Math.min(2000, remaining()));
+    } while (Date.now() < end);
+    return { timeout: true, next: cursor };
+  }
   let revision = 0;
   let fetchMessages = true;
+  let messagesOnly = true;
   while (Date.now() < end || fetchMessages) {
     if (fetchMessages) {
       // Never start a read that marks messages seen with only the last
@@ -347,12 +378,21 @@ async function wait(config, options) {
           {
             after: revision,
             waitSeconds: Math.min(25, Math.ceil(remaining() / 1000)),
+            ...(messagesOnly ? { messagesOnly } : {}),
           },
           remaining(),
         )
       ).result;
     } catch (error) {
       if (error.name === 'TimeoutError') break;
+      // An older server names the field it does not know. Wake on edits there.
+      if (
+        messagesOnly &&
+        String(error.details?.detail).includes('messagesOnly')
+      ) {
+        messagesOnly = false;
+        continue;
+      }
       throw error;
     }
     if (activity.paused) return { paused: true, next: cursor };
@@ -363,6 +403,34 @@ async function wait(config, options) {
       await sleep(Math.min(200, remaining()));
   }
   return { timeout: true, next: cursor };
+}
+async function listen(config, connection, options) {
+  check(
+    options.after !== undefined,
+    'Pass --after with the last processed message ID.',
+  );
+  const result = await wait(config, {
+    ...options,
+    listening: true,
+    seconds: options.seconds ?? 300,
+  });
+  const next = result.next;
+  return {
+    ...result,
+    instruction:
+      result.chatOnly || result.paused
+        ? 'End this wait and continue in the original AI chat.'
+        : result.timeout
+          ? 'Idle timeout. Tell the user here that listening ended. Resume with listen --connection ' +
+            connection +
+            ' --after ' +
+            next
+          : 'Answer inside Wingman using reply --connection ' +
+            connection +
+            ' --after ' +
+            next +
+            ' --stdin with JSON {"text":"..."}. This also listens for the next question. Keep doing this until I stop or the wait times out. If I ask to stop, use call wingman_send instead and finish.',
+  };
 }
 function hello(config, id) {
   return call(
@@ -375,7 +443,7 @@ function hello(config, id) {
     15000,
   );
 }
-async function finish(config, connection, claim) {
+async function finish(config, connection, claim, chatOnly) {
   if (!claim.approved)
     process.stderr.write(
       json({
@@ -405,7 +473,7 @@ async function finish(config, connection, claim) {
       await sleep(2000);
       continue;
     }
-    const greeting = info.access !== 'read';
+    const greeting = !chatOnly && info.access !== 'read';
     let cursor = 0;
     if (greeting) {
       try {
@@ -424,12 +492,15 @@ async function finish(config, connection, claim) {
       projectId: info.projectId,
       access: info.access,
       greeting,
-      next:
-        'Use --connection ' +
-        connection +
-        ' with tools, call or wait. Check for new requests using wait --after ' +
-        cursor +
-        ' then --after <next>. Reply via call wingman_send --stdin with JSON {"text":"..."}, when permitted. Use worker for subagents.',
+      next: greeting
+        ? 'Run listen --connection ' +
+          connection +
+          ' --after ' +
+          cursor +
+          ' now. Use reply to respond and keep listening. Allow 300 seconds per wait. Renew the same cursor if your shell interrupts it.'
+        : 'Continue in this AI chat. Use --connection ' +
+          connection +
+          ' with tools and call. Do not start a Wingman wait.',
     };
   }
   throw new Failure(
@@ -444,6 +515,7 @@ async function main() {
       allowPositionals: true,
       options: {
         wait: { type: 'boolean' },
+        chat: { type: 'boolean' },
         'worker-id': { type: 'string' },
         connection: { type: 'string' },
         file: { type: 'string' },
@@ -507,6 +579,7 @@ async function main() {
         { ...config, projectId: claim.projectId },
         invitation,
         claim,
+        options.chat,
       );
     if (claim.approved) return { connection: invitation, approved: true };
     return {
@@ -572,7 +645,11 @@ async function main() {
   }
   if (command === 'hello') return hello(config, id);
   if (command === 'wait') return wait(config, options);
-  check(command === 'call', 'Unknown command. Run --help.');
+  if (command === 'listen') return listen(config, id, options);
+  check(
+    command === 'call' || command === 'reply',
+    'Unknown command. Run --help.',
+  );
   check(!options.file || !options.stdin, 'Choose --file or --stdin.');
   let args = {};
   if (options.file || options.stdin) {
@@ -583,6 +660,24 @@ async function main() {
     } catch {
       throw new Failure('Could not read UTF-8 JSON input.');
     }
+  }
+  if (command === 'reply') {
+    const cursor = Number(options.after);
+    check(
+      Number.isSafeInteger(cursor) && cursor >= 0,
+      'Pass --after with the last processed message ID.',
+    );
+    check(
+      options.seconds === undefined ||
+        (Number.isInteger(+options.seconds) &&
+          +options.seconds >= 1 &&
+          +options.seconds <= 300),
+      'Use 1 to 300 seconds.',
+    );
+    args.operationId ??= 'reply-' + id + '-' + cursor;
+    const sent = await call(config, 'wingman_send', args);
+    // Keep the user's cursor. Advancing to our reply would skip questions sent while working.
+    return { sent: sent.result.id, ...(await listen(config, id, options)) };
   }
   return call(config, arg, args);
 }

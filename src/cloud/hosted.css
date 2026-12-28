@@ -43,21 +43,24 @@
 .cloud-login .cloud-error {
   color: #fda4af;
 }
-.cloud-action,
+.workspace-settings,
+.settings-trigger,
 .cloud-check {
   display: inline-flex;
   align-items: center;
   gap: 7px;
   white-space: nowrap;
 }
-.cloud-state {
-  width: 7px;
-  height: 7px;
-  background: #94a3b8;
-  border-radius: 50%;
+.sync-warning,
+.transfer-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--quiet);
+  font-size: 12px;
 }
-.cloud-state.is-live {
-  background: #4adea4;
+.sync-warning {
+  color: #f3bd78;
 }
 .dialog.compact.cloud-menu {
   width: min(540px, 95vw);

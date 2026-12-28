@@ -1,6 +1,12 @@
 import { commandRegistry } from '../core/commands';
 import { ProjectConflictError, ProjectSession } from '../core/session';
-import type { CommandRequest, CommandResult, Project } from '../core/types';
+import type {
+  CommandCall,
+  CommandRequest,
+  CommandResult,
+  Project,
+  Sheet,
+} from '../core/types';
 import type { LibraryStorage } from '../platform/assembly-library';
 import type {
   Asset,
@@ -11,10 +17,16 @@ import type { PdfDocuments } from '../pdf/documents';
 import { api, CloudError, request, retry } from './api';
 import { uploadSource } from './upload';
 import { heartbeat } from './heartbeat';
+import { sharedPreviews } from './previews';
 import { smallFile } from '../pdf/seek-index';
-import { assist } from './browser-compute';
+import {
+  assist,
+  closeCalculator,
+  type SerializedRequest,
+} from './browser-compute';
 import { Conversation } from './conversation';
-import { reuseModel, type DeviceRequest, type ReuseRequest } from './jobs';
+import { expandOwnership } from './ownership-delta';
+import type { DeviceRequest, ReuseRequest } from './jobs';
 import type {
   Directory,
   EditResult,
@@ -37,6 +49,9 @@ class HostedSession extends ProjectSession {
   private tail = Promise.resolve();
   private loading = false;
   private pending = false;
+  private serialized: { revision: number; text: string } | undefined;
+  /** An update did not fit this tab's copy. Replace it with a snapshot. */
+  private stale = false;
   closed = false;
   constructor(
     project: Project,
@@ -58,10 +73,30 @@ class HostedSession extends ProjectSession {
   private apply(sync: ProjectSync) {
     if (this.closed || sync.revision < this.observation.expectedRevision)
       return;
+    let update;
+    try {
+      update =
+        sync.snapshot ??
+        expandOwnership(sync.changes ?? [], () => this.workspaceView());
+    } catch {
+      // The server already saved these edits, so do not report one as failed.
+      this.stale = true;
+      this.refresh();
+      return;
+    }
+    if (sync.snapshot) this.stale = false;
     this.timeline = sync.history;
-    this.synchronize(sync.snapshot ?? sync.changes ?? []);
+    this.synchronize(update);
     this.store.synced(this);
     this.store.offerModel(this);
+  }
+  /** Each page of an estimate asks for this. Only the server's commits, which
+   * always raise the revision, can change a hosted project. */
+  override serializeProject() {
+    const revision = this.observation.expectedRevision;
+    if (this.serialized?.revision !== revision)
+      this.serialized = { revision, text: super.serializeProject() };
+    return this.serialized.text;
   }
   private queue<T>(operation: () => Promise<T>) {
     const result = this.tail.then(operation);
@@ -70,6 +105,12 @@ class HostedSession extends ProjectSession {
       () => undefined,
     );
     return result;
+  }
+  private latest() {
+    const { projectId, expectedRevision } = this.observation;
+    return api<ProjectSync>(
+      `projects/${projectId}?after=${String(this.stale ? -1 : expectedRevision)}`,
+    );
   }
   refresh(onlyPending = false) {
     if (onlyPending && !this.pending) return;
@@ -80,10 +121,7 @@ class HostedSession extends ProjectSession {
       try {
         while (this.pending && !this.closed && !this.store.drafting()) {
           this.pending = false;
-          const { projectId, expectedRevision } = this.observation;
-          const data = await api<ProjectSync>(
-            `projects/${projectId}?after=${String(expectedRevision)}`,
-          );
+          const data = await this.latest();
           if (!this.store.drafting()) this.apply(data);
           else this.pending = true;
         }
@@ -106,7 +144,9 @@ class HostedSession extends ProjectSession {
       project: this.project,
     }));
   }
-  override dispatchWithoutProject(call: CommandRequest): Promise<Summary> {
+  override async dispatchWithoutProject(
+    call: CommandRequest,
+  ): Promise<Summary> {
     if (!this.mutation(call)) return super.dispatchWithoutProject(call);
     const { name, payload, takeoffId, expectedRevision, projectId } =
       structuredClone(call);
@@ -117,20 +157,52 @@ class HostedSession extends ProjectSession {
       expectedRevision,
       operationId: crypto.randomUUID(),
     };
-    return this.queue(async () => {
+    const check = () => {
       if (this.closed || projectId !== this.observation.projectId)
         throw new Error('Project is no longer active');
       if (this.store.directory.user.role === 'viewer')
         throw new Error('This project is read only.');
-      try {
-        await this.store.upload();
-        const reply = await retry(() =>
-          api<Commit>('projects/' + projectId + '/edit', 'POST', edit),
-        );
-        this.apply(reply.sync);
-        return reply.result;
-      } catch (error) {
-        if (error instanceof CloudError && error.status === 409) {
+    };
+    check();
+    const upload = this.store.upload({ name, payload });
+    const pages = upload && (await upload);
+    return this.queue(async () => {
+      for (let attempt = 0; ; attempt++) {
+        check();
+        // Only a batch of new PDF pages is independent of intervening edits.
+        if (pages) {
+          const current = this.workspaceView().sheets;
+          if (pages.some((sheet) => Object.hasOwn(current, sheet.id)))
+            throw new Error('A sheet with this ID already exists.');
+          if (edit.expectedRevision < this.observation.expectedRevision) {
+            edit.expectedRevision = this.observation.expectedRevision;
+            let order = Math.max(
+              -1,
+              ...Object.values(current).map((s) => s.order ?? s.pageIndex),
+            );
+            for (const sheet of pages) sheet.order = ++order;
+          }
+        }
+        try {
+          const reply = await retry(() =>
+            api<Commit>('projects/' + projectId + '/edit', 'POST', edit),
+          );
+          this.apply(reply.sync);
+          return reply.result;
+        } catch (error) {
+          if (!(error instanceof CloudError) || error.status !== 409)
+            throw error;
+          // A teammate's sheet change can beat its socket notice. Catch up
+          // here, ahead of other queued work, and add the pages after it. A
+          // saved import applies the same changes, even during a draft.
+          // Each retry needs a newer revision and a new operation ID.
+          if (pages && attempt < 20) {
+            this.apply(await retry(() => this.latest()));
+            if (this.observation.expectedRevision > edit.expectedRevision) {
+              edit.operationId = crypto.randomUUID();
+              continue;
+            }
+          }
           this.refresh();
           throw new ProjectConflictError(
             projectId,
@@ -138,7 +210,6 @@ class HostedSession extends ProjectSession {
             error.message,
           );
         }
-        throw error;
       }
     });
   }
@@ -147,10 +218,21 @@ class HostedSession extends ProjectSession {
 /** Browser-side project adapter. Mutations send commands and get deltas back.
  * UI measurements, interactive previews and page preparation stay local. */
 export class CloudStorage implements ProjectStorage {
+  readonly previews = sharedPreviews(
+    () => this.path(),
+    () => this.directory.user.role !== 'viewer',
+  );
   readonly chat = new Conversation();
   private projectId: string | null = null;
   private initial: ProjectSync | undefined;
-  private staged = new Map<string, Asset & { blocks?: number[] }>();
+  private staged = new Map<
+    string,
+    Asset & {
+      blocks?: number[];
+      upload?: Promise<void>;
+      stop?: AbortController;
+    }
+  >();
   private current: HostedSession | undefined;
   private socket: WebSocket | undefined;
   private monitor: ReturnType<typeof heartbeat> | undefined;
@@ -351,7 +433,7 @@ export class CloudStorage implements ProjectStorage {
     // The failed read is already our probe. Do not run it again on close.
     this.reconnect();
   }
-  private connect() {
+  private connect(retrying = false) {
     if (!this.current || !this.projectId) return;
     if (this.limitedUntil > Date.now()) {
       this.reconnect();
@@ -362,13 +444,13 @@ export class CloudStorage implements ProjectStorage {
     url.protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
     url.searchParams.set('member', this.directory.user.id);
     if (this.device) url.searchParams.set('compute', '1');
-    this.status = this.failures ? 'Reconnecting' : 'Connecting';
+    this.status = retrying || this.failures ? 'Reconnecting' : 'Connecting';
     this.publish();
     const socket = new WebSocket(url);
     this.socket = socket;
     this.retryTimer = window.setTimeout(() => {
       if (this.socket === socket && socket.readyState === WebSocket.CONNECTING)
-        this.connect();
+        this.connect(true);
     }, 15_000);
     socket.onopen = () => {
       if (this.socket !== socket) return;
@@ -379,7 +461,7 @@ export class CloudStorage implements ProjectStorage {
           socket.send('ping');
         },
         () => {
-          if (this.socket === socket) this.connect();
+          if (this.socket === socket) this.connect(true);
         },
       );
       this.ready = true;
@@ -395,7 +477,7 @@ export class CloudStorage implements ProjectStorage {
       this.monitor?.received();
       if (typeof event.data !== 'string' || event.data === 'pong') return;
       let message = JSON.parse(event.data) as
-        LiveNotice | DeviceRequest | ReuseRequest;
+        LiveNotice | DeviceRequest | ReuseRequest | SerializedRequest;
       if (message.kind === 'model') {
         const head = this.current?.observation;
         if (
@@ -408,7 +490,13 @@ export class CloudStorage implements ProjectStorage {
           this.offerModel();
           return;
         }
-        message = reuseModel(message, this.current.project);
+        const { jobId, job } = message;
+        const project = this.current.serializeProject();
+        message = {
+          kind: 'compute',
+          jobId,
+          job: { ...job, task: { ...job.task, project } },
+        };
       }
       if (message.kind === 'compute') {
         if (this.device && this.pdf && this.projectId)
@@ -445,27 +533,52 @@ export class CloudStorage implements ProjectStorage {
     if (file) file.blocks = blocks;
   }
   discardStagedAssets() {
+    for (const { stop } of this.staged.values()) stop?.abort();
+    this.progress = '';
     this.staged.clear();
   }
-  async upload() {
-    for (const [id, asset] of this.staged) {
-      const { data, name } = asset;
-      await uploadSource(
-        this.path(),
-        {
-          id,
-          name,
-          length: data.length,
-          ...(asset.blocks ? { blocks: asset.blocks } : {}),
-          read: (offset, length) => data.subarray(offset, offset + length),
-        },
-        (status) => {
-          this.progress = status;
-          this.publish();
-        },
-      );
+  upload(edit: CommandCall) {
+    if (!this.staged.size) return;
+    const commands =
+      edit.name === 'batch'
+        ? (edit.payload as { commands: CommandCall[] }).commands
+        : [edit];
+    const pages = commands
+      .filter((c) => c.name === 'sheet.put')
+      .map((c) => c.payload as Sheet);
+    const assets = new Set(pages.map((page) => page.assetId));
+    const uploads = [...assets]
+      .map((id) => this.uploadAsset(id))
+      .filter((pending) => pending !== undefined);
+    if (!uploads.length) return;
+    const append =
+      uploads.length === assets.size && pages.length === commands.length;
+    return Promise.all(uploads).then(() => (append ? pages : undefined));
+  }
+  private uploadAsset(id: string) {
+    const asset = this.staged.get(id);
+    if (!asset) return;
+    const { data, name } = asset;
+    const stop = (asset.stop ??= new AbortController());
+    return (asset.upload ??= uploadSource(
+      this.path(),
+      {
+        id,
+        name,
+        length: data.length,
+        ...(asset.blocks ? { blocks: asset.blocks } : {}),
+        read: (offset, length) => data.subarray(offset, offset + length),
+      },
+      (status) => {
+        if (this.staged.get(id) !== asset) return;
+        this.progress = status;
+        this.publish();
+      },
+      stop,
+    ).then(() => {
+      stop.signal.throwIfAborted();
       this.staged.delete(id);
-    }
+    }));
   }
   async openAsset(id: string): Promise<AssetRange> {
     const path = this.path() + '/assets/' + encodeURIComponent(id);
@@ -478,8 +591,9 @@ export class CloudStorage implements ProjectStorage {
     const fetchBlock = async (
       begin: number,
       end = Math.min(size, begin + blockSize),
+      from = path,
     ) => {
-      const response = await request(path, 'GET', undefined, {
+      const response = await request(from, 'GET', undefined, {
         Range: `bytes=${String(begin)}-${String(end - 1)}`,
       });
       const bytes = new Uint8Array(await response.arrayBuffer());
@@ -501,6 +615,10 @@ export class CloudStorage implements ProjectStorage {
             directory,
             read: (offset, length) =>
               retry(() => fetchBlock(offset, offset + length)),
+            pages: (offset, length) =>
+              retry(() =>
+                fetchBlock(offset, offset + length, path + '/directory'),
+              ),
           };
       }
     }
@@ -561,6 +679,7 @@ export class CloudStorage implements ProjectStorage {
     this.projectId = null;
     this.initial = undefined;
     this.pdf = undefined;
+    closeCalculator();
     this.disconnect();
     this.discardStagedAssets();
     this.status = 'Cloud';

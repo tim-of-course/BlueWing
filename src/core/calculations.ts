@@ -601,7 +601,22 @@ export function quantityReport(result: CalculationSnapshot, project?: Project) {
 export function inspectQuantities(
   result: CalculationSnapshot,
   project: Project,
+  {
+    compact,
+    filter,
+  }: {
+    compact?: boolean;
+    filter?: { outputId: string; quantityKey?: string };
+  } = {},
 ) {
+  const outputs = filter
+    ? result.outputs.filter(
+        (output) =>
+          output.outputId === filter.outputId &&
+          (filter.quantityKey === undefined ||
+            output.quantityKey === filter.quantityKey),
+      )
+    : result.outputs;
   const coverage = result.sourceCoverage;
   const named = (list: typeof coverage.ungroupedGeometry) => ({
     count: list.count,
@@ -612,6 +627,13 @@ export function inspectQuantities(
   });
   return {
     ...quantityReport(result, project),
+    outputs: compact
+      ? outputs.map(({ sources, ...output }) => ({
+          ...output,
+          sourceCount: sources.length,
+          diagnostics: [...new Set(output.diagnostics)],
+        }))
+      : outputs,
     sourceCoverage: {
       ungroupedGeometry: named(coverage.ungroupedGeometry),
       geometryInUnassignedGroups: named(coverage.geometryInUnassignedGroups),
@@ -714,10 +736,14 @@ export function exportQuantities(
   return rows.map(csvRow).join('\r\n');
 }
 
-function* pieceRows(project: Project, result: CalculationSnapshot) {
+function* pieceRows(
+  project: Project,
+  result: CalculationSnapshot,
+  orderDiagnostics = true,
+) {
   for (const output of result.outputs) {
     if (output.role === undefined) continue;
-    const diagnostic = output.diagnostics.join('; ');
+    const diagnostic = orderDiagnostics ? output.diagnostics.join('; ') : '';
     const common = {
       projectId: project.id,
       revision: project.revision,
@@ -790,11 +816,129 @@ function* pieceRows(project: Project, result: CalculationSnapshot) {
   }
 }
 
+type PieceRow =
+  ReturnType<typeof pieceRows> extends Generator<infer Row> ? Row : never;
+export const pieceFilterFields = [
+  'outputId',
+  'materialId',
+  'role',
+  'assignmentId',
+  'geometryId',
+] as const;
+type PieceFilterField = (typeof pieceFilterFields)[number];
+
 export function pieceSchedule(
   project: Project,
   result: CalculationSnapshot = calculateProject(project),
 ) {
   return Array.from(pieceRows(project, result));
+}
+
+/** Orders merge when every listed field matches, so the reply grows with
+ * materials instead of drawings. Stock purchases stay one row per order. */
+function compactPieces(rows: Iterable<PieceRow>) {
+  const summaries = [];
+  const groups = new Map<
+    string,
+    {
+      sourceCount: number;
+      quantity: number;
+      minCutLength_ft: number | null;
+      maxCutLength_ft: number | null;
+      complete: boolean;
+      diagnostics: string[];
+    }
+  >();
+  for (const row of rows) {
+    const shared = {
+      recordType: row.recordType,
+      direction: row.direction,
+      outputId: row.outputId,
+      materialId: row.materialId,
+      modeling: row.modeling,
+      category: row.category,
+      role: row.role,
+      stockLength_ft: row.stockLength_ft,
+    };
+    if (row.recordType === 'stock-purchase') {
+      summaries.push({
+        ...shared,
+        packedCount: row.packedCount,
+        wastePercent: row.wastePercent,
+        adjustedCount: row.adjustedCount,
+        purchasedCount: row.purchasedCount,
+        purchasedLength_ft: row.purchasedLength_ft,
+        complete: row.complete,
+      });
+      continue;
+    }
+    const key = JSON.stringify(Object.values(shared));
+    let group = groups.get(key);
+    if (!group) {
+      group = {
+        ...shared,
+        sourceCount: 0,
+        quantity: 0,
+        minCutLength_ft: null,
+        maxCutLength_ft: null,
+        complete: true,
+        diagnostics: [],
+      };
+      groups.set(key, group);
+      summaries.push(group);
+    }
+    group.sourceCount++;
+    group.quantity += row.quantity ?? 0;
+    const cut = row.cutLength_ft;
+    if (cut !== null) {
+      group.minCutLength_ft = Math.min(group.minCutLength_ft ?? cut, cut);
+      group.maxCutLength_ft = Math.max(group.maxCutLength_ft ?? cut, cut);
+    }
+    group.complete &&= row.complete;
+    if (row.diagnostic && !group.diagnostics.includes(row.diagnostic))
+      group.diagnostics.push(row.diagnostic);
+  }
+  return summaries;
+}
+
+export function inspectPieces(
+  project: Project,
+  result: CalculationSnapshot,
+  options: {
+    compact?: boolean;
+    filter?: Partial<Record<PieceFilterField, string>>;
+    offset?: number;
+    limit?: number;
+  } = {},
+) {
+  const { compact, filter, offset = 0, limit = 50 } = options;
+  if (
+    !compact &&
+    !filter &&
+    options.offset === undefined &&
+    options.limit === undefined
+  )
+    return pieceSchedule(project, result);
+  if (
+    !Number.isSafeInteger(offset) ||
+    !Number.isSafeInteger(limit) ||
+    limit > 150
+  )
+    throw new Error(
+      'offset must be an integer and limit must be an integer from 1 to 150',
+    );
+  const criteria = Object.entries(filter ?? {}) as [PieceFilterField, string][];
+  function* matches() {
+    for (const row of pieceRows(project, result, false))
+      if (criteria.every(([field, value]) => row[field] === value)) yield row;
+  }
+  // Copy only the requested page. Labels for the other rows are never kept.
+  const rows = [];
+  let total = 0;
+  for (const row of compact ? compactPieces(matches()) : matches())
+    if (total++ >= offset && rows.length < limit) rows.push(row);
+  const end = offset + rows.length;
+  return { total, nextOffset: end < total && rows.length ? end : null, rows };
 }
 
 // The table excludes stock purchases. Count all installed and estimated rows

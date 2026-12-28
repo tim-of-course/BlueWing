@@ -23,6 +23,63 @@ function journal(session: ProjectSession): RevisionChange {
   return serialized(change);
 }
 
+void test('hosted catch-up keeps calculations only across explicit metadata edits', async () => {
+  const head = new ProjectSession(fixture());
+  async function commit(name: string, payload?: unknown) {
+    await head.dispatchWithoutProject({ ...head.observation, name, payload });
+    return journal(head);
+  }
+  const create = await commit('takeoff.create', {
+    id: 'co',
+    kind: 'change-order',
+    name: 'Original',
+  });
+  const replica = new Replica(head.project);
+  const main = replica.calculation;
+  const other = replica.calculationFor('co');
+  replica.receive([
+    create, // Already applied, so its invalidation must be ignored.
+    await commit('project.rename', { name: 'New project name' }),
+    await commit('history.undo'),
+    await commit('history.redo'),
+  ]);
+  assert.equal(replica.calculation, main);
+  assert.equal(replica.calculationFor('co'), other);
+
+  replica.receive([
+    await commit('notes.write', { markdown: 'First' }),
+    await commit('takeoff.rename', { id: 'co', name: 'Revised' }),
+    await commit('notes.write', { markdown: 'Last' }),
+  ]);
+  assert.notEqual(replica.calculation, main);
+  assert.equal(replica.calculationFor('co').context?.name, 'Revised');
+  assert.deepEqual(replica.calculationFor('co'), head.calculationFor('co'));
+});
+
+void test('legacy journals and replacement snapshots invalidate hosted calculations', async () => {
+  const head = new ProjectSession(fixture());
+  const replica = new Replica(head.project);
+  const initial = replica.calculation;
+  await head.dispatchWithoutProject({
+    ...head.observation,
+    name: 'group.members',
+    payload: { id: 'group', geometryIds: [] },
+  });
+  const legacy = journal(head);
+  Reflect.deleteProperty(legacy.changes, 'calculationChanged');
+  replica.receive([legacy]);
+  const cleared = replica.calculation;
+  assert.notEqual(cleared, initial);
+  assert.deepEqual(cleared, head.calculation);
+  await head.dispatchWithoutProject({
+    ...head.observation,
+    name: 'history.undo',
+  });
+  replica.receive(head.project);
+  assert.notEqual(replica.calculation, cleared);
+  assert.deepEqual(replica.calculation, initial);
+});
+
 void test('hosted edits and one-revision sync reuse only untouched immutable geometry', async () => {
   const initial = fixture();
   const head = new ProjectSession(initial);

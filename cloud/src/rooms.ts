@@ -1,3 +1,4 @@
+import type { DeltaVersion } from '../../src/cloud/ownership-delta';
 import { DurableObject } from 'cloudflare:workers';
 import { indexChanges } from '../../src/cloud/change-index';
 import type {
@@ -31,7 +32,7 @@ import {
 } from './common';
 import { Devices, type DeviceRoute } from './devices';
 import type { ExtractedPage, PageLookup } from './compute';
-import { append, conversation, paused, unread } from './chat';
+import { append, conversation, paused, unread, chatOnly } from './chat';
 import {
   attempt,
   command,
@@ -40,7 +41,13 @@ import {
   unwrap,
   type Operation,
 } from './ledger';
-import { initialPlan, planView, prepare, query } from './queries';
+import {
+  estimateReference,
+  initialPlan,
+  planView,
+  prepare,
+  query,
+} from './queries';
 import {
   pull,
   queuePage,
@@ -119,18 +126,30 @@ export class ProjectRoom extends DurableObject<Env> {
     this.ctx.storage,
     this.env.MEMBERSHIP_JOURNAL === 'compact',
   );
+  /** Rooms are named by organization and project. */
+  private get projectId() {
+    const project = this.ctx.id.name?.split(':')[1];
+    // The session also rejects a room where nothing has been saved.
+    return project && this.ledger.revision !== undefined
+      ? project
+      : this.ledger.session.observation.projectId;
+  }
   private devices = new Devices(this.ctx, this.env);
   private lastContact = new Map<string, number>();
   private watchers = new Set<{
     member: string;
     messages: boolean;
+    messagesOnly?: boolean;
+    listening?: boolean;
     finish: (reason: string) => void;
   }>();
   private wake(reason: string, member?: string) {
     for (const watcher of this.watchers)
       if (
         (!member || watcher.member === member) &&
-        (reason !== 'message' || watcher.messages)
+        (!watcher.listening || reason === 'message' || reason === 'control') &&
+        (reason !== 'message' || watcher.messages) &&
+        !(watcher.messagesOnly && ['revision', 'work'].includes(reason))
       )
         watcher.finish(reason);
   }
@@ -141,7 +160,7 @@ export class ProjectRoom extends DurableObject<Env> {
     label: string,
     visual?: SharedPlan,
   ) {
-    if (kind !== 'agent') this.wake(kind, actor.id);
+    if (kind !== 'agent' && label !== 'listener') this.wake(kind, actor.id);
     this.ctx.waitUntil(
       this.devices.broadcast(
         {
@@ -179,10 +198,82 @@ export class ProjectRoom extends DurableObject<Env> {
         this.devices.offer(actor, calculation.workId, calculation.team),
     };
   }
-  messages(actor: Actor, after: number, limit: number) {
-    return this.ledger.run(() =>
-      conversation(this.ledger, actor, after, limit),
+  private listening(actor: Actor) {
+    return Array.from(this.watchers).some(
+      (w) => w.member === actor.id && w.listening,
     );
+  }
+  setChatOnly(actor: Actor, external: boolean) {
+    return this.ledger.run(() => {
+      requireThat(
+        actor.kind === 'session',
+        403,
+        'Only the signed-in user can switch chats.',
+      );
+      if (chatOnly(this.ledger, actor) !== external) {
+        this.ledger.kv.put('chat:' + actor.id + ':external', external);
+        this.privateNotice(actor, 'control', 'channel');
+      }
+      return { chatOnly: external };
+    });
+  }
+  messages(actor: Actor, after: number, limit: number, waitSeconds = 0) {
+    return attempt(async () => {
+      let pending: Promise<void> | undefined;
+      const read = () => ({
+        ...conversation(this.ledger, actor, after, limit),
+        listening: this.listening(actor),
+      });
+      const initial = unwrap(
+        await this.ledger.run(() => {
+          const current = read();
+          if (
+            !waitSeconds ||
+            current.chatOnly ||
+            current.paused ||
+            current.messages.length
+          )
+            return current;
+          requireThat(
+            !actor.parentId &&
+              actor.kind !== 'session' &&
+              after >= 0 &&
+              waitSeconds <= 25,
+            400,
+            'Wait with the last processed message ID.',
+          );
+          requireThat(this.watchers.size < 128, 429, 'Too many watchers.');
+          // Register before releasing the ledger, then wait outside its write queue.
+          pending = new Promise<void>((resolve) => {
+            const watcher = {
+              member: actor.id,
+              messages: true,
+              listening: true,
+              finish: () => {
+                clearTimeout(timer);
+                this.watchers.delete(watcher);
+                if (!this.listening(actor))
+                  this.privateNotice(actor, 'control', 'listener');
+                resolve();
+              },
+            };
+            const timer = setTimeout(watcher.finish, waitSeconds * 1000);
+            this.watchers.add(watcher);
+            if (!current.listening)
+              this.privateNotice(actor, 'control', 'listener');
+          });
+          return current;
+        }),
+      );
+      if (!pending) return initial;
+      await pending;
+      await checkReader(
+        this.env,
+        actor,
+        this.ledger.session.observation.projectId,
+      );
+      return unwrap(await this.ledger.run(read));
+    });
   }
   pause(actor: Actor, state: boolean) {
     return this.ledger.run(() => {
@@ -198,7 +289,7 @@ export class ProjectRoom extends DurableObject<Env> {
   }
   send(actor: Actor, operationId: string, input: Fields) {
     return this.ledger.run(async () => {
-      const projectId = this.ledger.session.observation.projectId;
+      const projectId = this.projectId;
       if (actor.kind !== 'session')
         await checkWriter(this.env, actor, projectId, 'draft');
       const message = await append(
@@ -227,7 +318,7 @@ export class ProjectRoom extends DurableObject<Env> {
       return this.ledger.session.project;
     });
   }
-  sync(actor: Actor, after: number, compact = false) {
+  sync(actor: Actor, after: number, compact: DeltaVersion = false) {
     return this.ledger.run(() => this.ledger.sync(actor, after, compact));
   }
   version(actor: Actor, revision: number) {
@@ -237,23 +328,26 @@ export class ProjectRoom extends DurableObject<Env> {
         403,
         'Only owners can recover earlier revisions.',
       );
-      integer(
-        revision,
-        'revision',
-        0,
-        this.ledger.session.observation.expectedRevision,
-      );
+      integer(revision, 'revision', 0, this.ledger.head);
       return { snapshot: this.ledger.snapshot(revision) };
     });
   }
   query(args: Fields) {
     return this.ledger.run(() => query(this.ledger, args));
   }
-  prepare(actor: Actor, args: Fields, from?: ModelBase, local = false) {
-    return this.ledger.run(() => {
+  prepare(
+    actor: Actor,
+    args: Fields,
+    from?: ModelBase,
+    local = false,
+    reuse = false,
+  ) {
+    return this.ledger.run(async () => {
       const key = !local && estimateKey(args, this.ledger.revision);
       const cached = key && this.estimates.get(key);
       if (cached) return { cached };
+      const reference = reuse && (await estimateReference(this.ledger, args));
+      if (reference) return { reference };
       const jobs = prepare(this.ledger, args, from);
       if (args.showInWingman && Array.isArray(args.regions)) {
         const visual = planView(this.ledger.session, {
@@ -275,11 +369,12 @@ export class ProjectRoom extends DurableObject<Env> {
       workOffset?: number | undefined;
       queueView?: QueueView | undefined;
       waitForBatch?: boolean | undefined;
+      messagesOnly?: boolean | undefined;
     } = {},
   ) {
     return attempt(async () => {
       let reason = 'current';
-      const { queue, queueView, waitForBatch } = filter;
+      const { queue, queueView, waitForBatch, messagesOnly = false } = filter;
       requireThat(
         (!queueView && !waitForBatch) || queue,
         400,
@@ -290,15 +385,21 @@ export class ProjectRoom extends DurableObject<Env> {
         400,
         'Pass waitSeconds for a batch wait.',
       );
+      requireThat(
+        !waitForBatch || !messagesOnly,
+        400,
+        'Wait for a batch or for messages, not both.',
+      );
       const deadline = Date.now() + waitSeconds * 1000;
       let waited = false;
       // Do not hold the edit queue or run an interval while a caller waits.
       while (
         waitSeconds &&
-        this.ledger.revision === after &&
-        (waitForBatch ||
-          filter.afterWork === undefined ||
-          workCursor(this.ledger) === filter.afterWork) &&
+        (messagesOnly ||
+          (this.ledger.revision === after &&
+            (waitForBatch ||
+              filter.afterWork === undefined ||
+              workCursor(this.ledger) === filter.afterWork))) &&
         !paused(this.ledger, actor) &&
         !unread(this.ledger, actor)
       ) {
@@ -331,6 +432,7 @@ export class ProjectRoom extends DurableObject<Env> {
           const watch = {
             member: actor.id,
             messages: !actor.parentId,
+            messagesOnly,
             finish: (event: string) => {
               clearTimeout(timeout);
               this.watchers.delete(watch);
@@ -345,15 +447,11 @@ export class ProjectRoom extends DurableObject<Env> {
         if (!waitForBatch || reason !== 'work') break;
       }
       if (waited) {
-        await checkReader(
-          this.env,
-          actor,
-          this.ledger.session.observation.projectId,
-        );
+        await checkReader(this.env, actor, this.projectId);
       }
       return unwrap(
         await this.ledger.run(() => ({
-          revision: this.ledger.session.observation.expectedRevision,
+          revision: this.ledger.head,
           ...(queueView && queue
             ? queuePage(this.ledger, actor, queue, queueView, filter.workOffset)
             : {
@@ -422,8 +520,9 @@ export class ProjectRoom extends DurableObject<Env> {
         ids.add(id(value.assetId, 'source ID'));
     }
     if (!ids.size) return;
+    // +ready keeps SQLite on the project key, not the index of all ready files.
     const rows = await this.env.DIRECTORY.prepare(
-      'SELECT id FROM assets WHERE project_id=? AND ready=1',
+      'SELECT id FROM assets WHERE project_id=? AND +ready=1',
     )
       .bind(projectId)
       .all<{ id: string }>();
@@ -436,8 +535,7 @@ export class ProjectRoom extends DurableObject<Env> {
   }
   private notify(actor: Actor, type: 'revision' | 'work', label: string) {
     this.wake(type);
-    const session = this.ledger.session;
-    const { projectId, expectedRevision: revision } = session.observation;
+    const revision = this.ledger.head;
     if (type === 'revision') {
       this.estimates.clear();
       this.estimateChars = 0;
@@ -445,7 +543,12 @@ export class ProjectRoom extends DurableObject<Env> {
         this.env.DIRECTORY.prepare(
           'UPDATE projects SET revision=?,updated=unixepoch(),name=? WHERE id=? AND revision<?',
         )
-          .bind(revision, session.projectName, projectId, revision)
+          .bind(
+            revision,
+            this.ledger.session.projectName,
+            this.projectId,
+            revision,
+          )
           .run(),
       );
     }
@@ -462,7 +565,7 @@ export class ProjectRoom extends DurableObject<Env> {
   edit(actor: Actor, edit: Edit) {
     return this.ledger.run(async () => {
       this.checkPause(actor);
-      const projectId = this.ledger.session.observation.projectId;
+      const projectId = this.projectId;
       await checkWriter(this.env, actor, projectId);
       const reply = await this.ledger.edit(actor, edit, (entry) =>
         this.assetCheck(projectId, entry),
@@ -481,7 +584,7 @@ export class ProjectRoom extends DurableObject<Env> {
   ) {
     return this.ledger.run(async () => {
       this.checkPause(actor);
-      const projectId = this.ledger.session.observation.projectId;
+      const projectId = this.projectId;
       await checkWriter(this.env, actor, projectId, 'draft');
       const op = await operation(actor, operationId, {
         start: plan,
@@ -490,7 +593,7 @@ export class ProjectRoom extends DurableObject<Env> {
       });
       const existing = this.ledger.replay(op) as Work[] | undefined;
       if (existing) return existing;
-      const revision = this.ledger.session.observation.expectedRevision;
+      const revision = this.ledger.head;
       requireThat(
         expectedRevision === undefined || expectedRevision === revision,
         409,
@@ -556,12 +659,7 @@ export class ProjectRoom extends DurableObject<Env> {
   ) {
     return this.ledger.run(async () => {
       this.checkPause(actor);
-      await checkWriter(
-        this.env,
-        actor,
-        this.ledger.session.observation.projectId,
-        'draft',
-      );
+      await checkWriter(this.env, actor, this.projectId, 'draft');
       const op =
         finish?.op ?? (await operation(actor, operationId, { next: input }));
       const { value, changed } = pull(
@@ -734,7 +832,7 @@ export class ProjectRoom extends DurableObject<Env> {
   ) {
     return this.ledger.run(async () => {
       this.checkPause(actor);
-      const projectId = this.ledger.session.observation.projectId;
+      const projectId = this.projectId;
       await checkWriter(this.env, actor, projectId);
       const op = await operation(actor, operationId, {
         discard: workId,
@@ -867,11 +965,27 @@ export class WorkRoom extends DurableObject<Env> {
     limit: number,
   ) {
     return this.ledger.run(async () => {
-      await this.ensure(actor, address);
+      // A saved draft lists its own journal. Only an untouched one has no
+      // revision until its base is loaded.
+      if (this.ledger.revision === undefined) await this.ensure(actor, address);
+      else
+        unwrap(
+          await room(this.env, actor, address.projectId).base(
+            actor,
+            address.workId,
+            false,
+          ),
+        );
       return this.ledger.changedRecords(after, offset, limit);
     });
   }
-  prepare(actor: Actor, address: Address, args: Fields, from?: ModelBase) {
+  prepare(
+    actor: Actor,
+    address: Address,
+    args: Fields,
+    from?: ModelBase,
+    reuse = false,
+  ) {
     return this.ledger.run(async () => {
       // Only an empty head can borrow the live view. A cold head with any
       // saved rows must reload its private journal, including after eviction.
@@ -886,12 +1000,10 @@ export class WorkRoom extends DurableObject<Env> {
       );
       requireThat(work, 404, 'Unknown or closed workspace');
       if (jobs) return jobs;
-      return prepare(
-        this.ledger,
-        { ...args, takeoffId: work.takeoffId },
-        from,
-        work,
-      );
+      const scoped = { ...args, takeoffId: work.takeoffId };
+      const reference = reuse && (await estimateReference(this.ledger, scoped));
+      if (reference) return { reference };
+      return prepare(this.ledger, scoped, from, work);
     });
   }
   next(
@@ -1054,8 +1166,7 @@ export class WorkRoom extends DurableObject<Env> {
       'Only the current queue assignment can edit. Pass the attempt from work_next.',
     );
     requireThat(
-      this.ledger.session.observation.expectedRevision ===
-        edit.expectedRevision ||
+      this.ledger.head === edit.expectedRevision ||
         !!this.ledger.kv.get('op:' + actor.id + ':' + edit.operationId),
       409,
       'Workspace revision changed. Read the workspace before editing.',

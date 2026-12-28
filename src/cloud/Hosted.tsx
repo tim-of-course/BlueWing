@@ -11,6 +11,7 @@ import App from '../App';
 import { reviewScreen } from '../app/panel-layout';
 import { Application } from '../app/application';
 import type { WorkspaceController } from '../app/contracts';
+import Icon from '../components/WorkspaceIcon';
 import ModalForm from '../components/ModalForm';
 import { api, bindMember, CloudError, retry } from './api';
 import { transfer } from './portable';
@@ -194,7 +195,10 @@ function CloudMenu(props: {
 }) {
   const cloud = untrack(() => props.store);
   const [enabled, setEnabled] = createSignal(cloud.deviceEnabled);
-  const [status, setStatus] = createSignal<string>(cloud.status);
+  const [status, setStatus] = createSignal(cloud.status);
+  const [progress, setProgress] = createSignal(cloud.progress);
+  const problem = () =>
+    status() === 'Reconnecting' || status() === 'Sign in again';
   const [account, setAccount] = createSignal(cloud.directory);
   const [section, setSection] = createSignal<Panel | null>(null);
   const [busy, setBusy] = createSignal(false);
@@ -286,7 +290,8 @@ function CloudMenu(props: {
   };
   onCleanup(
     cloud.subscribe((event) => {
-      setStatus(cloud.progress || cloud.status);
+      setStatus(cloud.status);
+      setProgress(cloud.progress);
       setEnabled(cloud.deviceEnabled);
       if (event.type === 'panel')
         untrack(() => {
@@ -312,36 +317,43 @@ function CloudMenu(props: {
   });
   return (
     <>
-      <button
-        ref={button}
-        type="button"
-        class="cloud-action"
-        aria-label={status() === 'Live' ? 'Cloud · Live' : status()}
-        title="Cloud projects, agent connections and team access"
-        onClick={() => {
-          open('projects');
-        }}
-      >
-        <span class={['cloud-state', status() === 'Live' ? 'is-live' : '']} />
-        <svg
-          aria-hidden="true"
-          viewBox="0 0 24 24"
-          width="19"
-          height="19"
-          fill="none"
-          stroke="currentColor"
-          stroke-width="1.7"
+      <div class="workspace-settings" data-sync={status()}>
+        <Show
+          when={problem()}
+          fallback={
+            <Show when={progress()}>
+              <span class="transfer-status" role="status">
+                {progress()}
+              </span>
+            </Show>
+          }
         >
-          <path d="M7 18a5 5 0 1 1 0-10 6.5 6.5 0 0 1 12 2.5A4 4 0 0 1 18 18Z" />
-        </svg>
-        <span>{status() === 'Live' ? 'Cloud · Live' : status()}</span>
-      </button>
+          <span class="sync-warning" role="alert" title={status()}>
+            <Icon name="offline" size={16} />
+            {status()}
+          </span>
+        </Show>
+        <button
+          ref={button}
+          type="button"
+          class="settings-trigger"
+          aria-label="Settings"
+          aria-haspopup="dialog"
+          title="Settings for projects, agents and team access"
+          onClick={() => {
+            open('projects');
+          }}
+        >
+          <Icon name="gear" size={18} />
+          <span>Settings</span>
+        </button>
+      </div>
       <Show when={section()}>
         <Portal>
           <ModalForm
             class="cloud-menu"
             opener={button}
-            label="Cloud workspace"
+            label="Workspace settings"
             busy={busy()}
             onClose={() => {
               open(null);
@@ -349,9 +361,9 @@ function CloudMenu(props: {
           >
             <div class="cloud-row">
               <div>
-                <h2>{user().orgName}</h2>
+                <h2>Workspace settings</h2>
                 <small>
-                  {user().name} · {user().role}
+                  {user().orgName} · {user().name} · {user().role}
                 </small>
               </div>
               <button
@@ -364,7 +376,7 @@ function CloudMenu(props: {
                 Close
               </button>
             </div>
-            <nav aria-label="Cloud settings">
+            <nav aria-label="Settings sections">
               <For each={['projects', 'agents', 'team'] as const}>
                 {(key) => (
                   <button

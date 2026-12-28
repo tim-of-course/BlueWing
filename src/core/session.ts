@@ -15,6 +15,7 @@ import {
   calculateSnapshot,
   freeze,
   changesCalculation,
+  sameCalculationInput,
   type CalculationSnapshot,
 } from './calculation-state';
 import {
@@ -30,7 +31,6 @@ import {
   canDeferMerge,
   mainId,
   mergeTakeoff,
-  required,
   takeoffProject,
 } from './takeoffs';
 import type {
@@ -92,6 +92,13 @@ interface HistoryEntry extends Changes {
   origin: string;
   calculationChanged: boolean;
 }
+/** Finished results for the project on the other side of one history entry. */
+interface KeptCalculations {
+  entry: Changes;
+  project: Project;
+  main: CalculationSnapshot | undefined;
+  takeoffs: Map<string, CalculationSnapshot>;
+}
 /** The state at `revision` came from applying `changes` toward `direction`. */
 export interface RevisionChange {
   revision: number;
@@ -102,6 +109,23 @@ export interface RevisionChange {
 export interface HistoryItem {
   label: string;
   origin: string;
+}
+/** The undo and redo stacks left by a run of journal entries. */
+export function historyStacks<T>(
+  entries: { action: RevisionChange['action']; changes: T }[],
+) {
+  const undo: T[] = [];
+  let redo: T[] = [];
+  for (const { action, changes } of entries) {
+    if (action === 'edit') {
+      undo.push(changes);
+      redo = [];
+    } else {
+      (action === 'undo' ? undo : redo).pop();
+      (action === 'undo' ? redo : undo).push(changes);
+    }
+  }
+  return { undo, redo };
 }
 
 function previewStatus(after: CalculationSnapshot) {
@@ -422,10 +446,11 @@ function geometryDraft(
   // overrides. Give those operations all other records as private data.
   if (memberships)
     return { ...structuredClone({ ...project, geometries: {} }), geometries };
-  // mergeTakeoff can remove legacy Main ownership lists.
+  // mergeTakeoff replaces ownership lists (or removes Main's) and writes
+  // non-Main extensions back to the takeoff. It never edits lists in place.
   const takeoffs = { ...project.takeoffs };
-  const main = required(takeoffs[mainId(project)]);
-  takeoffs[main.id] = { ...main, owned: { ...main.owned } };
+  for (const takeoff of Object.values(project.takeoffs))
+    takeoffs[takeoff.id] = { ...takeoff, owned: { ...takeoff.owned } };
   return { ...project, geometries, takeoffs };
 }
 
@@ -453,9 +478,38 @@ function restore(
   return next;
 }
 
+/**
+ * Many commands copy the whole project. Point the records a branch did not
+ * change back at the frozen originals, so it keeps only its own edits.
+ */
+function shareRecords(
+  next: Project,
+  original: Project,
+  changes: Changes = changesBetween(original, next),
+) {
+  for (const collection of collections) {
+    const records: Record<string, Entity> = next[collection];
+    const originals: Record<string, Entity> = original[collection];
+    // Takeoffs list their construction and review changes separately.
+    if (collection === 'takeoffs' || records === originals) continue;
+    const changed = new Set(
+      changes.records
+        .filter((change) => change.collection === collection)
+        .map((change) => change.id),
+    );
+    for (const id of Object.keys(records)) {
+      const record = Object.hasOwn(originals, id) && originals[id];
+      if (record && !changed.has(id)) records[id] = record;
+    }
+  }
+}
+
 const branchNamePattern = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
-/** Branches beyond this many are written to their checkpoints and unloaded. */
-const loadedBranchLimit = 8;
+/** Branches beyond this many are unloaded. */
+const loadedBranchLimit = 16;
+/** Only this many recently used branches can hold edits not yet checkpointed. */
+const unsavedBranchLimit = 8;
+const branchHead = Symbol('branch head');
 const branchLimit = 50;
 const checkpointEdits = 10;
 const checkpointMs = 60_000;
@@ -776,6 +830,8 @@ export class ProjectSession {
   #project: Project;
   #calculation: CalculationSnapshot | undefined;
   #takeoffCalculations = new Map<string, CalculationSnapshot>();
+  /** Results are large, so only the latest calculation change keeps its other side. */
+  #kept: KeptCalculations | undefined;
   #queue: Promise<void> = Promise.resolve();
   #undo: HistoryEntry[] = [];
   #redo: HistoryEntry[] = [];
@@ -785,19 +841,24 @@ export class ProjectSession {
   /** Last revision of each closed branch, so a reused name never repeats one. */
   #closedBranches = new Map<string, number>();
   #branchUse = 0;
+  #branchCalculationLimit = 8;
   #listeners = new Set<(project: Project) => void>();
   #changeListeners = new Set<() => void>();
   readonly #persistence: PersistencePort;
   readonly #historyLimit: number;
+  readonly #isBranch: boolean;
 
   constructor(
     project: Project,
     persistence: PersistencePort = memory,
     historyLimit = 50,
-    validate = true,
+    validation: boolean | typeof branchHead = true,
   ) {
+    const validate = validation === true;
     try {
-      this.#project = structuredClone(project);
+      // Branch heads are private drafts over deeply frozen session records.
+      this.#project =
+        validation === branchHead ? project : structuredClone(project);
       freeze(this.#project);
     } catch (error) {
       // Preserve schema errors for malformed inputs we cannot clone or freeze.
@@ -810,6 +871,7 @@ export class ProjectSession {
     if (validate) rememberGeometry(this.#project);
     this.#persistence = persistence;
     this.#historyLimit = historyLimit;
+    this.#isBranch = validation === branchHead;
   }
 
   /** Internal UI snapshot. Public readers receive detached projects. */
@@ -864,29 +926,23 @@ export class ProjectSession {
     if (!Number.isSafeInteger(count) || count < 0)
       throw new Error('Invalid history size');
     this.#changes = count ? this.#changes.slice(-count) : [];
-    this.#undo = [];
-    this.#redo = [];
-    for (const { action, changes: entry } of this.#changes) {
-      if (action === 'edit') {
-        this.#undo.push(entry);
-        this.#redo = [];
-      } else {
-        const undo = action === 'undo';
-        (undo ? this.#undo : this.#redo).pop();
-        (undo ? this.#redo : this.#undo).push(entry);
-      }
-    }
+    const { undo, redo } = historyStacks(this.#changes);
+    this.#undo = undo;
+    this.#redo = redo;
   }
 
   /** Apply authoritative commits in order. An older tab can catch up with a snapshot. */
   protected synchronize(update: Project | JournalChange[]): void {
     let next = this.#project;
+    let invalidate = !Array.isArray(update);
     if (Array.isArray(update)) {
       for (const [index, record] of update.entries()) {
         if (record.revision <= next.revision) continue;
         if (record.revision !== next.revision + 1)
           throw new Error('Missing project revision');
         const change = unpackRevision(record, next.groups);
+        // Older journals may omit the flag. Only explicit false permits reuse.
+        invalidate ||= !Object.is(change.changes.calculationChanged, false);
         // Share untouched records on a single commit. For longer catch-ups,
         // make one private copy rather than copying each map for every step.
         if (next === this.#project)
@@ -908,8 +964,11 @@ export class ProjectSession {
     // Hosted commits bypass #save. Keep their accepted UI views immutable too.
     freeze(next);
     this.#project = next;
-    this.#calculation = undefined;
-    this.#takeoffCalculations.clear();
+    if (invalidate) {
+      this.#calculation = undefined;
+      this.#takeoffCalculations.clear();
+      this.#kept = undefined;
+    }
     this.#publish();
   }
 
@@ -1241,9 +1300,7 @@ export class ProjectSession {
       (calculation ??= calculateSnapshot(
         view ?? takeoffProject(next, request.takeoffId),
       ));
-    const singleMain =
-      !base && !scoped && Object.keys(next.takeoffs).length === 1;
-    const draft = singleMain ? geometryDraft(next, request) : undefined;
+    const draft = base ? undefined : geometryDraft(next, request);
     const execute = (
       call: CommandCall,
       validateResult: boolean,
@@ -1480,7 +1537,15 @@ export class ProjectSession {
       Object.keys(this.#project.takeoffs).length === 1,
     );
     validateProject(next);
-    await this.#save(next, entry, entry.calculationChanged);
+    const kept = this.#kept;
+    const reused =
+      entry.calculationChanged &&
+      kept?.entry === entry &&
+      sameCalculationInput(kept.project, next)
+        ? kept
+        : undefined;
+    await this.#save(next, entry, entry.calculationChanged, reused?.main);
+    if (reused) this.#takeoffCalculations = reused.takeoffs;
     source.pop();
     destination.push(entry);
     this.#log(entry, undo ? 'undo' : 'redo');
@@ -1503,6 +1568,7 @@ export class ProjectSession {
     branches?: BranchWrite[],
   ): Promise<void> {
     next.revision = this.#project.revision + 1;
+    if (this.#isBranch && changes) shareRecords(next, this.#project, changes);
     freeze(next);
     if (this.#persistence !== memory) {
       // Keep accepted state and history isolated from the adapter.
@@ -1529,9 +1595,17 @@ export class ProjectSession {
       }
     }
     if (next.geometries !== this.#project.geometries) rememberGeometry(next);
-    this.#project = next;
     // A reader may have warmed the accepted cache while persistence was pending.
-    if (calculationChanged) this.#takeoffCalculations.clear();
+    if (calculationChanged) {
+      const main = this.#calculation;
+      const takeoffs = this.#takeoffCalculations;
+      this.#kept =
+        changes && (main || takeoffs.size)
+          ? { entry: changes, project: this.#project, main, takeoffs }
+          : undefined;
+      this.#takeoffCalculations = new Map();
+    }
+    this.#project = next;
     this.#calculation = calculationChanged
       ? calculation
       : (this.#calculation ?? calculation);
@@ -1643,15 +1717,31 @@ export class ProjectSession {
   }
   /** Keeps memory bounded by unloading the least recently used branches. */
   async #makeRoom(except: Branch): Promise<void> {
+    if (!except.loaded) {
+      // A full quantity snapshot can cost about 10 KiB per drawing. Size the
+      // cache when loading a branch, keeping repeated reads independent of size.
+      const drawings = Object.keys(this.#project.geometries).length;
+      this.#branchCalculationLimit = Math.max(
+        1,
+        Math.min(8, Math.floor(20_000 / drawings)),
+      );
+    }
     const loaded = [...this.#branches.values()]
       .filter((branch) => branch.loaded && branch !== except)
-      .sort((a, b) => a.usedAt - b.usedAt);
-    while (loaded.length >= loadedBranchLimit) {
-      const victim = loaded.shift();
-      if (!victim) break;
+      .sort((a, b) => b.usedAt - a.usedAt);
+    for (const other of loaded.slice(this.#branchCalculationLimit - 1)) {
+      const head = other.loaded?.head;
+      if (head) {
+        head.#calculation = undefined;
+        head.#takeoffCalculations.clear();
+      }
+    }
+    for (const [index, other] of loaded.entries()) {
+      if (index < unsavedBranchLimit - 1) continue;
       try {
-        if (!victim.stored || victim.unsaved) await this.#checkpoint(victim);
-        victim.loaded = undefined;
+        if (!other.stored || other.unsaved) await this.#checkpoint(other);
+        if (!except.loaded && index >= loadedBranchLimit - 1)
+          other.loaded = undefined;
       } catch {
         /* Keep it in memory; its edits are not saved anywhere else. */
       }
@@ -1659,10 +1749,10 @@ export class ProjectSession {
   }
   async #load(branch: Branch): Promise<LoadedBranch> {
     branch.usedAt = ++this.#branchUse;
+    await this.#makeRoom(branch);
     if (branch.loaded) return branch.loaded;
     const stored = branch.stored;
     if (!stored) throw new Error(`Branch ${branch.name} has no saved state`);
-    await this.#makeRoom(branch);
     // The checkpoint keeps only the records the branch changed. Merge them into
     // the current project as a rebase that keeps the branch's values, and keep
     // the old base value at each conflict so branch.merge still reports it.
@@ -1673,7 +1763,7 @@ export class ProjectSession {
       live,
       true,
     );
-    const base = structuredClone(live);
+    const base = conflicts.length ? structuredClone(live) : live;
     for (const conflict of conflicts)
       setPath(base, conflict.path, conflict.base);
     head.revision = this.#reloadRevision(stored);
@@ -1683,11 +1773,12 @@ export class ProjectSession {
     } catch (error) {
       problem = `This branch does not fit the current project: ${error instanceof Error ? error.message : String(error)} Edit the branch to fix it, or discard it.`;
     }
+    shareRecords(head, live);
     branch.baseRevision = this.#project.revision;
     branch.loaded = {
       base,
       baseMatchesLive: conflicts.length === 0,
-      head: new ProjectSession(head, memory, this.#historyLimit, false),
+      head: new ProjectSession(head, memory, this.#historyLimit, branchHead),
       ...(problem === undefined ? {} : { problem }),
     };
     if (stored.baseRevision !== live.revision || conflicts.length)
@@ -1826,8 +1917,9 @@ export class ProjectSession {
             `Rebasing branch ${branch.name} onto revision ${String(live.revision)} would leave an invalid project: ${error instanceof Error ? error.message : String(error)} Edit the branch to fix it, or discard it.`,
           );
         }
+        shareRecords(rebased, live);
         await head.#adopt(rebased);
-        loaded.base = structuredClone(live);
+        loaded.base = live;
         loaded.baseMatchesLive = true;
         delete loaded.problem;
         branch.baseRevision = live.revision;
@@ -1934,13 +2026,13 @@ export class ProjectSession {
     // A late request for an earlier branch with this name must not match.
     const closed = this.#closedBranches.get(name);
     branch.loaded = {
-      base: this.project,
+      base: this.#project,
       baseMatchesLive: true,
       head: new ProjectSession(
         { ...this.#project, revision: closed === undefined ? 0 : closed + 1 },
         memory,
         this.#historyLimit,
-        false,
+        branchHead,
       ),
     };
     this.#branches.set(name, branch);

@@ -1,5 +1,6 @@
 import type { AssetRange } from '../platform/storage-model';
 import { provide } from './random-file';
+import { smallFile } from './seek-index';
 import type { Sheet } from '../core/types';
 import type { LineMatches, Probe } from './vector-lines';
 import type { PageText, PageMatches } from './page-text';
@@ -30,7 +31,8 @@ interface Pending {
   cleanup(): void;
 }
 
-/** Owns one PDFium worker; PDF parsing and drawing never run on the UI. */
+/** Owns one PDFium worker; PDF parsing and drawing never run on the UI. It
+ * holds one document at a time and can move on to another while `reusable`. */
 export class PdfWorkerClient {
   private readonly renderer = new Worker(
     new URL('./render-worker.ts', import.meta.url),
@@ -41,6 +43,7 @@ export class PdfWorkerClient {
   private readonly renders = new Set<number>();
   private sequence = 0;
   private closed = false;
+  private light = false;
   private source: AssetRange | undefined;
 
   constructor(
@@ -61,9 +64,19 @@ export class PdfWorkerClient {
   get disposed() {
     return this.closed;
   }
+  /** WASM memory never shrinks, so workers that opened a large PDF or drew a
+   * page are replaced. So are any with a failed or cancelled request, or that
+   * had to discard a document. */
+  get reusable() {
+    return this.light && !this.busy && !this.closed;
+  }
 
   async open(source: Uint8Array | AssetRange) {
-    if (!(source instanceof Uint8Array)) this.source = source;
+    void this.source?.close?.().catch(() => undefined);
+    this.source = source instanceof Uint8Array ? undefined : source;
+    this.light =
+      source.length <= smallFile &&
+      (source instanceof Uint8Array || !source.directory);
     const bytes = source instanceof Uint8Array ? source : undefined;
     const end = this.recorder?.span('pdf.worker.open');
     try {
@@ -229,7 +242,10 @@ export class PdfWorkerClient {
           }
         }, 50);
       }
-      if (body.type === 'render') this.renders.add(id);
+      if (body.type === 'render') {
+        this.renders.add(id);
+        this.light = false;
+      }
       try {
         this.renderer.postMessage(
           { ...body, id } satisfies PdfWorkerRequest,
@@ -248,6 +264,7 @@ export class PdfWorkerClient {
   private fail(id: number, reason: Error) {
     const pending = this.pending.get(id);
     if (!pending) return;
+    this.light = false;
     this.pending.delete(id);
     pending.cleanup();
     pending.raster?.bitmap.close();
@@ -258,6 +275,10 @@ export class PdfWorkerClient {
   }
 
   private async receive(data: PdfWorkerResponse) {
+    if (data.type === 'retire') {
+      this.light = false;
+      return;
+    }
     if (data.type === 'block') {
       const range = data.range;
       const end = this.recorder?.span('pdf.range.read', {
@@ -265,10 +286,10 @@ export class PdfWorkerClient {
         bytes: range.end - range.begin,
       });
       try {
-        const bytes = await this.source?.read(
-          range.begin,
-          range.end - range.begin,
-        );
+        const length = range.end - range.begin;
+        const bytes = await (range.pages
+          ? this.source?.pages?.(range.begin, length)
+          : this.source?.read(range.begin, length));
         provide(range, bytes);
       } catch {
         provide(range);

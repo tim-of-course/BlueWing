@@ -48,11 +48,22 @@ function lazyConstruction(project: Project) {
   let resolved: ConstructionData | undefined;
   return () => (resolved ??= resolveConstruction(project));
 }
+// Activity rows and previews share a frozen workspace view until the next publication.
+const constructions = new WeakMap<Project, ConstructionData>();
+export function wingmanConstruction(project: Project) {
+  if (!Object.isFrozen(project)) return resolveConstruction(project);
+  let data = constructions.get(project);
+  if (!data) {
+    data = resolveConstruction(project, 'read');
+    constructions.set(project, data);
+  }
+  return data;
+}
 export function activityEntity(
   project: Project,
   kind: ActivityTarget['kind'],
   id: string,
-  construction: () => ConstructionData = () => resolveConstruction(project),
+  construction: () => ConstructionData = () => wingmanConstruction(project),
 ) {
   switch (kind) {
     case 'sheet':

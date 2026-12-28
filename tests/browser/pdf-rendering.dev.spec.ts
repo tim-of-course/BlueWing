@@ -308,6 +308,102 @@ test('a page range read failure rejects rendering and permits retry', async ({
   expect(errors).toEqual([]);
 });
 
+test('a worker reused for the next small PDF reads and draws it like a new one', async ({
+  page,
+}) => {
+  const errors = await captureErrors(page);
+  await page.goto('/tests/browser/pdf-rendering-harness.html');
+  const result = await page.evaluate(async () => ({
+    clean: await window.pdfRendering.reuse(false),
+    failed: await window.pdfRendering.reuse(true),
+  }));
+  expect(result.clean.opened).toEqual([3, 3]);
+  expect(result.clean.actual).toEqual(result.clean.expected);
+  expect(result.clean.differences).toBe(0);
+  // Without blocking reads a failed one ends the worker and rejects the import.
+  expect(result.failed.first).toBe('Fixture range read failed');
+  expect(result.failed.opened).toEqual([1, 3, 2]);
+  expect(result.failed.actual.slice(1)).toEqual(
+    result.failed.expected.slice(1),
+  );
+  expect(errors).toEqual([]);
+});
+
+// Desktop pages are cross-origin isolated, so their worker can block on a range.
+test('isolated PDFs seek, recover from failed reads and stop while blocked', async ({
+  page,
+}) => {
+  const errors = await captureErrors(page);
+  // Chromium blocks Vite's reload socket on replayed pages.
+  await page.routeWebSocket('**', () => {});
+  await page.route('**/*', async (route) => {
+    const response = await route.fetch();
+    await route.fulfill({
+      response,
+      headers: {
+        ...response.headers(),
+        'cross-origin-opener-policy': 'same-origin',
+        'cross-origin-embedder-policy': 'require-corp',
+      },
+    });
+  });
+  await page.goto('/tests/browser/pdf-rendering-harness.html');
+  const result = await page.evaluate(async () => {
+    const pdf = window.pdfRendering;
+    return {
+      isolated: crossOriginIsolated,
+      ranged: await pdf.rangedRendering(),
+      linearized: await pdf.linearizedImport(),
+      nested: await pdf.nestedPageTree(),
+      layers: await pdf.hiddenLayers(),
+      once: await pdf.rangeFailure(true),
+      failed: await pdf.rangeFailure(),
+      blockedOpen: await pdf.cancelRange('clear'),
+      blockedRender: await pdf.cancelRenderRange(),
+      reused: await pdf.reuse(false),
+      reusedAfterFailure: await pdf.reuse(true),
+    };
+  });
+  const red = [255, 0, 0, 255],
+    blue = [0, 0, 255, 255],
+    split = { width: 64, height: 64, left: red, right: blue };
+  expect(result.isolated).toBe(true);
+  expect(result.ranged.first).toEqual(split);
+  expect(result.ranged.reopened).toEqual(split);
+  // The seeking reader aligns to 256 KiB; the ranged one asks for more.
+  expect(
+    result.ranged.initialReads.reduce((sum, read) => sum + read.length, 0),
+  ).toBeLessThan(1024 * 1024);
+  expect(result.linearized.colors.map((color) => color.left)).toEqual([
+    red,
+    blue,
+    [0, 255, 0, 255],
+  ]);
+  expect(result.nested.actual.left).toEqual(blue);
+  expect(result.layers.actual).toEqual(result.layers.expected);
+  // One failed read repeats the page with the ranged reader.
+  expect(result.once.failure).toBeNull();
+  expect(result.once.failures).toBe(1);
+  expect(result.once.rendered).toEqual(split);
+  // A range that stays unavailable keeps the ranged reader's error.
+  expect(result.failed.failure).toBe('Fixture range read failed');
+  expect(result.failed.failures).toBeGreaterThan(1);
+  expect(result.failed.recovered).toEqual(split);
+  for (const blocked of [result.blockedOpen, result.blockedRender]) {
+    expect(blocked.outcome).toBe('cancelled');
+    expect(blocked.reopened).toEqual(split);
+  }
+  expect(result.reused.opened).toEqual([3, 3]);
+  // The worker that recovered from a failed read never opens another PDF.
+  expect(result.reusedAfterFailure.first).toBeUndefined();
+  expect(result.reusedAfterFailure.opened).toEqual([1, 5]);
+  for (const reused of [result.reused, result.reusedAfterFailure]) {
+    expect(reused.actual).toEqual(reused.expected);
+    expect(reused.differences).toBe(0);
+  }
+  expect(errors).toEqual([]);
+});
+
 test('range-backed PDFs preserve hidden layers even when settings are outside page availability hints', async ({
   page,
 }) => {

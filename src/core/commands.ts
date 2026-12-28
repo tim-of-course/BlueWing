@@ -1,6 +1,7 @@
 import {
   takeoffCommands,
   manageTakeoff,
+  inspectTakeoff,
   takeoffProject,
   mergeTakeoff,
   mainId,
@@ -40,7 +41,8 @@ import {
   calculateProject,
   inspectQuantities,
   exportQuantities,
-  pieceSchedule,
+  inspectPieces,
+  pieceFilterFields,
   exportPieces,
 } from './calculations';
 import {
@@ -767,9 +769,23 @@ const definitions: [string, string, PayloadSchema, boolean, unknown][] = [
   [
     'quantities.inspect',
     'Read this takeoff’s source quantities, diagnostics, allowances, purchases and material totals in their reported units, plus sourceCoverage: drawing objects that reach no quantity and assignments to empty groups.',
-    object({}),
+    object(
+      {
+        compact: {
+          type: 'boolean',
+          description:
+            'Replace sources with sourceCount and list each diagnostic once per output.',
+        },
+        filter: {
+          ...object({ outputId: string, quantityKey: string }, ['outputId']),
+          description:
+            'Match outputs exactly. Include quantityKey for repeated IDs. Totals and coverage stay takeoff-wide.',
+        },
+      },
+      [],
+    ),
     false,
-    {},
+    { compact: true },
   ],
   [
     'quantities.export',
@@ -786,10 +802,40 @@ const definitions: [string, string, PayloadSchema, boolean, unknown][] = [
   ],
   [
     'pieces.inspect',
-    'Read required pieces by drawing location, excluding purchasing waste.',
-    object({}),
+    'Read required pieces by drawing location, excluding purchasing waste. An empty payload returns every row as an array. Any option returns total, nextOffset and rows, where diagnostic covers only that drawing.',
+    object(
+      {
+        compact: {
+          type: 'boolean',
+          description:
+            'Total the pieces for each output, material and role, with sourceCount and the cut length range. Stock orders keep one row each.',
+        },
+        filter: {
+          ...object(
+            Object.fromEntries(
+              pieceFilterFields.map((field) => [field, string]),
+            ),
+            [],
+          ),
+          description:
+            'Match rows exactly. Stock orders are pooled across the takeoff, so only outputId and materialId match them.',
+        },
+        offset: {
+          type: 'number',
+          minimum: 0,
+          description:
+            'Pass nextOffset to continue. Send projectId and expectedRevision so an edit between pages returns PROJECT_CONFLICT.',
+        },
+        limit: {
+          type: 'number',
+          minimum: 1,
+          description: 'Default 50, maximum 150.',
+        },
+      },
+      [],
+    ),
     false,
-    {},
+    { compact: true },
   ],
   [
     'pieces.export',
@@ -1539,18 +1585,7 @@ export function executeCommandOnDraft(
       data = next;
       break;
     case 'takeoff.inspect':
-      data = {
-        projectId: next.id,
-        revision: next.revision,
-        takeoff: next.takeoffs[next.takeoffId ?? mainId(next)],
-        sheets: next.sheets,
-        geometries: next.geometries,
-        groups: next.groups,
-        recipes: next.recipes,
-        assignments: next.assignments,
-        construction: next.construction,
-        review: next.review,
-      };
+      data = inspectTakeoff(next, payload);
       break;
     case 'project.specialOrderStuds.put':
       next.allowSpecialOrderStuds = payload.enabled as boolean;
@@ -1579,7 +1614,7 @@ export function executeCommandOnDraft(
       break;
     }
     case 'pieces.inspect':
-      data = pieceSchedule(next, calculation());
+      data = inspectPieces(next, calculation(), payload);
       break;
     case 'pieces.export':
       data = exportPieces(
@@ -1589,7 +1624,7 @@ export function executeCommandOnDraft(
       );
       break;
     case 'quantities.inspect':
-      data = inspectQuantities(calculation(), next);
+      data = inspectQuantities(calculation(), next, payload);
       break;
     case 'quantities.export':
       data = exportQuantities(

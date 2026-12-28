@@ -1198,3 +1198,92 @@ void test('cold reads after edits use the requested project, takeoff and branch'
     assert.equal(session.calculationFor('main'), current);
   });
 });
+
+const wallTo = (session: ProjectSession, x: number): CommandCall => ({
+  name: 'geometry.put',
+  payload: {
+    ...session.project.geometries.wall,
+    points: [
+      { x: 0, y: 0 },
+      { x, y: 0 },
+    ],
+  },
+});
+
+void test('undo and redo hand back the finished result of the latest change', async () => {
+  const { session, fail } = fixture(modeledProject());
+  const before = session.calculation;
+  const after = await change(session, wallTo(session, 6));
+  await dispatch(session, {
+    name: 'project.rename',
+    payload: { name: 'Renamed' },
+  });
+  await dispatch(session, { name: 'history.undo' });
+  fail(true);
+  await assert.rejects(
+    dispatch(session, { name: 'history.undo' }),
+    /disk full/,
+  );
+  await assert.rejects(dispatch(session, wallTo(session, 7)), /disk full/);
+  assert.equal(session.calculation, after);
+  fail(false);
+  for (const [name, expected] of [
+    ['history.undo', before],
+    ['history.redo', after],
+    ['history.undo', before],
+  ] as const) {
+    await dispatch(session, { name });
+    assert.equal(session.calculation, expected, name);
+    assert.deepEqual(expected, calculateProject(session.project));
+  }
+});
+
+void test('undo keeps one earlier result and calculates older ones again', async () => {
+  const { session } = fixture(modeledProject());
+  const first = session.calculation;
+  const second = await change(session, wallTo(session, 6));
+  await change(session, wallTo(session, 7));
+  await dispatch(session, { name: 'history.undo' });
+  assert.equal(session.calculation, second);
+  await dispatch(session, { name: 'history.undo' });
+  assert.notEqual(session.calculation, first);
+  assert.deepEqual(session.calculation, first);
+});
+
+void test('undo calculates again when a restored record changes the order of results', async () => {
+  const project = formulaProject();
+  project.assignments.second = {
+    ...required(project.assignments.estimate),
+    id: 'second',
+  };
+  const { session } = fixture(project);
+  const before = session.calculation;
+  await change(session, {
+    name: 'assignment.delete',
+    payload: { id: 'estimate' },
+  });
+  await dispatch(session, { name: 'history.undo' });
+  assert.notDeepEqual(session.calculation, before);
+  assert.deepEqual(session.calculation, calculateProject(session.project));
+});
+
+void test('undo hands back the finished result of a phase', async () => {
+  const { session } = fixture(modeledProject());
+  await dispatch(session, {
+    name: 'takeoff.create',
+    payload: { id: 'phase', name: 'Phase', kind: 'phase' },
+  });
+  await dispatch(session, {
+    name: 'takeoff.copyItems',
+    takeoffId: 'phase',
+    payload: { sourceTakeoffId: 'main', geometryIds: ['wall'] },
+  });
+  const main = session.calculation;
+  const phase = session.calculationFor('phase');
+  assert.ok(phase.model.pieces.length);
+  await dispatch(session, wallTo(session, 6));
+  assert.notEqual(session.calculationFor('phase'), phase);
+  await dispatch(session, { name: 'history.undo' });
+  assert.equal(session.calculation, main);
+  assert.equal(session.calculationFor('phase'), phase);
+});

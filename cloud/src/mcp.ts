@@ -16,7 +16,12 @@ import {
   OutputLimit,
   type Prepared,
 } from '../../src/cloud/results';
-import type { ModelBase, Job } from '../../src/cloud/jobs';
+import type {
+  Job,
+  ModelBase,
+  ModelReference,
+  ModelUpdate,
+} from '../../src/cloud/jobs';
 import type { JobSource } from '../../src/cloud/protocol';
 import { checkProject, checkReader, library, listProjects } from './access';
 import {
@@ -38,11 +43,14 @@ import {
 } from './common';
 import {
   compute,
+  tryReference,
   tryUpdate,
   tryTextPages,
   type Computed,
   sourceProjects,
   wholePage,
+  savedPage,
+  fromPageText,
   type ExtractedPage,
   type PageLookup,
 } from './compute';
@@ -342,6 +350,7 @@ function createServer(
     args: Fields,
     review?: { jobs: Job[]; summary: Fields },
     offer?: ModelBase,
+    reuse = true,
   ): Promise<CallToolResult> {
     const { head, live, workId, address } = objects(args);
     if (args.compute === 'team')
@@ -372,10 +381,12 @@ function createServer(
     const from = args.kind === 'calculate' ? (local ? hint : offer) : undefined;
     const jobs =
       review?.jobs ??
-      unwrap(
+      unwrap<
+        Job[] | ModelUpdate | { cached: string } | { reference: ModelReference }
+      >(
         workId
-          ? await head.prepare(actor, address, args, from)
-          : await live.prepare(actor, args, from, local),
+          ? await head.prepare(actor, address, args, from, reuse)
+          : await live.prepare(actor, args, from, local, reuse),
       );
     if (!Array.isArray(jobs)) {
       if ('cached' in jobs) {
@@ -385,6 +396,36 @@ function createServer(
           }),
         );
         return { content: [{ type: 'text', text: jobs.cached }] };
+      }
+      if ('reference' in jobs) {
+        const { reference } = jobs;
+        const started = Date.now();
+        const reply = await tryReference(env, actor, reference);
+        // Start over with the whole project, exactly as for a first page.
+        if (!reply) return execute(args, review, offer, false);
+        if (Date.now() - started >= 1000)
+          await checkReader(env, actor, address.projectId);
+        const output = await formatJobs(
+          {
+            version: 1,
+            jobs: [reference],
+            deviceOnly: false,
+            ...(workId ? { workId } : {}),
+          },
+          () => Promise.resolve(reply),
+        );
+        const block = output.content[0];
+        ctx.waitUntil(
+          Promise.all([
+            live.accountJobs([reply.source]),
+            !workId && block?.type === 'text'
+              ? live.rememberEstimate(args, reference.revision, block.text)
+              : undefined,
+          ]).catch(() => {
+            console.warn('Compute usage unavailable');
+          }),
+        );
+        return output;
       }
       if (!local) {
         const started = Date.now();
@@ -455,7 +496,7 @@ function createServer(
       const keys = new Map<Job, PageLookup>();
       if (args.compute !== 'device' && args.compute !== 'team') {
         for (const job of jobs) {
-          const key = wholePage(job.task);
+          const key = savedPage(job.task);
           if (key) keys.set(job, key);
         }
       }
@@ -469,7 +510,8 @@ function createServer(
         let i = 0;
         for (const job of keys.keys()) {
           const row = rows[i++];
-          if (row) hits.set(job, { source: 'cache', bytes: row });
+          const bytes = row && fromPageText(job.task, row);
+          if (bytes) hits.set(job, { source: 'cache', bytes });
         }
         if (tryBatch && batches) {
           const responses = await tryTextPages(
@@ -502,7 +544,7 @@ function createServer(
             sources,
           );
           routes.push(result.source);
-          const key = keys.get(job);
+          const key = wholePage(job.task) && keys.get(job);
           if (key && (result.source === 'cloud' || result.source === 'cache'))
             extracted.push({ ...key, bytes: result.bytes });
           return result;
@@ -859,7 +901,7 @@ function createServer(
   );
   tool(
     'activity',
-    'Read claims, devices, job counts, pause status and edits. For one queue use queueView counts for progress, tickets for ready and blocked revisions. Page using nextWorkOffset as workOffset. One coordinator can pass revision as after, workCursor as afterWork and waitSeconds up to 25. Set waitForBatch to skip routine queue updates until settled, blocked or a lease is due. A live edit or message can wake it sooner.',
+    'Read claims, devices, job counts, pause status and edits. For one queue use queueView counts for progress, tickets for ready and blocked revisions. Page using nextWorkOffset as workOffset. One coordinator can pass revision as after, workCursor as afterWork and waitSeconds up to 25. Set waitForBatch to skip routine queue updates until settled, blocked or a lease is due. A live edit or message can wake it sooner. Set messagesOnly to sleep through edits and queue updates until a message, a pause or waitSeconds.',
     {
       ...project,
       after: z.int().nonnegative().optional(),
@@ -868,6 +910,7 @@ function createServer(
       workOffset: z.int().nonnegative().optional(),
       waitSeconds: z.int().min(0).max(25).optional(),
       waitForBatch: z.boolean().optional(),
+      messagesOnly: z.boolean().optional(),
       queueView: z.enum(['counts', 'tickets']).optional(),
     },
     async (args) =>
@@ -885,6 +928,7 @@ function createServer(
               afterWork: args.afterWork as number | undefined,
               workOffset: args.workOffset as number | undefined,
               waitForBatch: args.waitForBatch === true,
+              messagesOnly: args.messagesOnly === true,
               queueView: args.queueView as QueueView | undefined,
             },
           ),
@@ -919,9 +963,10 @@ function createServer(
   );
   tool(
     'wingman_read',
-    'Read your private user and agent messages, saved view coordinates and pause status. Pass after with the last message ID to only read new messages.',
+    'Read your private user and agent messages, saved view coordinates and pause status. Pass after with the last message ID. To stay in Wingman, use waitSeconds 25, renew on timeout and after every reply, and stop when chatOnly or paused.',
     {
       ...project,
+      waitSeconds: z.int().min(0).max(25).optional(),
       after: z.int().nonnegative().optional(),
       limit: z.int().min(1).max(50).optional(),
     },
@@ -931,6 +976,7 @@ function createServer(
           actor,
           Number(args.after ?? -1),
           Number(args.limit ?? 20),
+          Number(args.waitSeconds ?? 0),
         ),
       );
       return result(data);
@@ -1436,7 +1482,10 @@ export async function mcp(
     ? {
         workId: found[1] ?? '',
         revision: Number(found[2]),
-        compact: request.headers.get('x-bluewing-members-v1') === '1',
+        compact:
+          request.headers.get('x-bluewing-members-v2') === '1'
+            ? (2 as const)
+            : request.headers.get('x-bluewing-members-v1') === '1',
       }
     : undefined;
   const handler = createMcpHandler(

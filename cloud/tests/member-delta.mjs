@@ -159,6 +159,30 @@ try {
       assert.equal(next.data.total, 3000 + ids.length);
       assert.equal(next.revision, start + 4);
     }
+    await save(15, {
+      name: 'takeoff.create',
+      payload: { id: 'co', kind: 'change-order', name: 'Change' },
+    });
+    const owned = Array.from({ length: 200 }, () => uuid());
+    await save(16, {
+      name: 'batch',
+      takeoffId: 'co',
+      payload: { commands: owned.map((id, i) => trace(id, i)) },
+    });
+    const added = uuid();
+    const old = await save(17, { ...trace(added), takeoffId: 'co' });
+    const row = old.sync.changes[0].changes.records.find(
+      (record) => record.collection === 'takeoffs',
+    );
+    assert.deepEqual(row.after.owned.geometries, [...owned, added]);
+    const current = await pilot.api(base + '?after=17', 'GET', undefined, 200, {
+      ...compact,
+      'x-bluewing-members-v2': '1',
+    });
+    assert.equal(current.changes[0].format, 'members/2');
+    assert.ok(JSON.stringify(current.changes).length < 1500);
+    for (const channel of [client, local])
+      assert.equal((await measure(channel)).revision, 18);
     const live = await pilot.api(base);
     assert.deepEqual(live.snapshot.groups.g.geometryIds.slice(3000), ids);
     console.log(

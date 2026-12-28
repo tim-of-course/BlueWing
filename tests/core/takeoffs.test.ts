@@ -91,6 +91,40 @@ function fixture() {
     },
   };
 }
+
+void test('geometry drafts share unchanged drawings while isolating takeoff ownership', async () => {
+  const f = fixture();
+  await f.create();
+  const main = f.session.workspaceView();
+  const geometry = required(main.geometries.g);
+  await f.call({
+    name: 'batch',
+    takeoffId: 'co',
+    payload: {
+      commands: ['a', 'b'].map((id) => ({
+        name: 'geometry.put',
+        payload: { ...geometry, id },
+      })),
+    },
+  });
+  assert.deepEqual(main.takeoffs.co?.owned, {});
+  assert.equal(f.session.workspaceView().geometries.g, geometry);
+  const co = f.session.workspaceView('co');
+  assert.deepEqual(co.takeoffs.co?.owned.geometries, ['a', 'b']);
+  await f.call({
+    name: 'geometry.move',
+    takeoffId: 'co',
+    payload: { ids: ['a'], dx: 1, dy: 0 },
+  });
+  const moved = f.session.workspaceView('co');
+  assert.equal(moved.geometries.b, co.geometries.b);
+  assert.equal(moved.takeoffs, co.takeoffs);
+  assert.equal(f.session.lastChange?.changes.records.length, 1);
+  await f.call({ name: 'geometry.delete', payload: { id: 'g' } });
+  assert.equal(f.session.workspaceView('co').geometries.a, moved.geometries.a);
+  assert.deepEqual(main.groups.group?.geometryIds, ['g']);
+});
+
 void test('duplicating a count set in a change order keeps its deduction and leaves Main untouched', async () => {
   const f = fixture();
   await f.call({

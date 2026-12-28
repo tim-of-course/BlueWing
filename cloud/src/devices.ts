@@ -17,7 +17,7 @@ interface Attachment {
   capacity: number;
   pages?: boolean;
   survey?: boolean;
-  compact?: boolean;
+  compact?: ModelBase['compact'];
   model?: ModelBase;
   bases?: ModelBase[];
 }
@@ -179,7 +179,7 @@ export class Devices {
           (best.workId === base.workId && base.revision > best.revision) ||
           (base.workId && !best.workId)
         )
-          best = compact ? { ...base, compact: true } : base;
+          best = compact ? { ...base, compact } : base;
       }
     }
     return best;
@@ -279,7 +279,13 @@ export class Devices {
             workId === ('from' in job ? job.from.workId : (job.workId ?? '')),
         );
         if ('from' in job && matching?.revision !== job.from.revision) continue;
-        if ('from' in job && job.from.compact && !current.compact) continue;
+        if (
+          'from' in job &&
+          job.from.compact &&
+          (!current.compact ||
+            (job.from.compact === 2 && current.compact !== 2))
+        )
+          continue;
         const jobId = uid();
         const reusable = current.model ?? matching;
         let compact: string | undefined;
@@ -410,6 +416,10 @@ export class Devices {
   message(socket: WebSocket, data: string | ArrayBuffer) {
     const current = attachment(socket);
     if (current.device === 'watch') return;
+    if (data === 'members:2' && current.device !== 'web') {
+      socket.serializeAttachment({ ...current, compact: 2 });
+      return;
+    }
     if (data === 'members:1' && current.device !== 'web') {
       socket.serializeAttachment({ ...current, compact: true });
       return;

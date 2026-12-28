@@ -14,6 +14,12 @@ import { studioPdf, width, height } from '../../cloud/tests/studio-plan.mjs';
 import { openPanel } from './panels';
 import { indexBlock, unpackIndex } from '../../src/pdf/seek-index';
 
+function syncedSettings(page: Page) {
+  return page
+    .locator('.workspace-settings[data-sync="Live"]')
+    .getByRole('button', { name: 'Settings', exact: true });
+}
+
 async function verifyDirectory(page: Page, pdf: Uint8Array) {
   const projectId = new URL(page.url()).searchParams.get('project');
   expect(projectId).toBeTruthy();
@@ -64,9 +70,7 @@ test('signed-in editor, browser device, MCP, live sync and reopen share the same
     .click();
   await page.getByLabel('Project name', { exact: true }).fill(name);
   await page.getByRole('button', { name: 'Save', exact: true }).click();
-  await expect(
-    page.getByRole('button', { name: 'Cloud · Live' }),
-  ).toBeVisible();
+  await expect(syncedSettings(page)).toBeVisible();
   await openPanel(page, 'Sheets');
   const chooser = page.waitForEvent('filechooser');
   await page.getByRole('button', { name: 'Import PDF', exact: true }).click();
@@ -84,8 +88,8 @@ test('signed-in editor, browser device, MCP, live sync and reopen share the same
   await expect(task).toHaveValue(/read-only.*canEdit.*project_edit/s);
   await expect(task).toHaveValue(/canPropose.*work_start.*work_edit.*workId/s);
   await naming.getByRole('button', { name: 'Close', exact: true }).click();
-  await page.getByRole('button', { name: 'Cloud · Live' }).click();
-  const modal = page.getByRole('dialog', { name: 'Cloud workspace' });
+  await syncedSettings(page).click();
+  const modal = page.getByRole('dialog', { name: 'Workspace settings' });
   await modal.getByRole('button', { name: 'Agents', exact: true }).click();
   await expect(modal.getByLabel('MCP endpoint')).toHaveValue(origin + '/mcp');
   await modal.getByLabel('Use this tab for my agents').check();
@@ -142,9 +146,7 @@ test('signed-in editor, browser device, MCP, live sync and reopen share the same
       throw new Error('Tool ' + tool + ' failed ' + result.slice(0, 160));
     return JSON.parse(result) as Record<string, unknown>;
   };
-  await expect(
-    page.getByRole('button', { name: 'Cloud · Live' }),
-  ).toBeVisible();
+  await expect(syncedSettings(page)).toBeVisible();
   expect((await mcp('project_list', {})).cloudJobsAllowed).toBe(false);
   await openPanel(page, 'Wingman');
   const region = {
@@ -354,7 +356,7 @@ test('signed-in editor, browser device, MCP, live sync and reopen share the same
       ]),
     },
   });
-  await page.getByRole('button', { name: 'Cloud · Live' }).click();
+  await syncedSettings(page).click();
   await modal.getByRole('button', { name: 'Agents', exact: true }).click();
   await modal.getByText('Review agent drafts', { exact: true }).click();
   const review = modal.getByRole('button', { name: 'Review', exact: true });
@@ -500,7 +502,7 @@ test('signed-in editor, browser device, MCP, live sync and reopen share the same
   await modal.getByRole('button', { name: 'Open', exact: true }).click();
   await expect(canvas).toHaveAttribute('data-sheet-id', String(sheetId));
   await expect(canvas).toHaveAttribute('aria-busy', 'false');
-  await page.getByRole('button', { name: 'Cloud · Live' }).click();
+  await syncedSettings(page).click();
   const downloading = page.waitForEvent('download');
   await modal.getByRole('button', { name: 'Download open project' }).click();
   const download = await downloading;
@@ -589,7 +591,7 @@ test('signed-in editor, browser device, MCP, live sync and reopen share the same
   await expect(page).not.toHaveURL(origin + '/?project=' + projectId);
   await expect(canvas).toHaveAttribute('data-sheet-id', String(sheetId));
   await expect(canvas).toHaveAttribute('aria-busy', 'false');
-  await page.getByRole('button', { name: 'Cloud · Live' }).click();
+  await syncedSettings(page).click();
   await modal.getByRole('button', { name: 'Agents', exact: true }).click();
   await expect(modal.getByLabel('Project access')).not.toHaveValue(projectId);
   const row = modal
@@ -688,7 +690,7 @@ test('a multi-part desktop file retains both sheets and every PDF byte', async (
     );
   await page.getByRole('button', { name: 'Sign in' }).click();
   await page.getByRole('button', { name: 'Open project', exact: true }).click();
-  const modal = page.getByRole('dialog', { name: 'Cloud workspace' });
+  const modal = page.getByRole('dialog', { name: 'Workspace settings' });
   await expect(
     modal.getByRole('button', { name: 'Import .bluewing' }),
   ).toBeEnabled();
@@ -710,7 +712,7 @@ test('a multi-part desktop file retains both sheets and every PDF byte', async (
   });
   if (process.env.BLUEWING_SCREENSHOTS)
     await page.screenshot({ path: 'tmp/hosted-estimate.png' });
-  await page.getByRole('button', { name: 'Cloud · Live' }).click();
+  await syncedSettings(page).click();
   if (process.env.BLUEWING_SCREENSHOTS)
     await page.screenshot({ path: 'tmp/hosted-projects.png' });
   const previous = page.url();
@@ -723,7 +725,7 @@ test('a multi-part desktop file retains both sheets and every PDF byte', async (
   await expect(page.locator('.project-title')).toHaveText('Copy of ' + name);
   await expect(canvas).toHaveAttribute('data-sheet-id', 'z-first');
   await expect(canvas).toHaveAttribute('aria-busy', 'false');
-  await page.getByRole('button', { name: 'Cloud · Live' }).click();
+  await syncedSettings(page).click();
   const download = page.waitForEvent('download', { timeout: 55_000 });
   await modal.getByRole('button', { name: 'Download open project' }).click();
   const saved = new DatabaseSync(await (await download).path(), {
@@ -754,7 +756,7 @@ test('a multi-part desktop file retains both sheets and every PDF byte', async (
   await expect(modal).toBeHidden();
   await expect(page).not.toHaveURL(copied);
   await expect(canvas).toHaveAttribute('aria-busy', 'false');
-  await page.getByRole('button', { name: 'Cloud · Live' }).click();
+  await syncedSettings(page).click();
   await modal.getByRole('button', { name: 'Agents', exact: true }).click();
   if (process.env.BLUEWING_SCREENSHOTS)
     await page.screenshot({ path: 'tmp/hosted-agents.png' });
@@ -780,7 +782,10 @@ test('the web uploader indexes only original bytes and reuses them across import
   ]);
   const uploads: string[] = [];
   page.on('request', (request) => {
-    if (request.method() === 'PUT' && request.url().includes('/assets/'))
+    if (
+      request.method() === 'PUT' &&
+      /\/assets\/[^/]+\/\d+$/.test(new URL(request.url()).pathname)
+    )
       uploads.push(request.url());
   });
   for (const attempt of [1, 2]) {
@@ -792,9 +797,7 @@ test('the web uploader indexes only original bytes and reuses them across import
       .getByLabel('Project name', { exact: true })
       .fill('Plan directory ' + crypto.randomUUID().slice(0, 6));
     await page.getByRole('button', { name: 'Save', exact: true }).click();
-    await expect(
-      page.getByRole('button', { name: 'Cloud · Live' }),
-    ).toBeVisible();
+    await expect(syncedSettings(page)).toBeVisible();
     await openPanel(page, 'Sheets');
     const choose = page.waitForEvent('filechooser');
     await page.getByRole('button', { name: 'Import PDF', exact: true }).click();
@@ -815,7 +818,7 @@ test('the web uploader indexes only original bytes and reuses them across import
     await verifyDirectory(page, pdf);
     expect(uploads).toHaveLength(2);
   }
-  await page.getByRole('button', { name: 'Cloud · Live' }).click();
+  await syncedSettings(page).click();
   await page.getByRole('button', { name: 'Sign out' }).click();
 });
 
@@ -838,7 +841,7 @@ test('a lost save reply retries the same operation and catches the following edi
     .click();
   await page.getByLabel('Project name', { exact: true }).fill(name);
   await page.getByRole('button', { name: 'Save', exact: true }).click();
-  const live = page.getByRole('button', { name: 'Cloud · Live' });
+  const live = syncedSettings(page);
   await expect(live).toBeVisible();
   const projectId = new URL(page.url()).searchParams.get('project');
   expect(projectId).toBeTruthy();
@@ -951,9 +954,9 @@ test('team storage shows stopped transfers and only discards after confirmation'
     },
     { id, name },
   );
-  const cloud = page.getByRole('button', { name: /^Cloud( · Live)?$/ });
+  const cloud = page.getByRole('button', { name: 'Settings', exact: true });
   await cloud.click();
-  const modal = page.getByRole('dialog', { name: 'Cloud workspace' });
+  const modal = page.getByRole('dialog', { name: 'Workspace settings' });
   await modal.getByRole('button', { name: 'Team', exact: true }).click();
   await modal.locator('summary').filter({ hasText: 'Storage details' }).click();
   const row = modal.locator('.cloud-row').filter({ hasText: name });
@@ -1008,7 +1011,7 @@ test('a silent project socket reconnects and catches up without reopening the ed
     .click();
   await page.getByLabel('Project name', { exact: true }).fill(name);
   await page.getByRole('button', { name: 'Save', exact: true }).click();
-  const live = page.getByRole('button', { name: 'Cloud · Live' });
+  const live = syncedSettings(page);
   await expect(live).toBeVisible();
   await expect(page.locator('.project-title')).toHaveText(name);
   await page.clock.fastForward(25_100);
@@ -1082,7 +1085,7 @@ test('socket handshakes alone do not reset failed sync backoff', async ({
   await page.getByRole('button', { name: 'Save', exact: true }).click();
   await expect.poll(() => reads.length).toBe(3);
   await expect(
-    page.getByRole('button', { name: 'Reconnecting' }),
+    page.getByRole('alert').filter({ hasText: 'Reconnecting' }),
   ).toBeVisible();
   expect((reads[1] ?? 0) - (reads[0] ?? 0)).toBeGreaterThanOrEqual(700);
   expect((reads[2] ?? 0) - (reads[1] ?? 0)).toBeGreaterThanOrEqual(1400);
@@ -1090,8 +1093,128 @@ test('socket handshakes alone do not reset failed sync backoff', async ({
   expect(reads).toHaveLength(3);
   await page.clock.fastForward(10_200);
   await expect.poll(() => reads.length).toBe(4);
-  const live = page.getByRole('button', { name: 'Cloud · Live' });
+  await expect(page.locator('.sync-warning')).toHaveCount(0);
+  const live = syncedSettings(page);
   await expect(live).toBeVisible();
+  await live.click();
+  await page.getByRole('button', { name: 'Sign out' }).click();
+});
+
+test('projects open before a slow or failed chat and never show another conversation', async ({
+  page,
+  baseURL,
+}) => {
+  const key = String(baseURL).startsWith('https:')
+    ? 'output/test-owner.txt'
+    : 'output/local-owner.txt';
+  await page.goto('/');
+  await page
+    .getByLabel('Personal access key')
+    .fill((await readFile(key, 'utf8')).trim());
+  await page.getByRole('button', { name: 'Sign in' }).click();
+  await expect(
+    page.getByRole('button', { name: 'Create project', exact: true }),
+  ).toBeVisible();
+  const tag = crypto.randomUUID().slice(0, 6);
+  const [first, second] = await page.evaluate(async (tag) => {
+    const post = async (path: string, body: unknown) => {
+      const response = await fetch('/api/projects' + path, {
+        method: 'POST',
+        headers: { 'x-bluewing-api': '1', 'content-type': 'application/json' },
+        body: JSON.stringify(body),
+      });
+      if (!response.ok) throw new Error(await response.text());
+    };
+    const projects = ['Alpha ', 'Beta '].map((name) => ({
+      id: crypto.randomUUID(),
+      name: name + tag,
+    }));
+    for (const { id, name } of projects) {
+      await post('', { id, name });
+      await post('/' + id + '/messages', {
+        id: 1,
+        operationId: crypto.randomUUID(),
+        text: 'Question for ' + name,
+      });
+    }
+    await post('/' + String(projects[0]?.id) + '/pause', { paused: true });
+    return projects;
+  }, tag);
+  if (!first || !second) throw new Error('Expected two projects');
+  const chat = (id: string) => new RegExp('/api/projects/' + id + '/messages$');
+  const live = syncedSettings(page);
+  const title = page.locator('.project-title');
+  const log = page.getByRole('log', { name: 'Messages' });
+  const composer = page.getByLabel('Message', { exact: true });
+  const switchTo = async (name: string) => {
+    await live.click();
+    await page
+      .locator('.cloud-list .cloud-row')
+      .filter({ hasText: name })
+      .getByRole('button', { name: 'Open', exact: true })
+      .click();
+    await expect(title).toHaveText(name);
+  };
+
+  // Hold Alpha's chat. The project and its live connection still open.
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  await page.route(
+    chat(first.id),
+    async (route) => {
+      const response = await route.fetch();
+      await held;
+      await route.fulfill({ response });
+    },
+    { times: 1 },
+  );
+  await page.goto('/?project=' + first.id);
+  await expect(title).toHaveText(first.name);
+  await expect(live).toBeVisible();
+  await openPanel(page, 'Wingman');
+  await expect(log).toHaveText('Loading messages…');
+  await expect(page.getByRole('button', { name: 'Pause AI' })).toBeDisabled();
+
+  // Alpha answers, paused, only after Beta is open.
+  await switchTo(second.name);
+  await expect(log).toContainText('Question for ' + second.name);
+  const late = page.waitForResponse(chat(first.id));
+  release();
+  await (await late).finished();
+  await composer.fill('Follow up');
+  await composer.press('Enter');
+  await expect(log).toContainText('Follow up');
+  await expect(composer).toHaveValue('');
+  await expect(log).not.toContainText(first.name);
+  await expect(page.getByRole('button', { name: 'Pause AI' })).toBeEnabled();
+
+  // A failed chat keeps the project open and explains itself in the panel.
+  await page.route(
+    chat(first.id),
+    (route) => route.fulfill({ status: 503, json: { error: 'Chat offline' } }),
+    { times: 1 },
+  );
+  await switchTo(first.name);
+  await openPanel(page, 'Wingman');
+  const problem = page.getByRole('alert').filter({
+    hasText: 'Could not load Wingman conversation: Chat offline',
+  });
+  await expect(problem).toBeVisible();
+  await expect(live).toBeVisible();
+  await composer.fill('Keep this');
+  await composer.press('Enter');
+  await expect(problem).toBeVisible();
+  await expect(composer).toHaveValue('Keep this');
+  await composer.fill('');
+
+  // A normal load restores the pause and the saved message.
+  await page.reload();
+  await expect(title).toHaveText(first.name);
+  await openPanel(page, 'Wingman');
+  await expect(log).toContainText('Question for ' + first.name);
+  await expect(page.getByRole('button', { name: 'Resume AI' })).toBeEnabled();
   await live.click();
   await page.getByRole('button', { name: 'Sign out' }).click();
 });

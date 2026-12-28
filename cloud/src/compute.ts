@@ -3,11 +3,17 @@ import {
   frame,
   type ComputeTask,
   type Job,
+  type ModelReference,
   type ModelUpdate,
 } from '../../src/cloud/jobs';
 import { cacheable, renderIdentity } from '../../src/cloud/pdf-task';
 import { validJpeg } from '../../src/cloud/jpeg';
 import { readModelImage } from '../../src/cloud/model-packet';
+import {
+  rulesOut,
+  type PageMatches,
+  type PageText,
+} from '../../src/pdf/page-text';
 import {
   hash,
   objectKey,
@@ -20,15 +26,21 @@ import {
 } from './common';
 import { attempt, unwrap, type Outcome } from './ledger';
 
-import { directoryKey } from './pdf-index';
+import { directoryKey, pagesKey } from './pdf-index';
 import { reserve } from './allowance';
 const engineVersion = 'pdfium-3';
+// Page text saved by earlier renderers does not say if a search can use it.
+const textVersion = engineVersion + '-searchable';
 export type PageLookup = { id: string; version: string };
 export type ExtractedPage = PageLookup & { bytes: ArrayBuffer };
 // These are the only PDF results worth keeping with the project. A search
 // over many sheets should be one local read batch, not one R2 request per page.
 export function wholePage(task: ComputeTask): PageLookup | undefined {
-  if (task.kind !== 'text' || task.needle || task.titleBlock) return;
+  if (task.kind === 'text' && !task.needle) return savedPage(task);
+}
+/** Where a page's text is kept, for its own readers and to skip a phrase. */
+export function savedPage(task: ComputeTask): PageLookup | undefined {
+  if (task.kind !== 'text' || task.titleBlock) return;
   const { sheet, bounds } = task;
   if (
     bounds.x !== 0 ||
@@ -40,7 +52,7 @@ export function wholePage(task: ComputeTask): PageLookup | undefined {
   return {
     id: sheet.id,
     version: JSON.stringify([
-      engineVersion,
+      textVersion,
       sheet.assetId,
       sheet.pageIndex,
       sheet.width,
@@ -49,6 +61,15 @@ export function wholePage(task: ComputeTask): PageLookup | undefined {
       sheet.pdfToPage,
     ]),
   };
+}
+/** Answer a job from saved page text. A phrase needs its own search unless
+ * the text proves that the search would find nothing. */
+export function fromPageText(task: ComputeTask, saved: ArrayBuffer) {
+  if (task.kind !== 'text' || !task.needle) return saved;
+  const page = JSON.parse(new TextDecoder().decode(saved)) as PageText;
+  if (!rulesOut(page, task.needle)) return;
+  const none: PageMatches = { hasText: true, more: false, matches: [] };
+  return new TextEncoder().encode(JSON.stringify(none)).buffer;
 }
 type Provenance = 'helper' | 'web' | 'cloud' | 'cache' | 'team';
 export interface Computed {
@@ -198,6 +219,18 @@ export async function tryUpdate(
     .catch(() => null);
   if (reply && valid(reply.bytes, update.task)) return reply;
 }
+/** Ask only a running renderer that still has this calculation. Every other
+ * outcome returns nothing, and the caller sends the project as usual. */
+export async function tryReference(
+  env: Env,
+  actor: Actor,
+  job: ModelReference,
+) {
+  if (actor.noCloudJobs !== 0) return;
+  const { host } = await preferred(env, actor.orgId);
+  const reply = await host.reuse(actor.orgId, job).catch(() => undefined);
+  return reply?.ok ? reply.value : undefined;
+}
 /** Resolve only server-selected sources. These locations are never returned
  * to MCP clients or included in a helper's job. */
 export async function sourceProjects(env: Env, projectId: string, jobs: Job[]) {
@@ -206,9 +239,10 @@ export async function sourceProjects(env: Env, projectId: string, jobs: Job[]) {
     if (task.kind !== 'calculate' && task.mode !== 'takeoff')
       ids.add(task.sheet.assetId);
   if (!ids.size) return;
+  // +ready keeps SQLite on the project key, not the index of all ready files.
   const files = await env.DIRECTORY.prepare(
     `SELECT id,COALESCE(source_project_id,project_id) AS project,COALESCE(source_asset_id,id) AS asset FROM assets
-     WHERE project_id=? AND ready=1 AND id IN (SELECT value FROM json_each(?))`,
+     WHERE project_id=? AND +ready=1 AND id IN (SELECT value FROM json_each(?))`,
   )
     .bind(projectId, JSON.stringify([...ids]))
     .all<{ id: string; project: string; asset: string }>();
@@ -465,6 +499,7 @@ export class RenderHost extends DurableObject<Env> {
           const message = JSON.parse(String(event.data)) as {
             begin: number;
             end: number;
+            // With a range, read the separately stored page entries.
             directory?: boolean;
             error?: string;
             retryable?: boolean;
@@ -475,9 +510,14 @@ export class RenderHost extends DurableObject<Env> {
               message.error,
             );
           if (message.directory && source) {
-            const file = await this.env.FILES.get(directoryKey(source)).catch(
-              () => null,
-            );
+            const { begin, end } = message;
+            const file = await (
+              end
+                ? this.env.FILES.get(pagesKey(source), {
+                    range: { offset: begin, length: end - begin },
+                  })
+                : this.env.FILES.get(directoryKey(source))
+            ).catch(() => null);
             const data = file ? await file.arrayBuffer() : new ArrayBuffer(0);
             pending = false;
             if (!ended) socket.send(data);
@@ -552,6 +592,53 @@ export class RenderHost extends DurableObject<Env> {
     if (hot.until > Date.now()) return { source: 'cache', bytes: hot.bytes };
     this.recent.delete(key);
     this.recentBytes -= hot.bytes.byteLength;
+  }
+  private async ask(orgId: string, { task, model }: ModelReference) {
+    const container = this.ctx.container;
+    const local = this.env.LOCAL_RENDERER;
+    requireThat(local || container?.running, 503, 'Renderer is not running');
+    const request = {
+      method: 'POST',
+      body: JSON.stringify({ ...task, model }),
+      // A hit takes milliseconds, or up to about two seconds behind another
+      // calculation. Giving up sooner repeats work on a busy renderer.
+      signal: AbortSignal.timeout(2000),
+    };
+    if (!local) await container?.setInactivityTimeout(60000);
+    const response = local
+      ? await fetch(local + '/model', request)
+      : await container
+          ?.getTcpPort(8080)
+          .fetch('http://renderer/model', request);
+    const bytes = await response?.arrayBuffer();
+    // An older renderer answers any request, without this header.
+    requireThat(
+      bytes &&
+        response?.headers.get('x-bluewing-model') === model &&
+        valid(bytes, task),
+      404,
+      'Calculation is not available',
+    );
+    requireThat(
+      (await this.env.CLOUD_LIMIT.limit({ key: orgId })).success,
+      429,
+      'Organization cloud render limit reached.',
+    );
+    await reserve(this.env, orgId);
+    return { source: 'cloud' as const, bytes };
+  }
+  reuse(orgId: string, job: ModelReference): Promise<Outcome<Computed>> {
+    return attempt(() => {
+      const key = job.model + JSON.stringify(job.task);
+      const prior = this.inflight.get(key);
+      if (prior) return prior;
+      requireThat(this.inflight.size < 16, 429, 'Renderer is busy');
+      const result = this.ask(orgId, job).finally(() => {
+        this.inflight.delete(key);
+      });
+      this.inflight.set(key, result);
+      return result;
+    });
   }
   render(input: RenderInput, spare?: number): Promise<Outcome<Computed>> {
     return attempt(() => {

@@ -240,6 +240,7 @@ export class Application {
       undefined,
       undefined,
       this.performance,
+      cloud?.previews,
     );
   }
   get project(): Project | null {
@@ -247,6 +248,12 @@ export class Application {
     if (!project) return null;
     const id = this.activeTakeoffId ?? mainId(project);
     return takeoffProject(project, project.takeoffs[id] ? id : mainId(project));
+  }
+  /** Frozen accepted state for internal readers, even before UI signals flush. */
+  workspaceView(
+    id = this.activeTakeoffId ?? undefined,
+  ): Readonly<Project> | null {
+    return this.session?.workspaceView(id) ?? null;
   }
   private projectFor(id?: string, branch?: BranchView): Project | null {
     if (branch)
@@ -458,7 +465,7 @@ export class Application {
       const project =
         category === 'Changed' &&
         (!request.takeoffId || this.session?.takeoffName(request.takeoffId))
-          ? this.projectFor(request.takeoffId)
+          ? this.workspaceView(request.takeoffId)
           : null;
       const targets = project
         ? changedTargets(request, result.data, project)
@@ -1133,6 +1140,9 @@ export class Application {
             const path = payload.path as string;
             await this.storage.open(path, request.name === 'project.create');
             try {
+              // A hosted project's path is its ID, so its chat loads beside it.
+              if (this.cloud && request.name === 'project.open')
+                void this.messaging.bindEarly(path);
               const project =
                 request.name === 'project.create'
                   ? createProject(
@@ -1153,7 +1163,9 @@ export class Application {
                   : [];
               if (request.name === 'project.create')
                 await this.storage.initialize(project);
-              await this.messaging.bind(project.id);
+              if (!this.cloud) await this.messaging.bind(project.id);
+              else if (request.name === 'project.create')
+                void this.messaging.bindEarly(project.id);
               this.attach(project, branches);
               this.projectPath = path;
               if (!this.native && !this.cloud) {
@@ -1166,6 +1178,7 @@ export class Application {
               }
               data = project;
             } catch (error) {
+              if (this.cloud) await this.messaging.bind(null);
               await this.storage.close();
               throw error;
             }

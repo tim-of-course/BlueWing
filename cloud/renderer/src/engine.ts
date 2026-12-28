@@ -1,15 +1,11 @@
 import { parentPort } from 'node:worker_threads';
-import { createHash } from 'node:crypto';
-import { ProjectSession } from '../../../src/core/session';
+import type { Work } from './pool';
+import { Models } from './models';
 import { createCanvas, ImageData, Path2D } from '@napi-rs/canvas';
 import { PdfiumDocument } from '../../../src/pdf/pdfium-document';
 import { openFile } from '../../../src/pdf/random-file';
 import { paintOverlay } from '../../../src/components/canvas/overlay';
-import {
-  frame,
-  type ComputeTask,
-  type ModelTask,
-} from '../../../src/cloud/jobs';
+import { frame } from '../../../src/cloud/jobs';
 import { calculate } from '../../../src/cloud/calculate';
 import { labelSurvey } from '../../../src/cloud/survey';
 import { fitJpeg } from '../../../src/cloud/jpeg';
@@ -43,17 +39,10 @@ async function open(size: number) {
   );
   return document;
 }
-// Model pages, totals and diagnostics reuse the same immutable calculation.
-// Project ID and revision alone cannot distinguish parallel draft workspaces.
-let model: { key: string; session: ProjectSession } | undefined;
-async function report(task: ModelTask) {
-  const key = createHash('sha256')
-    .update(JSON.stringify([task.takeoffId, task.project]))
-    .digest('hex');
-  if (!model || model.key !== key) {
-    model = undefined;
-    model = { key, session: new ProjectSession(task.project) };
-  }
+const models = new Models();
+async function report(work: Extract<Work, { kind: 'calculate' }>) {
+  const model = models.open(work);
+  const task = { ...work, project: model.project };
   if (task.render)
     return renderModel(
       task,
@@ -69,7 +58,7 @@ async function report(task: ModelTask) {
     );
   return Buffer.from(JSON.stringify(await calculate(task, model.session)));
 }
-async function perform(task: ComputeTask, size: number) {
+async function perform(task: Work, size: number) {
   if (task.kind === 'calculate') return report(task);
   const { sheet, bounds, dimension } = task;
   if (task.kind === 'lines') {
@@ -143,12 +132,12 @@ async function perform(task: ComputeTask, size: number) {
 }
 port.on(
   'message',
-  (message: { task: ComputeTask; size: number; directory?: Uint8Array }) => {
+  (message: { task: Work; size: number; directory?: Uint8Array }) => {
     if (!document && message.directory) directory = message.directory;
     void perform(message.task, message.size).then(
       (data) => {
         const bytes = Uint8Array.from(data);
-        port.postMessage({ bytes }, [bytes.buffer]);
+        port.postMessage({ bytes, models: models.ids }, [bytes.buffer]);
       },
       (error: unknown) => {
         port.postMessage({

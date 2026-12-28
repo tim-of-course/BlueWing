@@ -195,6 +195,7 @@ export interface WorkspaceController {
     signal?: AbortSignal,
   ): Promise<RasterLease>;
   previewSheet(sheet: Sheet, signal?: AbortSignal): Promise<Uint8Array>;
+  yieldToFirstPage(sheet: Sheet, signal: AbortSignal): Promise<void>;
   cachedSheetPreview(sheet: Sheet): RasterLease | null;
   cachedSheetImage(sheet: Sheet, dimension?: number): RasterLease | null;
   renderSheet(

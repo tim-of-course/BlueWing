@@ -1,9 +1,15 @@
-import { test } from 'bun:test';
+import { mock, test } from 'bun:test';
 import assert from 'node:assert/strict';
 import { createProject } from '../../src/core/geometry.ts';
 import { Problem } from '../src/common.ts';
 import { Ledger, unwrap } from '../src/ledger.ts';
-import { query, prepare, initialPlan } from '../src/queries.ts';
+import {
+  estimateReference,
+  query,
+  prepare,
+  initialPlan,
+} from '../src/queries.ts';
+import { Pool } from '../renderer/src/pool.ts';
 
 // Count the actual KV writes. The integration test in wake.mjs also checks
 // the same handoff through Wrangler, across restart and draft cleanup.
@@ -22,6 +28,11 @@ function store() {
         storage.writes++;
         rows.set(key, structuredClone(value));
       },
+      delete: (key) => rows.delete(key),
+      list: ({ prefix }) =>
+        structuredClone(
+          [...rows].filter(([key]) => key.startsWith(prefix)).sort(),
+        ),
     },
     transactionSync(perform) {
       const saved = new Map(rows);
@@ -121,6 +132,47 @@ test('drafts retain legacy full snapshots independently of the new pin setting',
   const wrong = new Ledger(store(), true);
   wrong.seedWorkspace(JSON.stringify(project), 34, true);
   assert.throws(() => wrong.snapshot(0), /Incorrect parent revision/);
+});
+test('one page of changes covers many small edits and stays short', async () => {
+  const catchUp = async (count, name, limit) => {
+    const ledger = new Ledger(store(), true);
+    ledger.initialize(createProject('start'));
+    for (let i = 0; i < count; i++)
+      unwrap(
+        await ledger.run(() =>
+          ledger.edit(actor, {
+            operationId: 'put-' + String(i),
+            expectedRevision: i,
+            name: 'group.put',
+            payload: { id: name(i), name: 'Item', geometryIds: [] },
+          }),
+        ),
+      );
+    const pages = [];
+    for (let next = { after: 0, offset: 0 }; next; next = pages.at(-1).next)
+      pages.push(ledger.changedRecords(next.after, next.offset, limit));
+    assert.deepEqual(
+      pages.flatMap((page) =>
+        page.changes.flatMap((change) =>
+          change.records.map((row) => [change.revision, row.id, row.action]),
+        ),
+      ),
+      Array.from({ length: count }, (_, i) => [i + 1, name(i), 'add']),
+    );
+    return pages;
+  };
+  const sizes = (pages) => pages.map((page) => page.changes.length);
+  const short = (i) => 'item-' + String(i);
+  assert.deepEqual(sizes(await catchUp(200, short, 150)), [150, 50]);
+  assert.deepEqual(sizes(await catchUp(130, short, 60)), [60, 60, 10]);
+  assert.deepEqual(sizes(await catchUp(20, short, 5)), [5, 5, 5, 5]);
+  // Long IDs from an import end the page early, never before 12 revisions.
+  const long = await catchUp(100, (i) => short(i) + 'x'.repeat(1000), 150);
+  for (const page of long)
+    assert.ok(JSON.stringify(page.changes).length <= 40_000 + 100);
+  assert.equal(long.length, 3);
+  const longest = await catchUp(30, (i) => short(i) + 'x'.repeat(6000), 150);
+  assert.deepEqual(sizes(longest), [12, 12, 6]);
 });
 test('live readers, regions and overlays stay on one takeoff and revision', async () => {
   const ledger = new Ledger(store(), true);
@@ -241,4 +293,276 @@ test('live readers, regions and overlays stay on one takeoff and revision', asyn
     draft.readTakeoff('main').geometries.wall,
   );
   assert.equal(Object.isFrozen(draftView.geometries.wall.points), true);
+});
+
+test('later cloud pages name only the exact project the renderer was sent', async () => {
+  const project = createProject('Large');
+  project.sheets.sheet = {
+    id: 'sheet',
+    name: 'x'.repeat(200_000),
+    assetId: 'asset',
+    pageIndex: 0,
+    width: 100,
+    height: 100,
+  };
+  const args = { kind: 'calculate', name: 'pieces', compute: 'cloud' };
+  const open = (name) => {
+    const ledger = new Ledger(store(), true);
+    ledger.initialize({ ...project, name });
+    return ledger;
+  };
+  const send = (ledger) => {
+    const pool = new Pool(0);
+    const [job] = prepare(ledger, args);
+    void pool.run('model', 0, structuredClone(job.task));
+    return pool.queue[0].task.model;
+  };
+  const ledger = open('One');
+  assert.equal(await estimateReference(ledger, args), undefined);
+  const sent = send(ledger);
+  const next = await estimateReference(ledger, { ...args, offset: 50 });
+  assert.equal(next.model, sent);
+  assert.equal(next.task.offset, 50);
+  assert.equal('project' in next.task, false);
+  for (const other of [{ compute: undefined }, { name: 'preview' }])
+    assert.equal(
+      await estimateReference(ledger, { ...args, ...other }),
+      undefined,
+    );
+  // Another draft at the same revision, then an edit to this one.
+  const draft = open('Two');
+  send(draft);
+  assert.notEqual((await estimateReference(draft, args)).model, sent);
+  unwrap(await rename(ledger, 0, 'Changed'));
+  assert.equal(await estimateReference(ledger, args), undefined);
+  assert.notEqual(send(ledger), sent);
+});
+
+/** Fail on the reads that only a full project load needs. */
+function withoutProject(rows, journal = false) {
+  const { get } = rows.kv;
+  rows.kv.get = (key) => {
+    assert.ok(
+      !key.startsWith('snapshot:') && (journal || !key.startsWith('edit:')),
+      'read ' + key,
+    );
+    return get(key);
+  };
+  return () => (rows.kv.get = get);
+}
+test('a cold room coordinates agents without loading the project', async () => {
+  void mock.module('cloudflare:workers', () => ({
+    DurableObject: class {
+      constructor(ctx, env) {
+        this.ctx = ctx;
+        this.env = env;
+      }
+    },
+  }));
+  globalThis.WebSocketRequestResponsePair ??= class {};
+  const { ProjectRoom } = await import('../src/rooms.ts');
+  const rows = store();
+  const checked = [];
+  const env = {
+    MEMBERSHIP_JOURNAL: 'compact',
+    DIRECTORY: {
+      prepare: () => ({
+        bind: (...values) => {
+          checked.push(values[0]);
+          return {
+            first: () => Promise.resolve({ 1: 1 }),
+            run: () => Promise.resolve(),
+          };
+        },
+      }),
+    },
+  };
+  // Every call gets a new object, as after an idle eviction.
+  const cold = (name = 'org:job') =>
+    new ProjectRoom(
+      {
+        storage: rows,
+        id: { name },
+        waitUntil() {},
+        setWebSocketAutoResponse() {},
+        getWebSockets: () => [],
+      },
+      env,
+    );
+  const agent = { ...actor, kind: 'token', key: 'key', orgId: 'org' };
+  assert.deepEqual(await cold().send(agent, 'early', { text: 'Hi' }), {
+    ok: false,
+    status: 404,
+    message: 'Project not initialized',
+    details: undefined,
+  });
+  unwrap(await cold().initialize(createProject('Job', 'job')));
+  unwrap(
+    await cold().edit(actor, {
+      expectedRevision: 0,
+      name: 'project.rename',
+      payload: { name: 'Next' },
+      operationId: 'rename',
+    }),
+  );
+  const [work] = unwrap(
+    await cold().start(
+      agent,
+      'start',
+      [{ agent: 'A', takeoffId: 'main', scope: 'Walls' }],
+      'queue',
+    ),
+  );
+  checked.length = 0;
+  const restore = withoutProject(rows);
+  assert.equal(unwrap(await cold().activity(agent, 0)).revision, 1);
+  assert.equal(unwrap(await cold().send(agent, 'chat', { text: 'Hi' })).id, 1);
+  const pull = { queue: 'queue', worker: 'one', takeNext: true };
+  assert.equal(
+    unwrap(await cold().next(agent, 'pull', pull)).assignment.id,
+    work.id,
+  );
+  const discarded = await cold().discard(agent, 'drop', work.id, 0, 0, 1);
+  assert.deepEqual(unwrap(discarded), { discarded: work.id });
+  // The room name supplies the project ID for each access check.
+  assert.deepEqual(checked, ['job', 'job', 'job']);
+  restore();
+  // Without a name the saved project still identifies itself.
+  const unnamed = cold('');
+  unnamed.ctx.id = {};
+  unwrap(await unnamed.send(agent, 'unnamed', { text: 'Hi' }));
+  assert.equal(checked.at(-1), 'job');
+});
+test('a cold sync answers recent edits from the journal alone', async () => {
+  const rows = store();
+  const live = new Ledger(rows, true);
+  const source = createProject('Sync');
+  source.sheets.plan = {
+    id: 'plan',
+    assetId: 'file',
+    name: 'Plan',
+    pageIndex: 0,
+    width: 612,
+    height: 396,
+  };
+  const geometryIds = Array.from({ length: 60 }, (_, i) => 'g' + String(i));
+  for (const id of geometryIds)
+    source.geometries[id] = {
+      id,
+      name: id,
+      sheetId: 'plan',
+      kind: 'count',
+      points: [{ x: 1, y: 1 }],
+    };
+  source.groups.all = { id: 'all', name: 'All', geometryIds };
+  live.initialize(source);
+  const edits = [
+    ['project.rename', { name: 'A' }],
+    ['group.updateMembers', { id: 'all', remove: ['g30'] }],
+    ['project.rename', { name: 'B' }],
+    ['history.undo', {}],
+    ['history.undo', {}],
+    ['history.redo', {}],
+  ];
+  for (const [i, [name, payload]] of edits.entries())
+    unwrap(
+      await live.run(() =>
+        live.edit(actor, {
+          name,
+          payload,
+          expectedRevision: i,
+          operationId: 'edit-' + String(i),
+        }),
+      ),
+    );
+  const plain = (value) => JSON.parse(JSON.stringify(value));
+  const revision = edits.length;
+  const restore = withoutProject(rows, true);
+  for (const reader of [actor, { ...actor, id: 'other' }])
+    for (let after = 0; after <= revision; after++)
+      assert.deepEqual(
+        plain(new Ledger(rows, true).sync(reader, after, true)),
+        plain(live.sync(reader, after, true)),
+      );
+  restore();
+  // An older client needs the project to expand compact groups.
+  for (const after of [-1, 0, 1, 5, revision, revision + 1])
+    assert.deepEqual(
+      plain(new Ledger(rows, true).sync(actor, after)),
+      plain(live.sync(actor, after)),
+    );
+});
+test('a cold room prepares several large bases with one journal replay', () => {
+  const rows = store();
+  const project = createProject('Large');
+  project.notes = 'x'.repeat(2_100_000);
+  rows.kv.put('snapshot:0', 6);
+  const text = JSON.stringify(project);
+  for (let i = 0; i < 6; i++)
+    rows.kv.put(
+      'snapshot:0:' + String(i),
+      text.slice(i * 400_000, (i + 1) * 400_000),
+    );
+  rows.kv.put('revision', 0);
+  const ledger = new Ledger(rows, true);
+  const first = ledger.exportBase(0);
+  const reads = rows.reads;
+  assert.equal(ledger.exportBase(0), first);
+  assert.equal(first, text);
+  assert.equal(rows.reads, reads);
+  // Loading the session afterward does not change the exported base.
+  assert.equal(ledger.session.projectName, 'Large');
+  assert.equal(ledger.exportBase(0), first);
+});
+test('ownership deltas are sent to version 2 readers and never saved', async () => {
+  const project = createProject('owned');
+  project.sheets.s = {
+    id: 's',
+    name: 'Plan',
+    assetId: 'asset',
+    pageIndex: 0,
+    width: 612,
+    height: 396,
+  };
+  const ids = Array.from({ length: 200 }, (_, i) => 'trace-' + String(i));
+  for (const id of ids)
+    project.geometries[id] = {
+      id,
+      name: 'Count',
+      kind: 'count',
+      sheetId: 's',
+      points: [{ x: 1, y: 1 }],
+    };
+  project.takeoffs.co = {
+    id: 'co',
+    name: 'Change',
+    kind: 'change-order',
+    mainTakeoffId: 'main',
+    owned: { geometries: ids, groups: [], recipes: [], assignments: [] },
+  };
+  const storage = store();
+  const ledger = new Ledger(storage, true);
+  ledger.initialize(project);
+  unwrap(
+    await ledger.run(() =>
+      ledger.edit(actor, {
+        expectedRevision: 0,
+        name: 'geometry.delete',
+        takeoffId: 'co',
+        payload: { id: ids[50] },
+        operationId: 'delete-one',
+      }),
+    ),
+  );
+  const saved = storage.rows.get('edit:1');
+  assert.equal(saved, JSON.stringify(ledger.session.lastChange));
+  const send = (version) => ledger.sync(actor, 0, version).changes;
+  assert.equal(
+    JSON.stringify(send(false)),
+    JSON.stringify([JSON.parse(saved)]),
+  );
+  assert.equal(JSON.stringify(send(true)), JSON.stringify(send(false)));
+  assert.equal(send(2)[0].format, 'members/2');
+  assert.equal(ledger.modelChanges(0, 2)[0].format, 'members/2');
+  assert.ok(!('format' in ledger.modelChanges(0, true)[0]));
 });

@@ -188,11 +188,13 @@ async function processJob({ job }: DeviceRequest) {
         return new Uint8Array(await response.arrayBuffer());
       },
     ),
-    async () => {
+    async (begin, end) => {
       const response = await fetch(path + '/directory', {
-        headers,
+        headers: end
+          ? { ...headers, range: `bytes=${String(begin)}-${String(end - 1)}` }
+          : headers,
         redirect: 'error',
-        signal: AbortSignal.timeout(6000),
+        signal: AbortSignal.timeout(end ? 20000 : 6000),
       });
       if (!response.ok) throw new Error('No PDF directory');
       const index = new Uint8Array(await response.arrayBuffer());
@@ -232,6 +234,7 @@ function connect() {
     socket.send('batch:text');
     socket.send('survey:1');
     socket.send('members:1');
+    socket.send('members:2');
     socket.send('ready:' + String(concurrency));
     if (probe) {
       void probe().then(

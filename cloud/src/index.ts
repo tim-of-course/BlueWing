@@ -84,7 +84,10 @@ async function api(request: Request, env: Env, url: URL) {
   if (path === '/api/version' && method === 'GET') return json({ apiVersion });
   const match = /^\/api\/projects\/([^/]+)(?:\/(.*))?$/.exec(path);
   const action = match?.[2] ?? '';
-  const compact = request.headers.get('x-bluewing-members-v1') === '1';
+  const compact =
+    request.headers.get('x-bluewing-members-v2') === '1'
+      ? (2 as const)
+      : request.headers.get('x-bluewing-members-v1') === '1';
   if (device)
     requireThat(
       match &&
@@ -190,6 +193,15 @@ async function api(request: Request, env: Env, url: URL) {
   if (action === 'messages' && method === 'POST') {
     const value = await body(request);
     return json(unwrap(await object.send(actor, id(value.operationId), value)));
+  }
+  if (action === 'chat-mode' && method === 'POST') {
+    const { chatOnly } = await body(request, 256);
+    requireThat(
+      typeof chatOnly === 'boolean',
+      400,
+      'Choose a conversation mode.',
+    );
+    return json(unwrap(await object.setChatOnly(actor, chatOnly)));
   }
   if (action === 'pause' && method === 'POST') {
     const { paused } = await body(request, 256);

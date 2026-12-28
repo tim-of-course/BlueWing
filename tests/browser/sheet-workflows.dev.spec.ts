@@ -162,6 +162,63 @@ test('a missing recent project and a failed PDF batch explain what happened', as
   await expect(page.locator('.sheet-row')).toHaveCount(1);
 });
 
+test('many small PDFs import in order through a few workers, up to a damaged file', async ({
+  page,
+}) => {
+  const workers: string[] = [];
+  page.on('worker', (worker) => {
+    if (worker.url().includes('render-worker')) workers.push(worker.url());
+  });
+  // Drawing a page makes its worker unfit for reuse, so only the opened sheet
+  // may draw here. Page preparation waits for pointer or key input, which these
+  // click events avoid, and the folded Sheets panel requests no thumbnails.
+  const press = (name: string) =>
+    page.getByRole('button', { name, exact: true }).dispatchEvent('click');
+  await page.goto('/');
+  await press('Create project');
+  await page.getByLabel('Project name', { exact: true }).fill('Many files');
+  await press('Save');
+  const choosing = page.waitForEvent('filechooser');
+  await press('Import PDF plans');
+  const valid = await readFile('tests/fixtures/assessment-plan.pdf');
+  const names = Array.from(
+    { length: 12 },
+    (_, index) => `A${String(101 + index)}`,
+  );
+  const pdf = (name: string, buffer: Buffer) => ({
+    name: `${name}.pdf`,
+    mimeType: 'application/pdf',
+    buffer,
+  });
+  await (
+    await choosing
+  ).setFiles([
+    ...names.map((name) => pdf(name, valid)),
+    pdf('broken', Buffer.from('not a PDF')),
+    pdf('later', valid),
+  ]);
+  await expect(page.getByRole('alert')).toContainText(
+    '12 earlier files were imported. Could not import broken.pdf',
+  );
+  const rows = page.locator('.sheet-row');
+  await expect(rows).toHaveCount(names.length);
+  for (const [index, name] of names.entries())
+    await expect(rows.nth(index)).toHaveAttribute(
+      'aria-label',
+      new RegExp(` · ${name}\\b`),
+    );
+  await expect(rows.first()).toHaveAttribute('aria-current', 'page');
+  await expect(
+    page.getByRole('button', { name: /^Pin Sheets\b/ }),
+  ).toBeVisible();
+  // The first two files, and a third if the opened sheet is still drawing.
+  // Every later file, including the damaged one, reuses an idle worker.
+  expect(workers.length).toBeLessThanOrEqual(3);
+  // Each file is still its own undo step.
+  await page.getByRole('button', { name: /^Undo/ }).first().click();
+  await expect(rows).toHaveCount(names.length - 1);
+});
+
 test('recent projects and header fit with long project names', async ({
   page,
 }) => {

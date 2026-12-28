@@ -15,12 +15,16 @@ export class SheetThumbnails {
   private projectId: string | undefined;
   private entries = new Map<string, Thumbnail>();
   private queue: Thumbnail[] = [];
-  private running: { entry: Thumbnail; abort: AbortController } | undefined;
+  private running:
+    { entry: Thumbnail; abort: AbortController; waiting: boolean } | undefined;
+  private requested: Thumbnail | undefined;
   private cancelScheduled: (() => void) | undefined;
 
   constructor(
     private render: (sheet: Sheet, signal: AbortSignal) => Promise<Uint8Array>,
     private changed: () => void,
+    /** Rows wait here before loading. The page being previewed does not. */
+    private rowTurn?: (sheet: Sheet, signal: AbortSignal) => Promise<void>,
   ) {}
 
   get(sheet: Sheet) {
@@ -49,6 +53,10 @@ export class SheetThumbnails {
       const entry = { sheet, source: '', error: '' };
       this.entries.set(thumbnailKey(sheet), entry);
     }
+    this.requested = preview && this.get(preview);
+    // Put a waiting row back behind the page under the pointer.
+    if (this.running?.waiting && this.requested && !this.requested.source)
+      this.running.abort.abort();
     this.queue = [...sheets.keys()]
       .map((key) => this.entries.get(key))
       .filter(
@@ -56,7 +64,7 @@ export class SheetThumbnails {
           !!entry &&
           !entry.source &&
           !entry.error &&
-          entry !== this.running?.entry,
+          (entry !== this.running?.entry || this.running.abort.signal.aborted),
       );
     if (!this.queue.length) {
       this.cancelScheduled?.();
@@ -108,10 +116,16 @@ export class SheetThumbnails {
     const entry = this.queue.shift();
     if (!entry) return;
     const abort = new AbortController();
-    this.running = { entry, abort };
+    const running = { entry, abort, waiting: false };
+    this.running = running;
     let image: HTMLImageElement | undefined;
     let source = '';
     try {
+      if (this.rowTurn && entry !== this.requested) {
+        running.waiting = true;
+        await this.rowTurn(entry.sheet, abort.signal);
+        running.waiting = false;
+      }
       const bytes = await this.render(entry.sheet, abort.signal);
       if (!this.current(entry) || abort.signal.aborted) return;
       const blob = new Blob([bytes.slice().buffer], { type: 'image/png' });
@@ -119,7 +133,16 @@ export class SheetThumbnails {
       image = new Image();
       entry.image = image;
       image.src = source;
-      await image.decode();
+      // Chromium never settles a decode whose source is removed, and one
+      // abandoned row must not stop every later preview.
+      await Promise.race([
+        image.decode(),
+        new Promise((_resolve, reject) => {
+          abort.signal.addEventListener('abort', () => {
+            reject(new Error('Preview cancelled'));
+          });
+        }),
+      ]);
       abort.signal.throwIfAborted();
       if (!this.current(entry)) return;
       entry.source = source;

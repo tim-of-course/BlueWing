@@ -49,7 +49,28 @@ Prefer `sheet.scale` when the sheet states its printed scale. Its payload is `{ 
 
 `sheet.render` writes a PNG and returns its sheet ID, revision, pixel dimensions, page bounds, `pageToPixel`, and `pixelToPage` transforms. Supply `sheetId`, an output `path`, and optionally `maxDimension` (capped at 4096), `mode` (`plan`, `takeoff`, or `combined`), and page-coordinate `bounds`. It shares the takeoff painter with the drawing canvas. Use the returned inverse transform when turning an observed pixel position into a geometry edit.
 
-`quantities.inspect` returns source contributions, diagnostics, allowance details, purchased quantities, and totals. `quantities.export` returns CSV or JSON text in `data`; the UI export buttons save that same calculation. Invalid calculations mark affected totals incomplete.
+Start with `bluewing quantities.inspect '{"payload":{"compact":true}}'`. Each output includes `sourceCount` in place of `sources` and lists each diagnostic once. Allowances, purchases, totals, completeness, coverage and source coverage are unchanged.
+
+For source contributions, run `bluewing quantities.inspect '{"payload":{"filter":{"outputId":"ID"}}}'` on the same takeoff and branch at the same revision. If an ID repeats, include the row’s `quantityKey` in `filter` to select one row. Only `outputs` is filtered. An empty payload returns all outputs with full sources.
+
+`takeoff.inspect`, `pieces.inspect` and `construction.inspect` follow the same rule: an empty payload returns everything, and options return less.
+
+```sh
+bluewing takeoff.inspect '{"payload":{"compact":true}}'
+bluewing takeoff.inspect '{"payload":{"sheetIds":["SHEET_ID"]}}'
+bluewing pieces.inspect '{"payload":{"compact":true}}'
+bluewing pieces.inspect '{"projectId":"PROJECT_ID","expectedRevision":12,"payload":{"filter":{"geometryId":"ID"},"offset":50}}'
+bluewing construction.inspect '{"payload":{"compact":true}}'
+bluewing construction.inspect '{"payload":{"geometryIds":["ID"]}}'
+```
+
+- `takeoff.inspect` compact lists sheets, groups, assemblies and assignments with drawing counts. `sheetIds` returns the drawings on those sheets.
+- `pieces.inspect` returns an array for an empty payload. With any option it returns `total`, `nextOffset` and `rows`, 50 rows at a time (`limit` up to 150). Compact rows total the pieces for each output, material and role. `filter` accepts `outputId`, `materialId`, `role`, `assignmentId` and `geometryId`. `diagnostic` covers only that drawing; use compact quantity inspection for problems with the whole order.
+- `construction.inspect` compact returns counts, purchases and diagnostics grouped by code. `geometryIds` returns the pieces, surfaces, diagnostics and applications for those drawings. Purchases stay takeoff-wide.
+
+When paging, send `projectId` and `expectedRevision` with each request. An edit between pages then returns `PROJECT_CONFLICT` instead of a mixed list.
+
+`quantities.export` returns CSV or JSON text in `data`; the UI export buttons save that same calculation. Invalid calculations mark affected totals incomplete.
 
 For the selected takeoff, inspection also returns `data.sourceCoverage` with five lists, each with a `count` and `items`. The four drawing lists are `ungroupedGeometry`, `geometryInUnassignedGroups`, `geometryWithIncompatibleRecipes`, and `geometryWithoutOutputOrDiagnostic`. Each item includes its geometry ID, current name, sheet ID, and kind. The separate `assignmentsWithEmptyGroups` list identifies each assignment, group, and recipe. These advisories are for inspection only and leave totals, completeness, and exports unchanged.
 
@@ -81,7 +102,7 @@ Add `"branch"` to every request after `branch.start`, including reads, quantitie
 - `branch.rebase` moves the branch onto the current live project, keeping the branch's value for each conflicting field. Where one side deleted a record or field that the other changed, the live version stays, so deleting a phase never moves live drawing into Main. It returns those fields in `conflicts` and clears the branch's undo history.
 - `branch.discard` closes a branch without applying it. `branch.list` shows open branches and `branch.log` lists a branch's edits.
 
-Branches are saved in the project file as checkpoints: when started, after every 10 edits, within a minute of any unsaved edit, on rebase and takeoff selection, and when the project closes. If a checkpoint cannot be saved, `project.close` fails and the project stays open. After a crash, reopening restores each branch from its last checkpoint; later edits are lost. Up to eight branches stay in memory. Others are saved and reload on their next request without their undo history.
+Branches are saved in the project file as checkpoints: when started, after every 10 edits, within a minute of any unsaved edit, on rebase and takeoff selection, when eight other branches have been used since, and when the project closes. If a checkpoint cannot be saved, `project.close` fails and the project stays open. After a crash, reopening restores each branch from its last checkpoint; later edits are lost. Up to sixteen branches stay in memory. Quantity results may be recalculated sooner without losing undo history. Others are saved and reload on their next request without their undo history.
 
 A reloaded branch takes in live edits made since it was saved, keeping the branch's values, and the conflicts still show in `branch.diff` and `branch.merge`. When live has changed, reloading adds one to the branch revision, so requests based on earlier reads fail as stale. A restored branch that refers to records since removed from live reports a `problem` until an edit fixes it. A new branch that reuses a closed branch's name continues from that branch's revision. Up to 50 branches can be open.
 
@@ -261,8 +282,8 @@ For example, after importing the `ceiling-grid-2x2` starter and drawing an area,
 
 ```sh
 bluewing ceiling.fromAssembly '{"projectId":"PROJECT_ID","expectedRevision":12,"payload":{"assemblyId":"PROJECT_CEILING_ID","geometryId":"ROOM_AREA_ID","id":"room-ceiling"}}'
-bluewing construction.inspect
-bluewing quantities.inspect
+bluewing construction.inspect '{"payload":{"compact":true}}'
+bluewing quantities.inspect '{"payload":{"compact":true}}'
 ```
 
 Inspect the next revision before another edit. In the project definition or local ceiling settings, enter the actual elevation, grid origin/direction, and member specifications. `grid.origin` is world XY at the intersection of a main and a 4 ft tee row; `grid.rotation` is the main direction in radians from world +X. Ceiling elevation is the finished underside above its level, before sheet placement. Member envelopes extend upward from that datum; a specified tile thickness does the same. Unknown tile thickness is a measured plane, not an invented thickness.

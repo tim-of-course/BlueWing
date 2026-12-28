@@ -9,6 +9,8 @@ import type { BranchWrite, PersistencePort, Project } from '../core/types';
 export interface AssetRange {
   length: number;
   directory?: Uint8Array;
+  /** Page entries stored apart from the directory. */
+  pages?(offset: number, length: number): Promise<Uint8Array>;
   read(offset: number, length: number): Promise<Uint8Array>;
   close?(): Promise<void>;
 }

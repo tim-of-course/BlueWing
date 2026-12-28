@@ -27,7 +27,7 @@ async function pixels(bytes) {
   return Buffer.from(ctx.getImageData(0, 0, image.width, image.height).data);
 }
 
-async function upload(pilot, pdf, directory, state) {
+async function upload(pilot, pdf, directory, pages, state) {
   const { id: projectId } = await pilot.create(
     '165 sheet performance ' + uuid().slice(0, 6),
   );
@@ -40,7 +40,8 @@ async function upload(pilot, pdf, directory, state) {
     { name: 'Synthetic 165 sheets.pdf', bytes: pdf.length },
     201,
   );
-  const indices = Array.from(unpackIndex(directory).keys());
+  const head = unpackIndex(directory);
+  const later = unpackIndex(pages);
   const parts = [];
   let next = 0;
   const start = Date.now();
@@ -49,24 +50,24 @@ async function upload(pilot, pdf, directory, state) {
       const i = next++;
       const begin = i * partSize,
         end = Math.min(pdf.length, begin + partSize);
-      const selected = indices.filter(
-        (i) => i * indexBlock >= begin && i * indexBlock < end,
-      );
+      const inside = (i) => i * indexBlock >= begin && i * indexBlock < end;
+      const selected = [...head.keys()].filter(inside);
+      const rest = [...later.keys()].filter(inside);
       const bytes = pdf.read(begin, end);
       const upload = () =>
-        pilot.api(
-          base + '/' + (i + 1),
-          'PUT',
-          bytes,
-          200,
-          selected.length ? { 'x-bluewing-blocks': selected.join(',') } : {},
-        );
+        pilot.api(base + '/' + (i + 1), 'PUT', bytes, 200, {
+          ...(selected.length
+            ? { 'x-bluewing-blocks': selected.join(',') }
+            : {}),
+          ...(rest.length ? { 'x-bluewing-pages': rest.join(',') } : {}),
+        });
       try {
         parts[i] = await upload();
       } catch {
         parts[i] = await upload();
       }
-      if (selected.length) assert.ok(parts[i].indexed, 'Index staging failed');
+      if (selected.length || rest.length)
+        assert.ok(parts[i].indexed, 'Index staging failed');
       if (i % 10 === 0)
         console.log('Uploaded part', i + 1, 'ms', Date.now() - start);
     }
@@ -108,7 +109,7 @@ async function upload(pilot, pdf, directory, state) {
   writeFileSync(state, JSON.stringify({ projectId, assetId }));
   return { projectId, assetId };
 }
-export async function benchmark(pdf, directory, reference) {
+export async function benchmark(pdf, directory, pages, reference) {
   const tmp = new URL('../../tmp/', import.meta.url);
   mkdirSync(tmp, { recursive: true });
   const state = new URL(
@@ -121,7 +122,7 @@ export async function benchmark(pdf, directory, reference) {
   try {
     const { projectId, assetId } = process.argv.includes('--resume')
       ? JSON.parse(readFileSync(state, 'utf8'))
-      : await upload(pilot, pdf, directory, state);
+      : await upload(pilot, pdf, directory, pages, state);
     const base = '/api/projects/' + projectId + '/assets/' + assetId;
     const index = await pilot.request(base + '/directory');
     const actual = Buffer.from(await index.arrayBuffer());

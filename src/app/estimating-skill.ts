@@ -80,7 +80,7 @@ Read the notes before writing, and keep other people's text. Notes are plain Mar
 - Inputs on a group's assignment apply to every item in the group. Put a one-off deduction or extra on the single item it belongs to, not on the group.
 - Trace each continuous ceiling field as one area. Two areas side by side add wall angle along the edge they share.
 - geometry.copy makes another item of the same kind with the same assemblies, so its quantities are added. For a bare trace, use geometry.put with a new id.
-- Before you finish, read sourceCoverage in quantities.inspect. It lists drawn items that are in no quantity. Assign each one, or say in the handoff document why it is reference only.
+- Before you finish, run quantities.inspect with {"payload":{"compact":true}} and read sourceCoverage. It lists drawn items that are in no quantity. Assign each one, or say in the handoff document why it is reference only.
 - Every item must have a quantity. An item missing a dimension, calibration or piece size (it shows as "(missing quantity)" in the EstiMaker export) is a blocking item. Fix it, or list it under Items needing a decision. The handoff document stays Draft while any remain.
 
 ## 3D visualization
@@ -102,7 +102,7 @@ Put this exact element in the document head:
 <script type="application/json" id="bluewing-handoff">{"draft": true}</script>
 
 - Use {"draft": true} while you are still working or are waiting on blocking items.
-- Change it to {"draft": false} when you have finished and are satisfied the takeoff and document are ready for human review. Before you do, check that quantities.inspect and construction.inspect report complete, that every item in sourceCoverage is accounted for, and that the EstiMaker export (below) reports no missing-quantity rows.
+- Change it to {"draft": false} when you have finished and are satisfied the takeoff and document are ready for human review. Before you do, check that quantities.inspect and construction.inspect, each with {"payload":{"compact":true}}, report complete, that every item in sourceCoverage is accounted for, and that the EstiMaker export (below) reports no missing-quantity rows.
 - Complete ({"draft": false}) means only that you finished and are satisfied it is ready for human review. It does not mean a human approved it or that quantities are verified. Never describe it that way. Do not track whether a human has reviewed it.
 - Also show the status as visible text near the top of the document, "Status: Draft" or "Status: Complete", so it reads correctly in any browser. Keep the visible text and the JSON in agreement.
 - The Bluewing viewer only reads this flag to show Draft or Complete. It does not store or link the document to the project.

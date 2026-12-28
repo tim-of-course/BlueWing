@@ -1,6 +1,6 @@
 import { csvRow, type CsvRow } from './csv';
 import type { CommandDefinition, PayloadSchema } from './commands';
-import type { CommandCall, Project } from './types';
+import type { CommandCall, Project, Takeoff } from './types';
 import type {
   CalculationSnapshot,
   ConstructionSnapshot,
@@ -14,6 +14,8 @@ import {
   emptyConstructionContext,
   putAppliedMaterial,
   resetAppliedMaterial,
+  readApplication,
+  resolveApplications,
   resolveConstruction,
 } from './applied-assemblies';
 import { calculateProject } from './calculations';
@@ -685,9 +687,19 @@ export const detailedCommands: CommandDefinition[] = [
   ]),
   definition(
     'construction.inspect',
-    'Derive positioned pieces, finish surfaces, purchasing quantities and unresolved inputs.',
+    'Derive positioned pieces, finish surfaces, purchasing quantities and unresolved inputs. Without compact or geometryIds, returns every piece and surface.',
     object(
       {
+        compact: {
+          type: 'boolean',
+          description:
+            'Return counts of pieces, surfaces and applications, purchases without ID lists, and diagnostics grouped by code with the first message and up to 20 geometryIds.',
+        },
+        geometryIds: {
+          ...array(text),
+          description:
+            'Return only these drawings’ pieces, surfaces, diagnostics and applications. Purchases and complete stay takeoff-wide, without ID lists.',
+        },
         categories: {
           type: 'array',
           items: { type: 'string', nullable: true },
@@ -696,7 +708,7 @@ export const detailedCommands: CommandDefinition[] = [
       [],
     ),
     false,
-    {},
+    { compact: true },
   ),
   definition(
     'construction.export',
@@ -765,6 +777,120 @@ export function validateDetailed(project: Project): void {
   if (project.review) validateReview(project, project.review, resolved);
 }
 
+/** Answers without the per-piece lists, which grow with every drawing. */
+function narrowConstruction(
+  project: Project,
+  report: ConstructionSnapshot & {
+    projectId: string;
+    revision: number;
+    takeoff: Takeoff | undefined;
+    categories: CategoryFilter;
+    applications: ConstructionData;
+  },
+  compact: boolean,
+  geometryIds: string[] | undefined,
+) {
+  const ids = geometryIds && new Set(geometryIds);
+  const include = ({ geometryId }: { geometryId?: string }) =>
+    !ids || (geometryId !== undefined && ids.has(geometryId));
+  const applied = <T extends { geometryId?: string }>(
+    records: Record<string, T> = {},
+  ) =>
+    Object.fromEntries(
+      Object.entries(records).filter(([, item]) => include(item)),
+    );
+  const { takeoff, applications } = report;
+  const walls = applied(applications.walls);
+  const ceilings = applied(applications.ceilings);
+  const materials = applied(applications.materials);
+  const openings = Object.fromEntries(
+    Object.entries(applications.openings).filter(
+      ([, { wallId }]) => !ids || Object.hasOwn(walls, wallId),
+    ),
+  );
+  const pieces = report.pieces.filter(include);
+  const surfaces = report.surfaces.filter(include);
+  const diagnostics = report.diagnostics.filter(include);
+  const shared = {
+    projectId: report.projectId,
+    revision: report.revision,
+    takeoff: takeoff && {
+      id: takeoff.id,
+      name: takeoff.name,
+      kind: takeoff.kind,
+    },
+    complete: report.complete,
+    categories: report.categories,
+    purchases: report.purchases.map(({ pieceIds, ...purchase }) => ({
+      ...purchase,
+      pieceCount: pieceIds.length,
+    })),
+    surfacePurchases: report.surfacePurchases?.map(
+      ({ surfaceIds, openingOnlySources, ...purchase }) => ({
+        ...purchase,
+        surfaceCount: surfaceIds.length,
+        openingOnlySourceCount: openingOnlySources?.length ?? 0,
+      }),
+    ),
+  };
+  if (!compact) {
+    const sheets = new Set(
+      geometryIds?.map((id) => project.geometries[id]?.sheetId),
+    );
+    return {
+      ...shared,
+      pieces,
+      surfaces,
+      faceRequirements: report.faceRequirements?.filter(include),
+      diagnostics,
+      applications: {
+        ...applications,
+        walls,
+        ceilings,
+        materials,
+        openings,
+        placements: Object.fromEntries(
+          Object.entries(applications.placements).filter(([, { sheetId }]) =>
+            sheets.has(sheetId),
+          ),
+        ),
+      },
+    };
+  }
+  const codes = new Map<
+    string,
+    { code: string; message: string; count: number; geometryIds: Set<string> }
+  >();
+  for (const { code, message, geometryId } of diagnostics) {
+    const group = codes.get(code) ?? {
+      code,
+      message,
+      count: 0,
+      geometryIds: new Set(),
+    };
+    group.count++;
+    if (geometryId && group.geometryIds.size < 20)
+      group.geometryIds.add(geometryId);
+    codes.set(code, group);
+  }
+  return {
+    ...shared,
+    pieceCount: pieces.length,
+    surfaceCount: surfaces.length,
+    diagnosticCount: diagnostics.length,
+    diagnostics: Array.from(codes.values(), (group) => ({
+      ...group,
+      geometryIds: [...group.geometryIds],
+    })),
+    applicationCounts: {
+      walls: Object.keys(walls).length,
+      ceilings: Object.keys(ceilings).length,
+      materials: Object.keys(materials).length,
+      openings: Object.keys(openings).length,
+    },
+  };
+}
+
 export function executeDetailed(
   project: Project,
   call: CommandCall,
@@ -799,11 +925,7 @@ export function executeDetailed(
       id,
       payload.height as number | undefined,
     );
-    return (
-      kind === 'wall'
-        ? resolveConstruction(project).walls
-        : resolveConstruction(project).ceilings
-    )[id];
+    return readApplication(project, kind, id);
   }
   const [kind, action] = call.name.split('.');
   if (kind === 'wall' || kind === 'ceiling') {
@@ -811,11 +933,7 @@ export function executeDetailed(
       putAppliedMaterial(project, kind, payload as unknown as Wall | Ceiling);
     else if (action === 'reset') resetAppliedMaterial(project, kind, id);
     else deleteAppliedMaterial(project, kind, id);
-    return (
-      (kind === 'wall'
-        ? resolveConstruction(project).walls
-        : resolveConstruction(project).ceilings)[id] ?? { deleted: id }
-    );
+    return readApplication(project, kind, id) ?? { deleted: id };
   }
   const collection = kinds[kind ?? ''];
   if (collection && collection !== 'walls' && collection !== 'ceilings') {
@@ -824,13 +942,16 @@ export function executeDetailed(
     if (action === 'put') records[id] = structuredClone(payload);
     else {
       if (!records[id]) throw new Error(`${kind ?? 'Record'} not found`);
-      const resolved = resolveConstruction(project);
+      const resolved = resolveApplications(
+        project,
+        collection === 'levels' ? undefined : () => false,
+      );
       if (
         collection === 'levels' &&
         [
           ...Object.values(resolved.walls),
           ...Object.values(resolved.ceilings),
-          ...Object.values(resolved.materials ?? {}),
+          ...Object.values(resolved.materials),
         ].some((item) => item.levelId === id)
       )
         throw new Error('Remove level assignments before deleting the level');
@@ -852,7 +973,7 @@ export function executeDetailed(
           categoryName(project.recipes[source.recipeId ?? '']?.category),
           categories,
         );
-      return {
+      const report = {
         projectId: project.id,
         revision: project.revision,
         takeoff: project.takeoffs[project.takeoffId ?? 'main'],
@@ -881,6 +1002,10 @@ export function executeDetailed(
           ),
         },
       };
+      const geometryIds = payload.geometryIds as string[] | undefined;
+      return payload.compact || geometryIds
+        ? narrowConstruction(project, report, !!payload.compact, geometryIds)
+        : report;
     }
     case 'construction.export':
       return exportConstruction(
@@ -905,7 +1030,11 @@ export function executeDetailed(
       const review = (project.review ??= emptyReview());
       const mark = structuredClone(payload) as unknown as ReviewMark;
       if (mark.status === 'reviewed')
-        mark.fingerprint = reviewFingerprint(project, mark.target);
+        mark.fingerprint = reviewFingerprint(
+          project,
+          mark.target,
+          resolveConstruction(project, 'read'),
+        );
       review.marks[id] = mark;
       return mark;
     }
@@ -918,8 +1047,22 @@ export function executeDetailed(
 
 export function pruneDetailed(project: Project): void {
   const data = project.construction;
+  if (!data && !project.review) return;
+  const targets = new Set(
+    Object.values(data?.openings ?? {}).map((o) => o.wallId),
+  );
+  const review = project.review;
+  if (review) {
+    for (const snippet of Object.values(review.snippets))
+      for (const source of snippet.sources)
+        if (source.kind === 'wall' || source.kind === 'ceiling')
+          targets.add(source.id);
+    for (const { target } of Object.values(review.marks))
+      if (target.kind === 'wall' || target.kind === 'ceiling')
+        targets.add(target.id);
+  }
+  const resolved = resolveApplications(project, (id) => targets.has(id));
   if (data) {
-    const resolved = resolveConstruction(project);
     for (const [id, opening] of Object.entries(data.openings))
       if (!resolved.walls[opening.wallId])
         Reflect.deleteProperty(data.openings, id);
@@ -927,7 +1070,11 @@ export function pruneDetailed(project: Project): void {
       if (!project.sheets[placement.sheetId])
         Reflect.deleteProperty(data.placements, id);
   }
-  pruneReview(project);
+  // Pruning edits this draft, so it checks the openings that are left.
+  pruneReview(project, {
+    ...(data ?? emptyConstructionContext()),
+    ...resolved,
+  });
 }
 
 /** A moved room keeps its grid in the same position relative to its boundary. */
@@ -951,7 +1098,11 @@ export function copyDetailedGeometry(
   sourceId: string,
   newGeometryId: string,
 ) {
-  const resolved = resolveConstruction(project);
+  const suffix = `/${newGeometryId}`;
+  const resolved = resolveApplications(
+    project,
+    (id, geometryId) => geometryId === sourceId || id.endsWith(suffix),
+  );
   const groupIds = new Set<string>();
   for (const group of Object.values(project.groups)) {
     if (!group.geometryIds.includes(sourceId)) continue;
@@ -962,9 +1113,7 @@ export function copyDetailedGeometry(
   // Membership supplies the application ID unless an authored ID already uses it.
   function applicationId(assignmentId: string | undefined) {
     const id = `${assignmentId ?? ''}/${newGeometryId}`;
-    return resolved.walls[id] ||
-      resolved.ceilings[id] ||
-      resolved.materials?.[id]
+    return resolved.walls[id] || resolved.ceilings[id] || resolved.materials[id]
       ? newId()
       : id;
   }
@@ -1045,7 +1194,7 @@ export function copyDetailedGeometry(
         };
       const origin =
         recipe.materialTemplate &&
-        resolved.materials?.[originalId]?.template.origin;
+        resolved.materials[originalId]?.template.origin;
       if (origin)
         (detail.material ??= {}).origin = {
           x: origin.x + offset.x,

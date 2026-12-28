@@ -227,15 +227,18 @@
   width: 32px;
   padding: 0;
 }
-.workspace-header .cloud-action {
+.workspace-header .settings-trigger {
   height: 32px;
-  border-radius: 7px;
-  padding: 0 10px;
-  border-color: #344255;
+  justify-content: center;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 6px;
   background: transparent;
+  color: var(--quiet);
 }
-.workspace-header .cloud-action svg {
-  display: none;
+.workspace-header .settings-trigger:hover {
+  background: #263343;
+  color: #edf5ff;
 }
 .workspace[data-empty] .workspace-header {
   justify-content: space-between;
@@ -408,19 +411,7 @@
   .workspace-tabs button {
     padding: 0 7px;
   }
-  .workspace-header .cloud-action {
-    position: relative;
-    padding: 0 8px;
-  }
-  .workspace-header .cloud-action svg {
-    display: block;
-  }
-  .cloud-action .cloud-state {
-    position: absolute;
-    right: 3px;
-    bottom: 3px;
-  }
-  .cloud-action span:last-child {
+  .workspace-header .settings-trigger span {
     display: none;
   }
   .project-menu {

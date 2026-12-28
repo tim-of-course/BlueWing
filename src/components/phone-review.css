@@ -21,23 +21,15 @@
   justify-content: center;
 }
 .workspace[data-review] .project-menu .action-trigger,
-.workspace[data-review] .workspace-header .cloud-action {
+.workspace[data-review] .workspace-header .settings-trigger {
   padding: 0;
   height: 44px;
   width: 44px;
   border: 0;
   position: relative;
 }
-.workspace[data-review] .cloud-action .cloud-state {
-  position: absolute;
-  right: 7px;
-  bottom: 11px;
-}
-.workspace[data-review] .cloud-action > span:last-child {
+.workspace[data-review] .settings-trigger span {
   display: none;
-}
-.workspace[data-review] .cloud-action svg {
-  display: block;
 }
 .workspace[data-review] .project-menu .action-panel {
   width: min(320px, calc(100vw - 16px));

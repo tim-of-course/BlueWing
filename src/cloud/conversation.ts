@@ -10,18 +10,47 @@ import { api, retry } from './api';
 interface Delivery {
   messages: Message[];
   paused: boolean;
+  listening: boolean;
+  chatOnly: boolean;
   last: number;
 }
 
 export class Conversation implements MessagingStorage {
   private messaging: Messaging | undefined;
   private tail = Promise.resolve();
+  private reads = 0;
   bind(messaging: Messaging) {
     this.messaging = messaging;
   }
+  private expiry: ReturnType<typeof setTimeout> | undefined;
+  private channel(project: string, value: Delivery) {
+    clearTimeout(this.expiry);
+    this.messaging?.setChannel(project, value.chatOnly, value.listening);
+    // An interrupted socket cannot leave a stale green indicator.
+    if (value.listening)
+      this.expiry = setTimeout(() => {
+        if (this.messaging?.status().projectId === project) {
+          this.messaging.setChannel(project, value.chatOnly, false);
+          void this.refresh();
+        }
+      }, 30000);
+  }
+  async switchChat(chatOnly: boolean) {
+    const project = this.messaging?.status().projectId;
+    if (!project) throw new Error('Open a project first');
+    await api('projects/' + project + '/chat-mode', 'POST', { chatOnly });
+    if (this.messaging?.status().projectId === project) {
+      this.messaging.setChannel(project, chatOnly, false);
+      await this.refresh();
+    }
+  }
   async read(projectId: string) {
+    const read = ++this.reads;
     const delivery = await api<Delivery>('projects/' + projectId + '/messages');
-    this.messaging?.setPaused(delivery.paused);
+    if (read === this.reads) {
+      this.channel(projectId, delivery);
+      this.messaging?.setPaused(delivery.paused);
+    }
     return delivery.messages;
   }
   refresh() {
@@ -30,12 +59,15 @@ export class Conversation implements MessagingStorage {
     if (!project) return Promise.resolve();
     this.tail = this.tail
       .then(async () => {
+        await messaging.settled();
         let after = messaging.lastMessageId;
         while (messaging.status().projectId === project) {
           const value = await api<Delivery>(
             `projects/${project}/messages?after=${String(after)}`,
           );
           await messaging.receive(project, value.messages, value.paused);
+          if (messaging.status().projectId === project)
+            this.channel(project, value);
           if (
             messaging.lastMessageId <= after ||
             messaging.lastMessageId >= value.last

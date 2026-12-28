@@ -108,6 +108,8 @@ try {
   await page
     .getByRole('button', { name: 'Create project', exact: true })
     .waitFor();
+  // The native page headers must let the PDF worker wait for the ranges it needs.
+  assert(await page.evaluate(() => crossOriginIsolated));
   await call('project.create', {
     name: 'Preparation responsiveness',
     path: join(temporary, 'test.bluewing'),

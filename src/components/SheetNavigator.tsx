@@ -1,4 +1,3 @@
-import { formatLength } from '../core/length';
 import { formatScale } from '../core/scale';
 import {
   createEffect,
@@ -14,8 +13,8 @@ import {
 import { Portal } from '@solidjs/web';
 import type { WorkspaceController } from '../app/contracts';
 import type { Observation } from '../app/application';
-import type { Group, Sheet } from '../core/types';
-import { convertQuantity, measureGeometry } from '../core/geometry';
+import type { Sheet } from '../core/types';
+import { navigatorGroups, type NavigatorGroup } from './navigator-groups';
 import ToolIcon from './ToolIcon';
 import CategoryFilter from './CategoryFilter';
 import ModalForm from './ModalForm';
@@ -38,12 +37,6 @@ interface Preview {
   y: number;
 }
 
-const number = new Intl.NumberFormat(undefined, { maximumFractionDigits: 2 });
-const groupMetrics = [
-  { kind: 'path', key: 'length', unit: 'ft', label: 'ft', name: 'Length' },
-  { kind: 'area', key: 'area', unit: 'ft2', label: 'ft²', name: 'Area' },
-  { kind: 'count', key: 'count', unit: 'ea', label: 'ea', name: 'Count' },
-] as const;
 const groupKindLabels = { path: 'Paths', area: 'Areas', count: 'Counts' };
 
 function VisibilityIcon(props: { visible: boolean }) {
@@ -176,6 +169,7 @@ export default function SheetNavigator(props: Props) {
   const thumbnails = new SheetThumbnails(
     (sheet, signal) => controller.previewSheet(sheet, signal),
     () => setThumbnailVersion((version) => version + 1),
+    (sheet, signal) => controller.yieldToFirstPage(sheet, signal),
   );
   const currentPreview = createMemo(() => {
     const value = preview();
@@ -203,37 +197,24 @@ export default function SheetNavigator(props: Props) {
   onCleanup(() => {
     thumbnails.clear();
   });
-  const groups = () => Object.values(props.controller.project()?.groups ?? {});
-  const members = (group: Group, sheetId: string) =>
-    group.geometryIds.filter(
-      (id) => props.controller.project()?.geometries[id]?.sheetId === sheetId,
-    );
-  const groupsBySheet = createProjection<Record<string, Group[]>>(
-    () => {
-      const project = props.controller.project();
-      const result: Record<string, Group[]> = {};
-      for (const group of Object.values(project?.groups ?? {})) {
-        const sheetIds = new Set(
-          group.geometryIds.flatMap(
-            (id) => project?.geometries[id]?.sheetId ?? [],
-          ),
-        );
-        for (const id of sheetIds) (result[id] ??= []).push(group);
-      }
-      return result;
-    },
+  const groupIndex = createMemo<ReturnType<typeof navigatorGroups>>(
+    (previous) => navigatorGroups(props.controller.project(), previous),
+    { name: 'navigator.groupIndex' },
+  );
+  const groupsBySheet = createProjection(
+    () => groupIndex(),
     {},
-    // Accepted groups are immutable records; only each sheet's list is reactive.
     { name: 'navigator.groupsBySheet', shallow: true },
   );
   const sheetGroups = (sheetId: string) => groupsBySheet[sheetId] ?? [];
+  const emptyGroups = () => sheetGroups('');
   const term = () => filter().trim().toLowerCase();
   const visibleSheets = () =>
     sheets().filter(
       (sheet) =>
         !term() ||
         sheet.name.toLowerCase().includes(term()) ||
-        sheetGroups(sheet.id).some((group) =>
+        sheetGroups(sheet.id).some(({ group }) =>
           group.name.toLowerCase().includes(term()),
         ),
     );
@@ -360,6 +341,7 @@ export default function SheetNavigator(props: Props) {
   onCleanup(() => {
     clearTimeout(enterTimer);
     clearTimeout(exitTimer);
+    props.onDraftChange(false);
   });
   createEffect(
     () => ({ open: dialog() !== null, notify: props.onDraftChange }),
@@ -432,100 +414,37 @@ export default function SheetNavigator(props: Props) {
     const controller = props.controller;
     run(() => controller.reorderSheets(ids));
   };
-  const selectGroup = (group: Group, sheetId?: string) => {
-    if (sheetId) props.controller.setActiveSheetId(sheetId);
+  const selectGroup = ({ group, sheet, members }: NavigatorGroup) => {
+    if (sheet) props.controller.setActiveSheetId(sheet.id);
     props.controller.setSelection(
-      sheetId
-        ? members(group, sheetId).filter((id) =>
-            props.controller.visibleGeometryIds().has(id),
-          )
-        : [],
+      members
+        .map((item) => item.id)
+        .filter((id) => props.controller.visibleGeometryIds().has(id)),
     );
     props.controller.setActiveGroupId(group.id);
     props.onInspect();
   };
-  const groupKinds = (group: Group, sheetId?: string) => {
-    const project = props.controller.project();
-    const kinds = new Set(
-      group.geometryIds.flatMap((id) => {
-        const item = project?.geometries[id];
-        return item && (!sheetId || item.sheetId === sheetId)
-          ? [item.kind]
-          : [];
-      }),
-    );
-    if (!kinds.size)
-      for (const assignment of Object.values(project?.assignments ?? {})) {
-        if (assignment.groupId === group.id)
-          for (const kind of project?.recipes[assignment.recipeId]
-            ?.geometryKinds ?? [])
-            kinds.add(kind);
-      }
-    return [...kinds];
-  };
-  const GroupRow = (row: { group: Group; sheetId?: string }) => {
-    const totals = createMemo(
-      () => {
-        const project = props.controller.project();
-        if (!project) return [];
-        const measured = row.group.geometryIds.flatMap((id) => {
-          const geometry = project.geometries[id];
-          return geometry && geometry.sheetId === row.sheetId
-            ? [
-                {
-                  kind: geometry.kind,
-                  value: measureGeometry(project, geometry),
-                },
-              ]
-            : [];
-        });
-        return groupMetrics.flatMap((metric) => {
-          const values = measured.filter((item) => item.kind === metric.kind);
-          if (!values.length) return [];
-          const unavailable = values.some((item) => !item.value[metric.key]);
-          const total = values.reduce((sum, item) => {
-            const quantity = item.value[metric.key];
-            return (
-              sum +
-              (quantity ? convertQuantity(quantity, metric.unit).value : 0)
-            );
-          }, 0);
-          return [
-            {
-              text: unavailable
-                ? `— ${metric.label}`
-                : metric.unit === 'ft'
-                  ? formatLength(total)
-                  : `${number.format(total)} ${metric.label}`,
-              title: unavailable
-                ? metric.kind !== 'count' &&
-                  !project.sheets[row.sheetId ?? '']?.calibration
-                  ? `${metric.name} needs a scale. Set this sheet's scale.`
-                  : `${metric.name} unavailable: ${[...new Set(values.flatMap((item) => (item.value.diagnostic ? [item.value.diagnostic] : [])))].join('; ')}`
-                : `${metric.name}: ${metric.unit === 'ft' ? formatLength(total) : `${number.format(total)} ${metric.label}`}`,
-            },
-          ];
-        });
-      },
-      { name: 'navigator.groupTotals' },
-    );
-    const kinds = createMemo(() => groupKinds(row.group, row.sheetId), {
-      name: 'navigator.groupKinds',
+  const GroupRow = (row: { data: NavigatorGroup }) => {
+    const totals = createMemo(() => row.data.totals, {
+      name: 'navigator.groupTotals',
       equals: (previous, next) =>
         previous.length === next.length &&
-        previous.every((kind, index) => kind === next[index]),
+        previous.every(
+          (total, i) =>
+            total.text === next[i]?.text && total.title === next[i].title,
+        ),
     });
-    const visible = () =>
-      !row.sheetId ||
-      props.controller.isGroupVisible(row.group.id, row.sheetId);
+    const kinds = () => row.data.kinds;
+    const visible = () => {
+      const { group, sheet } = row.data;
+      return !sheet || props.controller.isGroupVisible(group.id, sheet.id);
+    };
     const groupTitle = () => {
-      const assemblies = Object.values(
-        props.controller.project()?.assignments ?? {},
-      ).filter((entry) => entry.groupId === row.group.id).length;
+      const assemblies = row.data.assemblies;
       const kindsLabel = kinds()
         .map((kind) => groupKindLabels[kind])
         .join(', ');
-      return `${row.group.name} · ${kindsLabel || 'No items yet'} · ${String(assemblies)} ${assemblies === 1 ? 'assembly' : 'assemblies'}`;
+      return `${row.data.group.name} · ${kindsLabel || 'No items yet'} · ${String(assemblies)} ${assemblies === 1 ? 'assembly' : 'assemblies'}`;
     };
     return (
       <div class={['group-line', !visible() ? 'geometry-hidden' : '']}>
@@ -533,15 +452,16 @@ export default function SheetNavigator(props: Props) {
           type="button"
           class={[
             'group-row',
-            props.controller.activeGroupId() === row.group.id &&
-            (!row.sheetId || props.controller.activeSheetId() === row.sheetId)
+            props.controller.activeGroupId() === row.data.group.id &&
+            (!row.data.sheet?.id ||
+              props.controller.activeSheetId() === row.data.sheet.id)
               ? 'active'
               : '',
           ]}
           onClick={() => {
-            selectGroup(row.group, row.sheetId);
+            selectGroup(row.data);
           }}
-          aria-label={`${row.group.name}, ${String(row.sheetId ? members(row.group, row.sheetId).length : row.group.geometryIds.length)} drawing objects`}
+          aria-label={`${row.data.group.name}, ${String(row.data.members.length)} drawing objects`}
           title={groupTitle()}
         >
           <span class="group-kind">
@@ -554,19 +474,22 @@ export default function SheetNavigator(props: Props) {
               <ToolIcon tool={kinds()[0] ?? 'select'} />
             </Show>
           </span>
-          <span class="row-name">{row.group.name}</span>
+          <span class="row-name">{row.data.group.name}</span>
           <span class="group-totals">
             <For each={totals()} fallback={<small>Empty</small>}>
               {(total) => <small title={total.title}>{total.text}</small>}
             </For>
           </span>
         </button>
-        <Show when={row.sheetId} fallback={<span class="visibility-spacer" />}>
+        <Show
+          when={row.data.sheet?.id}
+          fallback={<span class="visibility-spacer" />}
+        >
           {(id) => (
             <button
               type="button"
               class="navigator-visibility"
-              aria-label={`${visible() ? 'Hide' : 'Show'} ${row.group.name} on ${props.controller.project()?.sheets[id()]?.name ?? 'sheet'}`}
+              aria-label={`${visible() ? 'Hide' : 'Show'} ${row.data.group.name} on ${row.data.sheet?.name ?? 'sheet'}`}
               title={
                 visible()
                   ? 'Hide this group on this sheet (still counted in Quantities)'
@@ -574,7 +497,7 @@ export default function SheetNavigator(props: Props) {
               }
               onClick={() => {
                 props.controller.setGroupVisible(
-                  row.group.id,
+                  row.data.group.id,
                   id(),
                   !visible(),
                 );
@@ -839,34 +762,31 @@ export default function SheetNavigator(props: Props) {
               >
                 <div class="sheet-groups">
                   <For
-                    keyed={(group) => group.id}
+                    keyed={(row) => row.group.id}
                     each={sheetGroups(sheet().id).filter(
-                      (group) =>
+                      ({ group }) =>
                         !term() ||
                         sheet().name.toLowerCase().includes(term()) ||
                         group.name.toLowerCase().includes(term()),
                     )}
                   >
-                    {(group) => (
-                      <GroupRow group={group()} sheetId={sheet().id} />
-                    )}
+                    {(row) => <GroupRow data={row()} />}
                   </For>
                 </div>
               </Show>
             </section>
           )}
         </For>
-        <Show when={groups().some((group) => !group.geometryIds.length)}>
+        <Show when={emptyGroups().length > 0}>
           <h3 class="unplaced-heading">Empty groups</h3>
           <For
-            keyed={(group) => group.id}
-            each={groups().filter(
-              (group) =>
-                !group.geometryIds.length &&
-                (!term() || group.name.toLowerCase().includes(term())),
+            keyed={(row) => row.group.id}
+            each={emptyGroups().filter(
+              ({ group }) =>
+                !term() || group.name.toLowerCase().includes(term()),
             )}
           >
-            {(group) => <GroupRow group={group()} />}
+            {(row) => <GroupRow data={row()} />}
           </For>
         </Show>
       </fieldset>

@@ -1,7 +1,7 @@
 import type { Survey } from './survey';
 import type { Project, Geometry, Sheet, CommandCall } from '../core/types';
 import type { Changes } from '../core/session';
-import type { JournalChange } from '../core/membership-delta';
+import type { DeltaVersion, WireChange } from './ownership-delta';
 import type { SheetAnnotation } from '../core/annotations';
 import type { Probe } from '../pdf/vector-lines';
 import type { ViewPreset } from '../three/scene';
@@ -151,12 +151,12 @@ export interface Job {
 export interface ModelBase {
   workId: string;
   revision: number;
-  compact?: boolean;
+  compact?: DeltaVersion;
 }
 export interface ModelUpdate extends Omit<Job, 'task'> {
   task: Omit<ModelTask, 'project'>;
   from: ModelBase;
-  changes: JournalChange[];
+  changes: WireChange[];
 }
 export interface DeviceRequest {
   kind: 'compute';
@@ -176,6 +176,9 @@ export interface ReuseRequest {
   fingerprint: string;
   job: Omit<ModelUpdate, 'from' | 'changes'>;
 }
+/** A later page of an estimate the renderer was already sent. The model is a
+ * hash of the exact takeoff and project, so it can only match that content. */
+export type ModelReference = ReuseRequest['job'] & { model: string };
 export function reuseModel(
   request: ReuseRequest,
   project: Project,

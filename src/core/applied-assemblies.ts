@@ -39,6 +39,23 @@ export function mergeMaterialSettings<T>(base: T, override: unknown): T {
   return result as T;
 }
 
+/** The same merge for readers. Settings without an override stay shared. */
+function shareMaterialSettings<T>(base: T, override: unknown): T {
+  if (override === undefined || override === null) return base;
+  if (!isRecord(base) || !isRecord(override))
+    return structuredClone(override) as T;
+  const result: Record<string, unknown> = { ...base };
+  for (const [key, value] of Object.entries(override)) {
+    if (value === null) Reflect.deleteProperty(result, key);
+    else
+      result[key] =
+        isRecord(value) && isRecord(result[key])
+          ? shareMaterialSettings(result[key], value)
+          : structuredClone(value);
+  }
+  return result as T;
+}
+
 function difference(base: unknown, value: unknown): Record<string, unknown> {
   const a = isRecord(base) ? base : {};
   const b = isRecord(value) ? value : {};
@@ -90,15 +107,45 @@ export function resolveConstruction(
   project: Project,
   mode: 'detached' | 'read' = 'detached',
 ): ConstructionData {
-  // Validation only reads the resolved applications. An assignment can
-  // supply thousands of identical nested templates without a clone per wall.
-  // Editing and export still get independently mutable application records.
-  const settingsFor = <T>(defaults: T, overrides: unknown) =>
-    mode === 'read' && overrides === undefined
-      ? defaults
-      : mergeMaterialSettings(defaults, overrides);
-  const result: ConstructionData = {
+  return {
     ...structuredClone(project.construction ?? emptyConstructionContext()),
+    ...resolveApplications(project, undefined, mode),
+  };
+}
+
+/**
+ * Results never refer to the project's own records, so writing to one cannot
+ * change the project. Validation only reads the applications, so read mode lets
+ * those of one assignment share a copy of its nested settings. Editing and
+ * export get independently mutable records.
+ */
+export function resolveApplications(
+  project: Project,
+  include?: (id: string, geometryId: string) => boolean,
+  mode: 'detached' | 'read' = 'read',
+): Required<Omit<ConstructionData, keyof ConstructionContext>> {
+  // Even a selective lookup must reject duplicate IDs in draft order.
+  const seen = include
+    ? {
+        wall: new Set<string>(),
+        ceiling: new Set<string>(),
+        material: new Set<string>(),
+      }
+    : undefined;
+  function checkId(
+    kind: 'wall' | 'ceiling' | 'material',
+    id: string,
+    records: Record<string, unknown>,
+  ) {
+    if (records[id] || seen?.[kind].has(id))
+      throw new Error(`Duplicate applied ${kind} id: ${id}`);
+    seen?.[kind].add(id);
+  }
+  const settingsFor = <T>(defaults: T, overrides: unknown) =>
+    mode === 'read'
+      ? shareMaterialSettings(defaults, overrides)
+      : mergeMaterialSettings(defaults, overrides);
+  const result: ReturnType<typeof resolveApplications> = {
     walls: {},
     ceilings: {},
     materials: {},
@@ -107,35 +154,35 @@ export function resolveConstruction(
     const recipe = project.recipes[assignment.recipeId];
     const group = project.groups[assignment.groupId];
     if (!recipe || !group) continue;
-    const wallSettings = recipe.wallTemplate
-      ? mergeMaterialSettings(recipe.wallTemplate, assignment.wallOverrides)
-      : undefined;
-    const ceilingSettings = recipe.ceilingTemplate
-      ? mergeMaterialSettings(
-          recipe.ceilingTemplate,
-          assignment.ceilingOverrides,
-        )
-      : undefined;
-    const materialSettings = recipe.materialTemplate
-      ? mergeMaterialSettings(
-          recipe.materialTemplate,
-          assignment.materialOverrides,
-        )
-      : undefined;
+    if (
+      !recipe.wallTemplate &&
+      !recipe.ceilingTemplate &&
+      !recipe.materialTemplate
+    )
+      continue;
+    let wallSettings: Recipe['wallTemplate'];
+    let ceilingSettings: Recipe['ceilingTemplate'];
+    let materialSettings: Recipe['materialTemplate'];
     for (const geometryId of group.geometryIds) {
       const geometry = project.geometries[geometryId];
       if (!geometry || !recipe.geometryKinds.includes(geometry.kind)) continue;
       const detail = assignment.geometryDetails?.[geometryId];
       const id = detail?.id ?? `${assignment.id}/${geometryId}`;
+      if (recipe.wallTemplate) checkId('wall', id, result.walls);
+      if (recipe.ceilingTemplate) checkId('ceiling', id, result.ceilings);
+      if (recipe.materialTemplate) checkId('material', id, result.materials);
+      if (include && !include(id, geometryId)) continue;
       const source: ConstructionSource = {
         assignmentId: assignment.id,
         recipeId: recipe.id,
         groupId: group.id,
         geometryId,
       };
-      if (wallSettings) {
-        if (result.walls[id])
-          throw new Error(`Duplicate applied wall id: ${id}`);
+      if (recipe.wallTemplate) {
+        wallSettings ??= mergeMaterialSettings(
+          recipe.wallTemplate,
+          assignment.wallOverrides,
+        );
         result.walls[id] = {
           ...settingsFor(wallSettings, detail?.wall),
           ...source,
@@ -143,9 +190,11 @@ export function resolveConstruction(
           geometryId,
         };
       }
-      if (ceilingSettings) {
-        if (result.ceilings[id])
-          throw new Error(`Duplicate applied ceiling id: ${id}`);
+      if (recipe.ceilingTemplate) {
+        ceilingSettings ??= mergeMaterialSettings(
+          recipe.ceilingTemplate,
+          assignment.ceilingOverrides,
+        );
         result.ceilings[id] = {
           ...settingsFor(ceilingSettings, detail?.ceiling),
           ...source,
@@ -153,16 +202,17 @@ export function resolveConstruction(
           geometryId,
         };
       }
-      if (materialSettings) {
+      if (recipe.materialTemplate) {
+        materialSettings ??= mergeMaterialSettings(
+          recipe.materialTemplate,
+          assignment.materialOverrides,
+        );
         const settings = settingsFor(
           materialSettings,
           detail?.material,
         ) as typeof recipe.materialTemplate & { levelId?: string };
         const { levelId, ...template } = settings;
-        const materials = (result.materials ??= {});
-        if (materials[id])
-          throw new Error(`Duplicate applied material id: ${id}`);
-        materials[id] = {
+        result.materials[id] = {
           ...source,
           id,
           geometryId,
@@ -175,14 +225,22 @@ export function resolveConstruction(
   return result;
 }
 
+export function readApplication(
+  project: Project,
+  kind: 'wall' | 'ceiling',
+  id: string,
+) {
+  const data = resolveApplications(project, (item) => item === id);
+  return kind === 'wall' ? data.walls[id] : data.ceilings[id];
+}
+
 function existingApplication(
   project: Project,
   kind: 'wall' | 'ceiling',
   id: string,
   geometryId: string,
 ) {
-  const resolved = resolveConstruction(project);
-  const previous = kind === 'wall' ? resolved.walls[id] : resolved.ceilings[id];
+  const previous = readApplication(project, kind, id);
   if (previous && previous.geometryId !== geometryId)
     throw new Error(
       'An applied material cannot move to another trace; create a new application.',
@@ -306,13 +364,15 @@ export function deleteAppliedMaterial(
   id: string,
   deleteOpenings = true,
 ): void {
-  const data = resolveConstruction(project);
-  const item = kind === 'wall' ? data.walls[id] : data.ceilings[id];
+  const walls =
+    deleteOpenings && kind === 'wall'
+      ? resolveApplications(project).walls
+      : undefined;
+  const item = walls ? walls[id] : readApplication(project, kind, id);
   if (!item?.assignmentId) throw new Error(`${kind} not found`);
   if (
-    deleteOpenings &&
-    kind === 'wall' &&
-    Object.values(data.walls).some(
+    walls &&
+    Object.values(walls).some(
       (w) => w.id !== id && w.conditions?.some((c) => c.ownerWallId === id),
     )
   )
@@ -351,8 +411,7 @@ export function resetAppliedMaterial(
   kind: 'wall' | 'ceiling',
   id: string,
 ): void {
-  const data = resolveConstruction(project);
-  const item = kind === 'wall' ? data.walls[id] : data.ceilings[id];
+  const item = readApplication(project, kind, id);
   if (!item?.assignmentId) throw new Error(`${kind} not found`);
   const assignment: Assignment = present(
     project.assignments[item.assignmentId],

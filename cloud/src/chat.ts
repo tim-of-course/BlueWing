@@ -106,8 +106,10 @@ function safeFile(value: unknown, projectId: string): FileInfo {
 function chatKey(actor: Actor) {
   return 'chat:' + actor.id + ':';
 }
+export const chatOnly = (ledger: Ledger, actor: Actor) =>
+  ledger.kv.get<boolean>(chatKey(actor) + 'external') ?? false;
 export function unread(ledger: Ledger, actor: Actor) {
-  if (actor.parentId) return 0;
+  if (actor.parentId || chatOnly(ledger, actor)) return 0;
   const prefix = chatKey(actor);
   const latest = ledger.kv.get<number>(prefix + 'user') ?? 0;
   return latest > 0 &&
@@ -145,13 +147,21 @@ export function conversation(
     messages.push(message);
     size += length;
   }
-  if (actor.kind !== 'session') {
+  if (actor.kind !== 'session' && !chatOnly(ledger, actor)) {
     const user = messages.findLast((m) => m.sender === 'user');
     const cursor = prefix + 'seen:' + actor.key;
-    if (user && user.id > (ledger.kv.get<number>(cursor) ?? 0))
-      ledger.kv.put(cursor, user.id);
+    // Reading after an ID acknowledges it. Otherwise a new connection resuming
+    // from there stays unread and never sleeps in activity.
+    const seen = Math.max(user?.id ?? 0, Math.min(after, last));
+    if (seen > (ledger.kv.get<number>(cursor) ?? 0))
+      ledger.kv.put(cursor, seen);
   }
-  return { messages, paused: paused(ledger, actor), last };
+  return {
+    messages,
+    paused: paused(ledger, actor),
+    last,
+    chatOnly: chatOnly(ledger, actor),
+  };
 }
 export async function append(
   ledger: Ledger,
@@ -163,6 +173,11 @@ export async function append(
   const op = await operation(actor, operationId, { message: input });
   const saved = ledger.replay(op) as Chat | undefined;
   if (saved) return saved;
+  requireThat(
+    !chatOnly(ledger, actor),
+    409,
+    'The user switched to their AI chat. Continue there.',
+  );
   const prefix = chatKey(actor);
   const next = (ledger.kv.get<number>(prefix + 'last') ?? 0) + 1;
   if (actor.kind === 'session')

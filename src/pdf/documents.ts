@@ -44,9 +44,11 @@ export class PdfDocuments {
         if (!(data instanceof Uint8Array)) await data.close?.();
         throw new Error('PDF loading was cancelled');
       }
-      const worker = new PdfWorkerClient(this.recorder, () => {
-        this.trim();
-      });
+      const worker =
+        this.takeIdle() ??
+        new PdfWorkerClient(this.recorder, () => {
+          this.trim();
+        });
       entry.worker = worker;
       try {
         await worker.open(
@@ -103,10 +105,30 @@ export class PdfDocuments {
     }
   }
 
-  private trim() {
-    const idle = [...this.documents].filter(
+  /** Unlike navigation in the editor, an agent job that gives up will be
+   * followed by another for the same plan. Keep what its PDF already loaded. */
+  outlast<T>(id: string, job: () => Promise<T>): Promise<T> {
+    const result = job();
+    void this.useDocument(id, () => result).catch(() => undefined);
+    return result;
+  }
+
+  private idle() {
+    return [...this.documents].filter(
       ([, value]) => !value.users && !value.worker?.busy,
     );
+  }
+  /** Opening another PDF would soon close an idle one. Its warm worker skips
+   * loading the PDF engine again. */
+  private takeIdle(): PdfWorkerClient | undefined {
+    const idle = this.idle();
+    if (idle.length < 2) return;
+    const found = idle.find(([, value]) => value.worker?.reusable);
+    if (found) this.documents.delete(found[0]);
+    return found?.[1].worker;
+  }
+  private trim() {
+    const idle = this.idle();
     for (const [key] of idle.slice(0, Math.max(0, idle.length - 2)))
       void this.release(key);
   }
