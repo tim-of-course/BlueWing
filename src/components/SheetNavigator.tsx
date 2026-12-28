@@ -361,6 +361,7 @@ export default function SheetNavigator(props: Props) {
   onCleanup(() => {
     clearTimeout(enterTimer);
     clearTimeout(exitTimer);
+    props.onDraftChange(false);
   });
   createEffect(
     () => ({ open: dialog() !== null, notify: props.onDraftChange }),
