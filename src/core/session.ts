@@ -31,7 +31,6 @@ import {
   canDeferMerge,
   mainId,
   mergeTakeoff,
-  required,
   takeoffProject,
 } from './takeoffs';
 import type {
@@ -447,10 +446,11 @@ function geometryDraft(
   // overrides. Give those operations all other records as private data.
   if (memberships)
     return { ...structuredClone({ ...project, geometries: {} }), geometries };
-  // mergeTakeoff can remove legacy Main ownership lists.
+  // mergeTakeoff replaces ownership lists (or removes Main's) and writes
+  // non-Main extensions back to the takeoff. It never edits lists in place.
   const takeoffs = { ...project.takeoffs };
-  const main = required(takeoffs[mainId(project)]);
-  takeoffs[main.id] = { ...main, owned: { ...main.owned } };
+  for (const takeoff of Object.values(project.takeoffs))
+    takeoffs[takeoff.id] = { ...takeoff, owned: { ...takeoff.owned } };
   return { ...project, geometries, takeoffs };
 }
 
@@ -1300,9 +1300,7 @@ export class ProjectSession {
       (calculation ??= calculateSnapshot(
         view ?? takeoffProject(next, request.takeoffId),
       ));
-    const singleMain =
-      !base && !scoped && Object.keys(next.takeoffs).length === 1;
-    const draft = singleMain ? geometryDraft(next, request) : undefined;
+    const draft = base ? undefined : geometryDraft(next, request);
     const execute = (
       call: CommandCall,
       validateResult: boolean,
