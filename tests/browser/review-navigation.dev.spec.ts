@@ -1,4 +1,9 @@
-import { openTool, workspaceTab } from './workspace-actions';
+import {
+  closeProject,
+  openTool,
+  projectMenu,
+  workspaceTab,
+} from './workspace-actions';
 import { expect, test, type Page } from '@playwright/test';
 import type { WorkspaceViewSnapshot } from '../../src/app/wingman-types';
 import type { Project, Recipe } from '../../src/core/types';
@@ -466,4 +471,143 @@ test('Material totals Show on plan selects and frames the sources on the busiest
       }),
     )
     .toBeLessThan(2);
+});
+
+test('navigator keeps unrelated totals and focus through edits and record replacement', async ({
+  page,
+}) => {
+  const errors = await captureErrors(page);
+  const { sheetId, geometryId } = await setupReviewSource(page);
+  await calibrateReviewSheet(page, sheetId);
+  await addReviewPath(page, 'fixed', 'Fixed', sheetId);
+  await mutate(page, 'group.put', {
+    id: 'fixed-group',
+    name: 'Fixed',
+    geometryIds: ['fixed'],
+  });
+  const group = { id: 'moving', name: 'Moving', geometryIds: [geometryId] };
+  await mutate(page, 'group.put', group);
+  const fixed = page.locator('.group-row').filter({ hasText: 'Fixed' });
+  const moving = page.locator('.group-row').filter({ hasText: 'Moving' });
+  const total = moving.locator('small');
+  await expect(total).toHaveAttribute('title', `Length: 10' 10"`);
+  await fixed.focus();
+  const nodes = await fixed.evaluateHandle((button) => [
+    button,
+    ...button.querySelectorAll('*'),
+  ]);
+  const path = {
+    id: geometryId,
+    name: 'Edited',
+    sheetId,
+    kind: 'path',
+    points: [
+      { x: 0, y: 0 },
+      { x: 120, y: 0 },
+    ],
+  };
+  await mutate(page, 'geometry.put', path);
+  await expect(total).toHaveText("10'");
+  await expect(fixed).toBeFocused();
+  expect(
+    await nodes.evaluate(
+      (items) => items.filter((item) => !item.isConnected).length,
+    ),
+  ).toBe(0);
+  await page.getByRole('button', { name: 'Undo', exact: true }).click();
+  await expect(total).toHaveText(`10' 10"`);
+  await page.getByRole('button', { name: 'Redo', exact: true }).click();
+  await expect(total).toHaveText("10'");
+  expect(
+    await nodes.evaluate((items) => items.every((item) => item.isConnected)),
+  ).toBe(true);
+  await mutate(page, 'geometry.put', { ...path, kind: 'count' });
+  await expect(total).toHaveAttribute('title', 'Count: 2 ea');
+  await mutate(page, 'group.put', {
+    ...group,
+    geometryIds: [geometryId, 'fixed'],
+  });
+  await expect(moving).toHaveAttribute(
+    'title',
+    'Moving · Counts, Paths · 0 assemblies',
+  );
+  await expect(total).toHaveText([`8' 6 15/16"`, '2 ea']);
+  await mutate(page, 'geometry.delete', { id: geometryId });
+  await expect(moving).toHaveAttribute(
+    'aria-label',
+    'Moving, 1 drawing objects',
+  );
+  await mutate(page, 'group.put', {
+    ...group,
+    name: 'Renamed',
+    color: '#123456',
+    geometryIds: ['fixed'],
+  });
+  await expect(
+    page.locator('.group-row').filter({ hasText: 'Renamed' }),
+  ).toHaveAttribute('title', 'Renamed · Paths · 0 assemblies');
+  await mutate(page, 'takeoff.create', {
+    id: 'phase',
+    name: 'Phase',
+    kind: 'phase',
+  });
+  const takeoff = page.getByLabel('Active takeoff');
+  await takeoff.selectOption('phase');
+  await expect(page.locator('.group-row')).toHaveCount(0);
+  await takeoff.selectOption('main');
+  await expect(page.locator('.group-row')).toHaveCount(2);
+  expect(errors).toEqual([]);
+});
+
+test('navigator updates empty assembly kinds and sheet-local scale and membership', async ({
+  page,
+}) => {
+  const { sheetId, geometryId } = await setupReviewSource(page);
+  const second = await addReviewSheet(page, sheetId);
+  await assignReviewAssembly(page, []);
+  const row = page.locator('.group-row').filter({ hasText: assembly.name });
+  await expect(row).toHaveAttribute(
+    'title',
+    'Review assembly · Paths · 1 assembly',
+  );
+  await mutate(page, 'recipe.put', {
+    ...assembly,
+    geometryKinds: ['count'],
+    outputs: assembly.outputs.map((output) => ({
+      ...output,
+      unit: 'ea',
+      formula: 'count',
+    })),
+  });
+  await expect(row).toHaveAttribute(
+    'title',
+    'Review assembly · Counts · 1 assembly',
+  );
+  await mutate(page, 'assignment.delete', { id: assembly.id + '-assignment' });
+  await expect(row).toHaveAttribute(
+    'title',
+    'Review assembly · No items yet · 0 assemblies',
+  );
+  await addReviewPath(page, 'other', 'Other', second.id);
+  await mutate(page, 'group.members', {
+    id: assembly.id + '-group',
+    geometryIds: [geometryId, 'other'],
+  });
+  await expect(row).toHaveCount(2);
+  const totals = row.locator('small');
+  await expect(totals).toHaveText(['— ft', '— ft']);
+  await calibrateReviewSheet(page, sheetId);
+  await expect(totals).toHaveText([`10' 10"`, '— ft']);
+  await expect(totals.last()).toHaveAttribute(
+    'title',
+    "Length needs a scale. Set this sheet's scale.",
+  );
+  await closeProject(page);
+  await page
+    .getByRole('button', { name: 'Create project', exact: true })
+    .click();
+  await page.getByLabel('Project name', { exact: true }).fill('Other project');
+  await page.getByRole('button', { name: 'Save', exact: true }).click();
+  await expect(projectMenu(page)).toHaveAttribute('title', 'Other project');
+  await expect(page.locator('.group-row')).toHaveCount(0);
 });
