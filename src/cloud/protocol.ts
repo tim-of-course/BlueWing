@@ -11,8 +11,15 @@ export interface Member {
   id: string;
   name: string;
   role: Role;
+  /** Verified address this member signs in with. */
+  email?: string | null;
 }
-export interface Account extends Member {
+export interface SignInOptions {
+  providers: ('microsoft' | 'google' | 'apple')[];
+  /** Organization whose members can use its own email and password. */
+  password: string | null;
+}
+export interface Account extends Omit<Member, 'email'> {
   orgId: string;
   orgName: string;
 }
@@ -88,6 +95,17 @@ export interface Directory {
   connections: Connection[];
   storage: { bytes: number; limit: number };
   allowance: Allowance;
+  emailSignIn: boolean;
+}
+/** Instructions an organization's owners write for every agent it connects. */
+export interface SkillInfo {
+  name: string;
+  description: string;
+  revision: number;
+  updated: number;
+}
+export interface Skill extends SkillInfo {
+  content: string;
 }
 export type JobSource = 'web' | 'helper' | 'team' | 'cloud' | 'cache' | 'local';
 export type Usage = Record<JobSource, number> & { day: string };

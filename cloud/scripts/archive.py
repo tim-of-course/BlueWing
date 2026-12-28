@@ -135,6 +135,17 @@ def export(args):
         library = target / "library.json"
         shared = json.load(session.request("library"))
         save(library, shared)
+        skills = []
+        for skill in json.load(session.request("skills")):
+            # The server allows lowercase letters, numbers and hyphens only.
+            if not re.fullmatch(r"[a-z0-9-]{1,64}", skill["name"]):
+                raise ValueError("Unexpected skill name")
+            saved = json.load(session.request("skills/" + skill["name"]))
+            path = target / f"skill-{saved['name']}.SKILL.md"
+            description = json.dumps(saved["description"], ensure_ascii=False)
+            path.write_text(f"---\nname: {saved['name']}\ndescription: {description}\n---\n\n{saved['content']}\n",
+                            encoding="utf-8", newline="\n")
+            skills.append({"file": path.name, "revision": saved["revision"], "sha256": digest(path)})
         files = []
         for project_id in ids:
             files.append(write_project(session, target, project_id))
@@ -144,6 +155,7 @@ def export(args):
             "selection": "selected" if requested else "all",
             "projects": files, "library": {"file": library.name, "revision": shared["revision"],
                                              "sha256": digest(library)},
+            "skills": skills,
         })
     finally:
         session.close()
@@ -158,14 +170,14 @@ def read_manifest(target):
 
 def verify(target):
     manifest = read_manifest(target)
-    for item in [manifest["library"], *manifest["projects"]]:
+    for item in [manifest["library"], *manifest.get("skills", []), *manifest["projects"]]:
         name = item["file"]
         if not name or name != Path(name).name or ":" in name:
             raise ValueError("Invalid archive path")
         path = target / name
         if path.is_symlink() or not path.is_file() or digest(path) != item["sha256"]:
             raise ValueError("The export contains a missing or changed file")
-    print(f"Verified the library and {len(manifest['projects'])} saved estimates.")
+    print(f"Verified the library, {len(manifest.get('skills', []))} skills and {len(manifest['projects'])} saved estimates.")
 
 
 def restore_library(args):

@@ -5,7 +5,7 @@
   background:
     radial-gradient(ellipse at 50% 32%, #182337, transparent 62%), #0f1218;
 }
-.cloud-login form {
+.cloud-login-card {
   width: min(372px, 92vw);
   border: 1px solid #33425b;
   border-radius: 12px;
@@ -25,6 +25,20 @@
   margin: 30px 0 19px;
   font-size: 22px;
   letter-spacing: -0.5px;
+}
+.cloud-provider {
+  display: block;
+  margin-bottom: 8px;
+  padding: 10px 12px;
+  border: 1px solid #33425b;
+  border-radius: 6px;
+  color: inherit;
+  text-align: center;
+  text-decoration: none;
+}
+.cloud-login details,
+.cloud-login form + details {
+  margin-top: 16px;
 }
 .cloud-login input,
 .cloud-login button {
@@ -165,6 +179,17 @@
   white-space: pre-wrap;
   padding: 9px;
   background: #0f1218;
+}
+.skill-editor,
+.skill-editor label {
+  display: grid;
+  gap: 8px;
+}
+.skill-editor textarea {
+  resize: vertical;
+  font:
+    13px/1.5 ui-monospace,
+    monospace;
 }
 .cloud-footer {
   border-top: 1px solid #30394b;

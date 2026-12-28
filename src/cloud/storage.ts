@@ -38,7 +38,7 @@ type Summary = Omit<CommandResult, 'project'>;
 type Commit = EditResult & { sync: ProjectSync };
 type Header =
   'Live' | 'Connecting' | 'Reconnecting' | 'Sign in again' | 'Cloud';
-export type Panel = 'projects' | 'agents' | 'team';
+export type Panel = 'projects' | 'agents' | 'skills' | 'team';
 export type Signal =
   | { type: 'status' }
   | { type: 'panel'; panel: Panel }

@@ -669,8 +669,8 @@ Keep it running while I approve in Bluewing. ${after}`;
                   <b>{device().code}</b>.
                 </p>
                 <p>
-                  It can read <b>{props.name}</b>, your Wingman chat and the
-                  shared assembly library.{' '}
+                  It can read <b>{props.name}</b>, your Wingman chat and your
+                  organization’s skills and assembly library.{' '}
                   {props.viewer
                     ? 'Replies stay in your AI app.'
                     : 'It can reply and suggest changes.'}

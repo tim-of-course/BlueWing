@@ -1,5 +1,6 @@
 // Optional discovery views. Always enforce the underlying grant as well.
 const shared = [
+  'skill_read',
   'project_list',
   'project_read',
   'wingman_read',

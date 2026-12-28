@@ -24,8 +24,14 @@ import {
   type Actor,
   type Env,
 } from './common';
+import { passwordLogin, signInOptions } from './identity';
 import { mcp } from './mcp';
 
+const providerNames = {
+  microsoft: 'Microsoft',
+  google: 'Google',
+  apple: 'Apple',
+};
 const escape = (value: string) =>
   value.replace(
     /[&<>"']/g,
@@ -45,14 +51,19 @@ function page(content: string, headers = new Headers(), status = 200) {
     `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Connect Bluewing</title>
   <style>*{box-sizing:border-box}body{margin:0;display:grid;min-height:100vh;place-items:center;font:15px/1.55 system-ui,sans-serif;color:#182b40;background:#edf2f7}
   main{margin:20px;max-width:470px;border-radius:12px;background:white;border:1px solid #d4dee9;padding:32px;overflow-wrap:anywhere}h1{line-height:1.2;font-size:23px}b{color:#205997}
-  input[type=password],select{width:100%;border:1px solid #b8c7d6;border-radius:6px;padding:9px;font:inherit}label{display:block;margin:16px 0}
+  input[type=password],input[type=email],select{width:100%;border:1px solid #b8c7d6;border-radius:6px;padding:9px;font:inherit}label{display:block;margin:16px 0}
   button{font:inherit;font-weight:600;background:#17589a;border:0;padding:9px 20px;color:white;border-radius:6px;cursor:pointer}button+button{background:#edf2f7;color:#183854}small{color:#486074}</style>
   </head><body><main><b>Bluewing</b>${content}</main></body></html>`,
     { headers, status },
   );
 }
-function prompt(message = '') {
-  return page(`<h1>Sign in to connect</h1><p>Use the personal access key supplied by your Bluewing organization.</p>${message}
+async function prompt(env: Env, request: Request, message = '') {
+  const { providers, password } = await signInOptions(env);
+  const { pathname, search } = new URL(request.url);
+  const back = encodeURIComponent(pathname + search);
+  return page(`<h1>Sign in to connect</h1>${message}
+    ${providers.map((name) => `<p><a href="/api/sign-in/${name}?return=${back}">Continue with ${providerNames[name]}</a></p>`).join('')}
+    ${password ? `<form method="post"><input type="hidden" name="step" value="password"><label>${escape(password)} email<input type="email" name="email" required autocomplete="username"></label><label>Password<input type="password" name="password" required autocomplete="current-password"></label><button>Sign in</button></form><p>Or use a personal access key.</p>` : '<p>Use the personal access key supplied by your Bluewing organization.</p>'}
     <form method="post"><input type="hidden" name="step" value="login"><label>Access key<input type="password" name="key" required autocomplete="current-password"></label><button>Continue</button></form>`);
 }
 async function authorize(env: Env, req: Request) {
@@ -68,7 +79,7 @@ async function authorize(env: Env, req: Request) {
       if (e instanceof Problem && e.status === 401) return null;
       throw e;
     });
-    if (!actor) return prompt();
+    if (!actor) return prompt(env, req);
     const [details, projects] = await Promise.all([
       oauth.describeConsent(auth),
       listProjects(env, actor),
@@ -85,7 +96,7 @@ async function authorize(env: Env, req: Request) {
       <form method="post" action="/authorize"><input type="hidden" name="handle" value="${escape(consent.handle)}">
         <input type="hidden" name="member" value="${escape(actor.id)}">
         <label>Share<select name="projectId" required>${options || '<option value="" selected disabled>Select access</option>'}<option value="*">All current and future organization projects</option></select></label>
-        <p>The app can read estimates, plan images and text, your Wingman messages and attachments in these projects, and the organization’s assembly library. It can request calculations on connected devices or in the cloud.</p>
+        <p>The app can read estimates, plan images and text, your Wingman messages and attachments in these projects, and the organization’s skills and assembly library. It can request calculations on connected devices or in the cloud.</p>
         ${canWrite(actor) ? '<label>Access<select name="write"><option value="no">Read only</option><option value="draft">Propose changes</option><option value="yes">Edit live projects</option></select></label><p>For Wingman replies, choose Propose changes. The app can send messages and save private drafts. Review drafts in Bluewing before applying them.</p>' : ''}
         <label><input type="checkbox" name="noCloudJobs" value="yes"> Devices and cached results only<br><small>Block new hosted rendering and calculation jobs. Storage and other online services still apply.</small></label>
         <p><small>Requested scopes · ${escape(details.scope.join(', ') || 'Bluewing')}<br>Revoke this connection in Bluewing at any time.</small></p>
@@ -98,9 +109,18 @@ async function authorize(env: Env, req: Request) {
   sameSite(req);
   bytes(req, 16384);
   const form = await req.formData();
-  if (form.get('step') === 'login') {
+  const step = form.get('step');
+  if (step === 'login' || step === 'password') {
     try {
-      const result = await signIn(env, req, form.get('key'));
+      const result =
+        step === 'password'
+          ? await passwordLogin(
+              env,
+              req,
+              form.get('email'),
+              form.get('password'),
+            )
+          : await signIn(env, req, form.get('key'));
       return new Response(null, {
         status: 303,
         headers: {
@@ -110,8 +130,12 @@ async function authorize(env: Env, req: Request) {
         },
       });
     } catch (error) {
-      if (error instanceof Problem && error.status === 401)
-        return prompt('<p>Access key not recognized.</p>');
+      if (error instanceof Problem && [401, 403].includes(error.status))
+        return prompt(
+          env,
+          req,
+          `<p>${step === 'login' ? 'Access key not recognized.' : escape(error.message)}</p>`,
+        );
       throw error;
     }
   }

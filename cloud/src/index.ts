@@ -12,6 +12,7 @@ import {
 } from './access';
 import { assetApi } from './assets';
 import { imageApi } from './chat';
+import { callback, identityApi } from './identity';
 import { copyProject, importProject, storageReport } from './transfers';
 import {
   body,
@@ -29,6 +30,7 @@ import {
   type Env,
 } from './common';
 import { unwrap } from './ledger';
+import { skillApi } from './skills';
 import { terminalApi, pairingApi } from './terminal';
 import { provider } from './oauth';
 export { ProjectRoom, WorkRoom } from './rooms';
@@ -81,6 +83,8 @@ async function api(request: Request, env: Env, url: URL) {
   if (!device) sameSite(request);
   if (!device && path === '/api/login' && method === 'POST')
     return login(env, request);
+  if (!device && (path === '/api/sign-in' || path.startsWith('/api/sign-in/')))
+    return identityApi(env, request, url);
   if (path === '/api/version' && method === 'GET') return json({ apiVersion });
   const match = /^\/api\/projects\/([^/]+)(?:\/(.*))?$/.exec(path);
   const action = match?.[2] ?? '';
@@ -121,6 +125,8 @@ async function api(request: Request, env: Env, url: URL) {
     return pairingApi(env, actor, request, path);
   if (path === '/api/projects' && method === 'POST')
     return create(env, actor, request);
+  if (path === '/api/skills' || path.startsWith('/api/skills/'))
+    return skillApi(env, actor, request, path);
   if (path === '/api/storage' && method === 'GET')
     return storageReport(env, actor);
   if (
@@ -287,6 +293,8 @@ export default {
     try {
       const url = new URL(request.url);
       if (url.pathname.startsWith('/api/')) return await api(request, env, url);
+      if (url.pathname === '/auth/callback')
+        return await callback(env, request, url);
       if (
         url.pathname === '/authorize' ||
         url.pathname === '/mcp' ||

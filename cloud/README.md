@@ -75,7 +75,7 @@ bun run test:platform
 bun x --no-install tsc --noEmit -p cloud
 bun x --no-install tsc --noEmit -p cloud/client
 bun x --no-install tsc --noEmit -p cloud/renderer
-bun test cloud/tests/ledger.test.mjs cloud/tests/directory-plans.test.mjs cloud/tests/sign-in.test.mjs cloud/tests/renderer-busy.test.mjs cloud/tests/pdf-index.test.mjs
+bun test cloud/tests/ledger.test.mjs cloud/tests/directory-plans.test.mjs cloud/tests/sign-in.test.mjs cloud/tests/identity.test.mjs cloud/tests/skills.test.mjs cloud/tests/renderer-busy.test.mjs cloud/tests/pdf-index.test.mjs
 node --test cloud/renderer/test.mjs cloud/renderer/heartbeat.test.mjs cloud/scripts/rates.test.mjs
 bun run test:cloud
 ```
@@ -146,7 +146,7 @@ python cloud/scripts/archive.py export "/backup/2026-12-26" --origin https://blu
 python cloud/scripts/archive.py verify "/backup/2026-12-26"
 ```
 
-The first command creates a **new** directory. Add `--project UUID` once per project for a smaller export. Each saved estimate is a native SQLite `.bluewing` file with its referenced PDFs. The library is saved as `library.json`. The manifest records revisions and SHA-256 digests. Verification is offline. Keep the manifest protected with the files. Checksums detect accidental damage but cannot authenticate an untrusted copy.
+The first command creates a **new** directory. Add `--project UUID` once per project for a smaller export. Each saved estimate is a native SQLite `.bluewing` file with its referenced PDFs. The library is saved as `library.json` and each organization skill as a `SKILL.md` file, which **Settings → Skills** can import. The manifest records revisions and SHA-256 digests. Verification is offline. Keep the manifest protected with the files. Checksums detect accidental damage but cannot authenticate an untrusted copy.
 
 The export lists visible projects at start, then takes one saved revision per project. Allow space for all PDF copies, even if several estimates share one source in the cloud. A missing manifest or `.partial` file means the run did not finish. Rerun to a fresh directory. Save regularly and before deployment. Keep older verified exports. This is not an atomic snapshot of the service. Unsaved edits, earlier revisions, workspaces, memberships, keys and messages stay on the service.
 
@@ -201,7 +201,7 @@ The checked-in bindings target the existing pilot. Use a Workers paid account wi
 1. Back up important projects and review migrations. Never reset a live namespace. Preserve the Durable Object class names, binding names and migration tags. Add forward-compatible migrations before a data layout change. Treat active older tabs and durable journals as existing clients.
 2. From `cloud`, run `bun x --no-install wrangler d1 migrations apply bluewing-pilot-directory --remote` when there are new migrations. Inspect the target account and database first.
 3. From the root run `node cloud/scripts/build.mjs`, then from `cloud` run `bun x --no-install wrangler deploy --minify`. The renderer Dockerfile packages the compiled engine. Do not export `LOCAL_RENDERER` into the deployment. Record the new deployment version and URL.
-4. On first setup only, provision the real organization from the root with `node cloud/scripts/owner.mjs --remote`. It creates a single private access key in `output/Bluewing-owner.txt`, storing a hash in D1. Move the key to a password manager. An interrupted bootstrap can use `--resume` with the original SQL and key files. Do not bootstrap a second organization to rotate a lost key.
+4. On first setup only, provision the real organization from the root with `node cloud/scripts/owner.mjs --remote`. It creates a single private access key in `output/Bluewing-owner.txt`, storing a hash in D1. Move the key to a password manager. An interrupted bootstrap can use `--resume` with the original SQL and key files. Do not bootstrap a second organization to rotate a lost key. For another company, run `node cloud/scripts/owner.mjs --remote --org "Company name" --email owner@example.com`. It gets its own organization, owner and key file.
 5. Provision remote verification identities once with `node cloud/scripts/owner.mjs --remote --qa` and `node cloud/scripts/owner.mjs --remote --peer`. These use `output/test-owner.txt` and `output/test-peer.txt`. Keep the owner and QA key files out of logs and source control. Use `BLUEWING_URL` for remote browser and integration tests. Never point a test at another deployment with these keys.
 6. Verify OAuth discovery, an unauthenticated rejection, authenticated live reads, a write and retry, a device job, a cloud render with the tab closed, cross-organization denial and a desktop round trip. Check usage and failures in the Workers dashboard. Roll back incompatible code only when the prior version can read the new state.
 
@@ -216,6 +216,24 @@ Migration 0005 adds an optional original asset ID and organization-specific veri
 The pilot's first compatible rollback version is `197ec853-cadb-4c6c-a29b-b342ccad63e8`. Later deployments must retain readers for all three formats. `WORKSPACE_STORAGE=pinned` writes a reference to revision zero of a draft as the parent project revision number. Each draft keeps its own subsequent edits and checkpoints. A cold read must load that exact parent revision. Preserve the parent journal. With `read`, new workspaces instead store a full starting snapshot. To verify both, run `node cloud/tests/wake.mjs prepare` before upgrading and `node cloud/tests/wake.mjs verify` afterward. Retry with `node cloud/tests/wake.mjs receipt` once closed draft cleanup has had at least one minute to run.
 
 A newly inspected pinned draft can be discarded or evicted without a draft database write. Until its first change, the project's accepted assignment supplies its base. The first edit records its base, change, revision and receipt atomically. The live activity log records the submitted merge. Each draft's own changes remain queryable until it closes. A project may keep one serialized base of up to two million characters in memory to serve parallel readers. For a larger project it keeps the parsed base instead, until the project itself is loaded. Its journal remains authoritative.
+
+## Email sign-in
+
+Personal access keys always work. Email sign-in is optional and has two sources. Each only proves an email address. The person also needs an active membership with that email, which an owner enters in **Settings → Team**. One email belongs to one membership across all organizations. Bluewing then issues its own 30-day session, so roles, agent connections and removal work as before.
+
+- **WorkOS** signs in members of any organization with Microsoft, Google or Apple. Create a WorkOS application for Bluewing and add `https://YOUR-HOST/auth/callback` as a redirect URI. WorkOS must report the email as verified.
+- **PocketBase** email and password works for a single organization. The PocketBase account must be verified. Bluewing calls only its public sign-in endpoint and holds no PocketBase administrator credentials. It cannot open any other organization.
+
+Apply migrations 0008 and 0009 before deploying the Worker. Then, from `cloud`:
+
+```sh
+bun x --no-install wrangler secret put WORKOS_CLIENT_ID
+bun x --no-install wrangler secret put WORKOS_API_KEY
+bun x --no-install wrangler secret put POCKETBASE_URL
+bun x --no-install wrangler secret put POCKETBASE_ORG
+```
+
+`POCKETBASE_ORG` is the Bluewing organization ID that PocketBase backs. Set neither PocketBase value on a deployment without one. Enter the owner's own email in **Team** first. Disabling a PocketBase account stops its password, but the person can still use WorkOS or an open session. Remove them in **Team** to end all access.
 
 ## Recover a member or owner key
 
@@ -242,6 +260,6 @@ The script writes a new private file under `output` before replacing the login d
 
 - D1 holds the directory, role and connection records, shared library and storage reservations. The capability to edit is checked on writes. Credential modes in `writable` are 0 for read, 1 for live editing and 2 for proposals only. Only 1 can commit live changes. The project object owns revisions and the authoritative journal. The directory's revision is an index and can lag.
 - A signed-in user can export the saved estimate with source PDFs. Owners can retrieve a specific revision. Test the exported copy by importing under a new ID. This does not back up every organization record, workspace, private message or OAuth grant. Hosted copies share the canonical source object. Preserve that object while any asset or retained revision references it, including copies of copies.
-- Inactive personal keys should be revoked in **Cloud → Agents**. The pilot has no public registration or self-service owner recovery. Preserve the current private key outside the worktree. Do not post owner keys in chat or place them in a URL.
+- Inactive personal keys should be revoked in **Cloud → Agents**. The pilot has no public registration or self-service owner recovery. An email sign-in only opens a membership an owner already created. Preserve the current private key outside the worktree. Do not post owner keys in chat or place them in a URL.
 - A request that times out may have committed. Retry an edit with the exact operation ID and payload. For a conflict, inspect the returned revision and affected records before preparing a new edit. Never clear the journal to resolve a stale edit.
 - The rate limits are per location. Keep the renderer pool bounded and check active container time, Durable Object duration, R2 object operations and total stored bytes. Use a new cache version in `src/compute.ts` when changing trusted source rendering semantics. For CPU work placement and per-device trust, see the [device instructions](renderer/README.md).

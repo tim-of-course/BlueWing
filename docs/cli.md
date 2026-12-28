@@ -12,7 +12,7 @@ Choose **Copy AI prompt** in the empty chat or in **Wingman options**, then **Wi
 
 Start with `bluewing help` for a short introduction, or `bluewing help messages.send` for one command's schema and examples. `bluewing connect '{"payload":{"mode":"wingman"}}'` returns the current project and Wingman conversation instructions; mode `chat` keeps answers in the external chat. These modes communicate intent through instructions, without changing other callers' behavior or storing a global conversation mode. `commands.list` returns an alphabetical index of names, short descriptions and mutation flags, plus the request protocol.
 
-`bluewing estimating.skill` returns the company estimating skill (scopes, takeoff standards, and the agent-written handoff document). It also returns `projectFolder`, the open desktop project file's folder (null in the browser), where agents save the handoff document. `connect` tells agents to read it before any takeoff work. The text lives in `src/app/estimating-skill.ts`.
+`bluewing estimating.skill` returns the Bluewing takeoff guide: how scales, tracing, openings, purchased quantities and handoff documents work. It holds no company standards. Keep those in the agent's own skills, which win over the guide. It also returns `projectFolder`, the open desktop project file's folder (null in the browser), where agents save the handoff document. `connect` tells agents to read it before any takeoff work. The text lives in `src/app/takeoff-guide.ts`, shared with the hosted `skill_read` tool, and `src/app/estimating-skill.ts`, which adds the desktop commands.
 
 ## Connection troubleshooting
 

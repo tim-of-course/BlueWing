@@ -1,5 +1,6 @@
 import { createLibrary, validateLibrary } from '../../src/core/assemblies';
 import { allowance, configure } from './allowance';
+import { email, emailSignIn } from './identity';
 import type {
   Account,
   Connection,
@@ -95,37 +96,47 @@ export async function signIn(env: Env, request: Request, key: unknown) {
     env.LOGIN_LIMIT,
     request.headers.get('cf-connecting-ip') ?? 'local',
   );
-  const loginDigest = await hash(str(key, 'access key'));
+  return startSession(
+    env,
+    `FROM credentials c JOIN members m ON c.member_id=m.id
+    JOIN organizations o ON o.id=m.org_id
+    WHERE c.digest=? AND c.kind='login' AND c.expires>unixepoch() AND m.disabled=0`,
+    [await hash(str(key, 'access key'))],
+  );
+}
+/** Open a session for the one member the eligibility clause selects. */
+export async function startSession(
+  env: Env,
+  eligible: string,
+  values: string[],
+) {
   const sid = secret('bws_');
   const sessionId = uid();
   const digest = await hash(sid);
   const db = env.DIRECTORY;
   // One transaction, including the eligibility check. A retry after a lost
-  // acknowledgement uses the same session and rechecks the parent login even
+  // acknowledgement uses the same session and rechecks the member's access even
   // if recovery or an account suspension happened between attempts.
-  const eligible = `FROM credentials c JOIN members m ON c.member_id=m.id
-    JOIN organizations o ON o.id=m.org_id
-    WHERE c.digest=? AND c.kind='login' AND c.expires>unixepoch() AND m.disabled=0`;
   const statements = [
     db
       .prepare(
         `DELETE FROM credentials WHERE member_id=(SELECT m.id ${eligible}) AND expires<=unixepoch()`,
       )
-      .bind(loginDigest),
+      .bind(...values),
     db
       .prepare(
         `INSERT INTO credentials (id,member_id,kind,digest,label,writable,expires)
        SELECT ?,m.id,'session',?,'Web',1,? ${eligible}
        ON CONFLICT(id) DO NOTHING`,
       )
-      .bind(sessionId, digest, now() + month, loginDigest),
+      .bind(sessionId, digest, now() + month, ...values),
     db
       .prepare(
         `SELECT m.id,m.name,m.role,o.id AS orgId,o.name AS orgName ${eligible}
        AND EXISTS (SELECT 1 FROM credentials s WHERE s.id=? AND s.member_id=m.id
        AND s.digest=? AND s.kind='session' AND s.expires>unixepoch())`,
       )
-      .bind(loginDigest, sessionId, digest),
+      .bind(...values, sessionId, digest),
   ];
   for (let attempt = 0; ; attempt++) {
     try {
@@ -242,11 +253,20 @@ export function listProjects(
     .all<ProjectInfo>()
     .then((r) => r.results);
 }
+async function uniqueEmail<T>(write: Promise<T>) {
+  try {
+    return await write;
+  } catch (error) {
+    if (error instanceof Error && /UNIQUE.*members\.email/.test(error.message))
+      throw new Problem(409, 'A Bluewing member already uses this email.');
+    throw error;
+  }
+}
 async function directory(env: Env, actor: Actor): Promise<Directory> {
   const [projects, members, connections, storage, usage] = await Promise.all([
     listProjects(env, actor),
     env.DIRECTORY.prepare(
-      'SELECT id,name,role FROM members WHERE org_id=? AND disabled=0 ORDER BY created',
+      'SELECT id,name,role,email FROM members WHERE org_id=? AND disabled=0 ORDER BY created',
     )
       .bind(actor.orgId)
       .all<Member>(),
@@ -271,6 +291,7 @@ async function directory(env: Env, actor: Actor): Promise<Directory> {
     connections: connections.results,
     storage,
     allowance: usage,
+    emailSignIn: emailSignIn(env),
   };
 }
 export async function issueAccess(
@@ -419,22 +440,57 @@ export async function accountApi(
     if (method === 'POST' && path === '/api/members') {
       const value = await body(request, 2048);
       const member = uid();
-      const key = secret('bwl_');
+      const address = value.email ? email(value.email) : null;
+      requireThat(
+        !address || emailSignIn(env),
+        400,
+        'Email sign-in is not set up.',
+      );
+      // A member with an email signs in with it. Others get a private key.
+      const key = address ? null : secret('bwl_');
       const role = value.role;
       requireThat(
         role === 'editor' || role === 'viewer',
         400,
         'Choose editor or viewer',
       );
-      await env.DIRECTORY.batch([
-        env.DIRECTORY.prepare(
-          'INSERT INTO members(id,org_id,name,role) VALUES(?,?,?,?)',
-        ).bind(member, actor.orgId, str(value.name, 'name', 80), role),
-        env.DIRECTORY.prepare(
-          "INSERT INTO credentials(id,member_id,kind,digest,label,expires) VALUES(?,?,'login',?,'Sign in',?)",
-        ).bind(uid(), member, await hash(key), now() + 12 * month),
-      ]);
+      await uniqueEmail(
+        env.DIRECTORY.batch([
+          env.DIRECTORY.prepare(
+            'INSERT INTO members(id,org_id,name,role,email) VALUES(?,?,?,?,?)',
+          ).bind(
+            member,
+            actor.orgId,
+            str(value.name, 'name', 80),
+            role,
+            address,
+          ),
+          ...(key
+            ? [
+                env.DIRECTORY.prepare(
+                  "INSERT INTO credentials(id,member_id,kind,digest,label,expires) VALUES(?,?,'login',?,'Sign in',?)",
+                ).bind(uid(), member, await hash(key), now() + 12 * month),
+              ]
+            : []),
+        ]),
+      );
       return json({ key }, 201);
+    }
+    if (method === 'PUT' && path.startsWith('/api/members/')) {
+      const value = await body(request, 2048);
+      const changed = await uniqueEmail(
+        env.DIRECTORY.prepare(
+          'UPDATE members SET email=? WHERE id=? AND org_id=? AND disabled=0',
+        )
+          .bind(
+            value.email ? email(value.email) : null,
+            id(path.slice('/api/members/'.length)),
+            actor.orgId,
+          )
+          .run(),
+      );
+      requireThat(changed.meta.changes === 1, 404, 'Member not found');
+      return json({ ok: true });
     }
     if (method === 'DELETE' && path.startsWith('/api/members/')) {
       const member = id(path.slice('/api/members/'.length));
