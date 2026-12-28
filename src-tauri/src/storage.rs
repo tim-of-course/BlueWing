@@ -1,6 +1,7 @@
 use base64::{Engine, engine::general_purpose::STANDARD};
 use rusqlite::{
     Connection, OpenFlags,
+    blob::Blob,
     hooks::{AuthAction, AuthContext, Authorization},
     params_from_iter,
     types::{Value as SqlValue, ValueRef},
@@ -13,15 +14,211 @@ use std::{
     fs::OpenOptions,
     io::{Read, Seek, SeekFrom, Write},
     path::Path,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+        mpsc::{Receiver, Sender, TryRecvError, channel},
+    },
+    thread::JoinHandle,
+    time::Duration,
 };
 
 pub const MAX_CHUNK_LENGTH: u64 = 1024 * 1024;
 const COPY_BUFFER_LENGTH: usize = 64 * 1024;
 pub type Snapshots = HashMap<String, FileSnapshot>;
 
+/// Above this size, open PDFs stop pinning the write-ahead log.
+const WAL_LIMIT: u64 = 32 * 1024 * 1024;
+
 pub struct FileSnapshot {
-    file: File,
+    source: Source,
     length: u64,
+}
+
+enum Source {
+    File(File),
+    Blob(BlobReader),
+}
+
+pub type Reply = Receiver<Result<Vec<u8>, String>>;
+
+enum Request {
+    Read {
+        offset: u64,
+        length: usize,
+        reply: Sender<Result<Vec<u8>, String>>,
+    },
+    /// Continue from a temporary copy, so the write-ahead log can be reused.
+    Detach,
+}
+
+/// Reads one saved BLOB on its own thread and connection. The open BLOB holds a
+/// SQLite read transaction: its bytes stay as they were when opened, whatever the
+/// project's connection writes, and neither side waits for the other. Keeping it
+/// open also lets SQLite remember the overflow pages it has already passed.
+struct BlobReader {
+    requests: Option<Sender<Request>>,
+    stop: Arc<AtomicBool>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl BlobReader {
+    /// Returns once the snapshot is taken, before any overflow page is read.
+    fn start(path: &str, table: &str, column: &str, row_id: i64) -> Result<(Self, u64), String> {
+        let (requests, receiver) = channel();
+        let (ready, opened) = channel();
+        let stop = Arc::new(AtomicBool::new(false));
+        let (path, table, column) = (path.to_owned(), table.to_owned(), column.to_owned());
+        let stopped = stop.clone();
+        let thread = std::thread::Builder::new()
+            .spawn(move || {
+                let connection =
+                    match Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE) {
+                        Ok(connection) => connection,
+                        Err(error) => return drop(ready.send(Err(error.to_string()))),
+                    };
+                let blob = match connection.blob_open(
+                    "main",
+                    table.as_str(),
+                    column.as_str(),
+                    row_id,
+                    true,
+                ) {
+                    Ok(blob) => blob,
+                    Err(error) => return drop(ready.send(Err(error.to_string()))),
+                };
+                let _ = ready.send(Ok(blob.len() as u64));
+                let Some(file) = serve_blob(blob, &receiver, &stopped) else {
+                    return;
+                };
+                // Writes made while the snapshot was held can now reach the main file.
+                // Do that here, or the next edit would. Another checkpoint may be running.
+                while !stopped.load(Ordering::Relaxed)
+                    && connection.query_row("PRAGMA wal_checkpoint(PASSIVE)", [], |row| row.get(0))
+                        == Ok(1)
+                {
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+                drop(connection);
+                for request in receiver {
+                    if let Request::Read {
+                        offset,
+                        length,
+                        reply,
+                    } = request
+                    {
+                        let _ = reply.send(read_file_range(&file, offset, length));
+                    }
+                }
+            })
+            .map_err(|e| e.to_string())?;
+        let reader = Self {
+            requests: Some(requests),
+            stop,
+            thread: Some(thread),
+        };
+        let length = opened.recv().map_err(|e| e.to_string())??;
+        Ok((reader, length))
+    }
+
+    fn send(&self, request: Request) {
+        if let Some(requests) = &self.requests {
+            let _ = requests.send(request);
+        }
+    }
+}
+
+impl Drop for BlobReader {
+    /// Waits for the thread, so the project file has no reader left afterwards.
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+        self.requests = None;
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+/// Answers reads until the reader closes, or returns the copy that replaces the BLOB.
+fn serve_blob(blob: Blob<'_>, requests: &Receiver<Request>, stop: &AtomicBool) -> Option<File> {
+    let total = blob.len() as u64;
+    // SQLite finds a far offset by reading every earlier overflow page once. Do that
+    // ahead of the first far read, in steps short enough to close promptly.
+    let mut reached = 0;
+    let mut detachable = true;
+    let advance = |reached: &mut u64| {
+        let result = blob.read_at_exact(&mut [0], *reached as usize);
+        *reached = total.min(*reached + MAX_CHUNK_LENGTH);
+        result
+    };
+    while !stop.load(Ordering::Relaxed) {
+        let request = if reached < total {
+            match requests.try_recv() {
+                Ok(request) => request,
+                Err(TryRecvError::Empty) => {
+                    // A failing page is reported by the read that needs it.
+                    let _ = advance(&mut reached);
+                    continue;
+                }
+                Err(TryRecvError::Disconnected) => return None,
+            }
+        } else {
+            requests.recv().ok()?
+        };
+        match request {
+            Request::Read {
+                offset,
+                length,
+                reply,
+            } => {
+                while reached < offset {
+                    if stop.load(Ordering::Relaxed) {
+                        return None;
+                    }
+                    let _ = advance(&mut reached);
+                }
+                let mut data = vec![0; length];
+                let _ = reply.send(
+                    blob.read_at_exact(&mut data, offset as usize)
+                        .map(|()| data)
+                        .map_err(|e| e.to_string()),
+                );
+            }
+            Request::Detach if detachable => match copy_blob(&blob, stop) {
+                Ok(file) => return Some(file),
+                // The snapshot is still valid. Keep it rather than fail reads.
+                Err(_) => detachable = false,
+            },
+            Request::Detach => (),
+        }
+    }
+    None
+}
+
+fn copy_blob(blob: &Blob<'_>, stop: &AtomicBool) -> Result<File, String> {
+    let mut file = tempfile::tempfile().map_err(|e| e.to_string())?;
+    let mut buffer = vec![0; MAX_CHUNK_LENGTH as usize];
+    let mut offset = 0;
+    while offset < blob.len() {
+        if stop.load(Ordering::Relaxed) {
+            return Err("Snapshot was closed".into());
+        }
+        let count = buffer.len().min(blob.len() - offset);
+        blob.read_at_exact(&mut buffer[..count], offset)
+            .map_err(|e| e.to_string())?;
+        file.write_all(&buffer[..count])
+            .map_err(|e| e.to_string())?;
+        offset += count;
+    }
+    Ok(file)
+}
+
+fn read_file_range(mut file: &File, offset: u64, length: usize) -> Result<Vec<u8>, String> {
+    file.seek(SeekFrom::Start(offset))
+        .map_err(|e| e.to_string())?;
+    let mut data = vec![0; length];
+    file.read_exact(&mut data).map_err(|e| e.to_string())?;
+    Ok(data)
 }
 
 #[derive(Serialize)]
@@ -51,7 +248,8 @@ pub fn snapshot_open(snapshots: &mut Snapshots, path: &Path) -> Result<SnapshotI
         length += count as u64;
     }
     let token = uuid::Uuid::new_v4().to_string();
-    snapshots.insert(token.clone(), FileSnapshot { file, length });
+    let source = Source::File(file);
+    snapshots.insert(token.clone(), FileSnapshot { source, length });
     Ok(SnapshotInfo {
         token,
         name,
@@ -69,25 +267,61 @@ fn chunk_length(total: u64, offset: u64, length: u64) -> Result<usize, String> {
     Ok(length as usize)
 }
 
+/// Queues a read. Wait for the reply without holding the storage lock: finding a far
+/// offset in a large BLOB takes time, and edits must not wait for it.
+pub fn snapshot_request(
+    snapshots: &Snapshots,
+    token: &str,
+    offset: u64,
+    length: u64,
+) -> Result<Reply, String> {
+    let snapshot = snapshots.get(token).ok_or("Unknown file snapshot token")?;
+    let length = chunk_length(snapshot.length, offset, length)?;
+    let (reply, response) = channel();
+    match &snapshot.source {
+        Source::File(file) => {
+            let _ = reply.send(read_file_range(file, offset, length));
+        }
+        Source::Blob(reader) => reader.send(Request::Read {
+            offset,
+            length,
+            reply,
+        }),
+    }
+    Ok(response)
+}
+
+/// Open BLOB snapshots stop SQLite from reusing the write-ahead log. Before it grows
+/// large, have them continue from copies, which they make on their own threads.
+fn detach_blobs(snapshots: &Snapshots) {
+    for snapshot in snapshots.values() {
+        if let Source::Blob(reader) = &snapshot.source {
+            reader.send(Request::Detach);
+        }
+    }
+}
+
+pub fn snapshot_reply(reply: Reply) -> Result<Vec<u8>, String> {
+    reply
+        .recv()
+        .map_err(|_| "File snapshot was closed".to_string())?
+}
+
 pub fn snapshot_read(
     snapshots: &Snapshots,
     token: &str,
     offset: u64,
     length: u64,
 ) -> Result<Vec<u8>, String> {
-    let snapshot = snapshots.get(token).ok_or("Unknown file snapshot token")?;
-    let length = chunk_length(snapshot.length, offset, length)?;
-    let mut file = &snapshot.file;
-    file.seek(SeekFrom::Start(offset))
-        .map_err(|e| e.to_string())?;
-    let mut data = vec![0; length];
-    file.read_exact(&mut data).map_err(|e| e.to_string())?;
-    Ok(data)
+    snapshot_reply(snapshot_request(snapshots, token, offset, length)?)
 }
 
 pub struct Database {
     // Drop SQLite before releasing the application's exclusive writer lock.
     connection: Connection,
+    /// Saved PDFs can be read in place: WAL lets readers and the writer overlap, and
+    /// the file is on a local disk.
+    direct: bool,
     _lock: File,
 }
 
@@ -169,7 +403,7 @@ impl Database {
             .create_new(create)
             .open(path)
             .map_err(|error| error.to_string())?;
-        let lock = {
+        let (lock, local) = {
             // Lock a sibling so filesystem locks cannot block SQLite's own handle.
             // Keep the sidecar permanently: deleting it can split concurrent locks
             // between different file identities.
@@ -177,6 +411,8 @@ impl Database {
                 .canonicalize()
                 .map_err(|error| error.to_string())?
                 .into_os_string();
+            // Windows resolves mapped network drives to this prefix too.
+            let local = !lock_path.to_string_lossy().starts_with(r"\\?\UNC\");
             lock_path.push(".lock");
             let lock = OpenOptions::new()
                 .read(true)
@@ -186,7 +422,7 @@ impl Database {
                 .open(lock_path)
                 .map_err(|error| error.to_string())?;
             drop(project_file);
-            lock
+            (lock, local)
         };
         lock.try_lock()
             .map_err(|error| format!("Cannot exclusively open project: {error}"))?;
@@ -199,18 +435,17 @@ impl Database {
         let journal_mode: String = connection
             .query_row("PRAGMA journal_mode=WAL", [], |row| row.get(0))
             .map_err(|error| error.to_string())?;
-        let synchronous = if journal_mode.eq_ignore_ascii_case("wal") {
-            "NORMAL"
-        } else {
-            "FULL"
-        };
+        let wal = journal_mode.eq_ignore_ascii_case("wal");
+        let synchronous = if wal { "NORMAL" } else { "FULL" };
+        // The size limit shrinks a log left behind by a large import, once it is reused.
         connection
             .execute_batch(&format!(
-                "PRAGMA synchronous={synchronous}; PRAGMA foreign_keys=ON;"
+                "PRAGMA synchronous={synchronous}; PRAGMA foreign_keys=ON; PRAGMA journal_size_limit={WAL_LIMIT};"
             ))
             .map_err(|error| error.to_string())?;
         Ok(Self {
             connection,
+            direct: wal && local,
             _lock: lock,
         })
     }
@@ -263,8 +498,8 @@ impl Database {
         self.transaction_with_snapshots(statements, &Snapshots::new())
     }
 
-    /// Stream once through SQLite's overflow chain, then serve random reads from
-    /// an immutable tempfile. Reopening a BLOB per range repeats that traversal.
+    /// Serve random reads of a saved BLOB as it is now. When it cannot be read in
+    /// place, stream it once into an immutable tempfile.
     pub fn snapshot_blob(
         &self,
         snapshots: &mut Snapshots,
@@ -272,14 +507,25 @@ impl Database {
         column: &str,
         row_id: i64,
     ) -> Result<SnapshotInfo, String> {
-        let mut blob = self
+        let direct = self
             .connection
-            .blob_open("main", table, column, row_id, true)
-            .map_err(|e| e.to_string())?;
-        let mut file = tempfile::tempfile().map_err(|e| e.to_string())?;
-        let length = std::io::copy(&mut blob, &mut file).map_err(|e| e.to_string())?;
+            .path()
+            .filter(|_| self.direct)
+            .and_then(|path| BlobReader::start(path, table, column, row_id).ok());
+        let (source, length) = match direct {
+            Some((reader, length)) => (Source::Blob(reader), length),
+            None => {
+                let mut blob = self
+                    .connection
+                    .blob_open("main", table, column, row_id, true)
+                    .map_err(|e| e.to_string())?;
+                let mut file = tempfile::tempfile().map_err(|e| e.to_string())?;
+                let length = std::io::copy(&mut blob, &mut file).map_err(|e| e.to_string())?;
+                (Source::File(file), length)
+            }
+        };
         let token = uuid::Uuid::new_v4().to_string();
-        snapshots.insert(token.clone(), FileSnapshot { file, length });
+        snapshots.insert(token.clone(), FileSnapshot { source, length });
         Ok(SnapshotInfo {
             token,
             name: format!("{table}.{column}"),
@@ -312,6 +558,14 @@ impl Database {
         statements: Vec<Statement>,
         snapshots: &Snapshots,
     ) -> Result<(), String> {
+        let imported: u64 = statements
+            .iter()
+            .filter_map(|statement| snapshots.get(&statement.blob.as_ref()?.token))
+            .map(|snapshot| snapshot.length)
+            .sum();
+        if imported > WAL_LIMIT {
+            detach_blobs(snapshots);
+        }
         let transaction = self
             .connection
             .transaction()
@@ -339,17 +593,12 @@ impl Database {
                     if blob.len() as u64 != snapshot.length {
                         return Err("BLOB size does not match file snapshot length".into());
                     }
-                    let mut file = &snapshot.file;
-                    file.seek(SeekFrom::Start(0)).map_err(|e| e.to_string())?;
-                    let mut remaining = snapshot.length;
-                    let mut buffer = [0; COPY_BUFFER_LENGTH];
-                    while remaining > 0 {
-                        let count = remaining.min(buffer.len() as u64) as usize;
-                        file.read_exact(&mut buffer[..count])
-                            .map_err(|e| e.to_string())?;
-                        blob.write_all(&buffer[..count])
-                            .map_err(|e| e.to_string())?;
-                        remaining -= count as u64;
+                    let mut offset = 0;
+                    while offset < snapshot.length {
+                        let count = (snapshot.length - offset).min(COPY_BUFFER_LENGTH as u64);
+                        let data = snapshot_read(snapshots, &source.token, offset, count)?;
+                        blob.write_all(&data).map_err(|e| e.to_string())?;
+                        offset += count;
                     }
                     blob.close().map_err(|e| e.to_string())?;
                 }
@@ -358,7 +607,12 @@ impl Database {
         })();
         transaction.authorizer(None::<fn(AuthContext<'_>) -> Authorization>);
         result?;
-        transaction.commit().map_err(|error| error.to_string())
+        transaction.commit().map_err(|error| error.to_string())?;
+        let wal = format!("{}-wal", self.connection.path().unwrap_or_default());
+        if std::fs::metadata(wal).is_ok_and(|file| file.len() > WAL_LIMIT) {
+            detach_blobs(snapshots);
+        }
+        Ok(())
     }
 }
 
@@ -506,41 +760,125 @@ mod tests {
         assert!(snapshot_read(&snapshots, &info.token, 0, 1).is_err());
     }
 
-    #[test]
-    fn blob_snapshot_survives_database_changes_and_releases() {
-        let directory = tempfile::tempdir().unwrap();
-        let mut database = Database::open(&directory.path().join("project.db"), true).unwrap();
-        let bytes: Vec<u8> = (0..COPY_BUFFER_LENGTH * 3 + 7)
-            .map(|i| (i % 251) as u8)
-            .collect();
+    /// A project whose first asset is `bytes`.
+    fn with_asset(path: &Path, bytes: &[u8]) -> Database {
+        let mut database = Database::open(path, true).unwrap();
         database
             .transaction(vec![
-                statement("CREATE TABLE items(data BLOB)", vec![]),
                 statement(
-                    "INSERT INTO items VALUES(?)",
-                    vec![json!({"blob": STANDARD.encode(&bytes)})],
+                    "CREATE TABLE assets (id TEXT PRIMARY KEY, data BLOB)",
+                    vec![],
+                ),
+                statement(
+                    "INSERT INTO assets VALUES('plan', ?)",
+                    vec![json!({"blob": STANDARD.encode(bytes)})],
                 ),
             ])
             .unwrap();
-        let mut snapshots = Snapshots::new();
-        let snapshot = database
-            .snapshot_blob(&mut snapshots, "items", "data", 1)
-            .unwrap();
         database
-            .transaction(vec![statement("DELETE FROM items", vec![])])
+    }
+
+    fn pattern(length: usize) -> Vec<u8> {
+        (0..length).map(|i| (i * 7 % 251) as u8).collect()
+    }
+
+    fn is_blob(snapshots: &Snapshots, token: &str) -> bool {
+        matches!(snapshots[token].source, Source::Blob(_))
+    }
+
+    #[test]
+    fn blob_snapshot_survives_database_changes_and_releases() {
+        for direct in [true, false] {
+            let directory = tempfile::tempdir().unwrap();
+            let path = directory.path().join("project.db");
+            let bytes = pattern(MAX_CHUNK_LENGTH as usize * 3 + 7);
+            let mut database = with_asset(&path, &bytes);
+            database.direct &= direct;
+            let mut snapshots = Snapshots::new();
+            let info = database
+                .snapshot_blob(&mut snapshots, "assets", "data", 1)
+                .unwrap();
+            assert_eq!(info.length, bytes.len() as u64);
+            assert_eq!(is_blob(&snapshots, &info.token), direct);
+            let check = |snapshots: &Snapshots| {
+                // The end comes first, as PDFium reads it.
+                for (offset, length) in [
+                    (bytes.len() - 9, 9),
+                    (65530, 20),
+                    (0, MAX_CHUNK_LENGTH as usize),
+                    (bytes.len(), 0),
+                ] {
+                    assert_eq!(
+                        snapshot_read(snapshots, &info.token, offset as u64, length as u64)
+                            .unwrap(),
+                        bytes[offset..offset + length]
+                    );
+                }
+                assert!(snapshot_read(snapshots, &info.token, info.length, 1).is_err());
+            };
+            for change in [
+                "UPDATE assets SET data=zeroblob(length(data))",
+                "INSERT OR REPLACE INTO assets VALUES('plan', zeroblob(9000))",
+                "DELETE FROM assets",
+                "INSERT INTO assets VALUES('other', zeroblob(4000000))",
+                "DROP TABLE assets",
+            ] {
+                database
+                    .transaction_with_snapshots(vec![statement(change, vec![])], &snapshots)
+                    .unwrap();
+                check(&snapshots);
+            }
+            assert!(
+                database
+                    .snapshot_blob(&mut snapshots, "assets", "data", 1)
+                    .is_err()
+            );
+            // Closing leaves one unlocked file, with no reader holding back the log.
+            snapshots.clear();
+            assert!(snapshot_read(&snapshots, &info.token, 0, 1).is_err());
+            drop(database);
+            assert!(!wal_path(&path).exists());
+            std::fs::rename(&path, directory.path().join("moved.db")).unwrap();
+        }
+    }
+
+    #[test]
+    fn open_blob_snapshots_do_not_hold_back_a_large_log() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("project.db");
+        let bytes = pattern(MAX_CHUNK_LENGTH as usize * 2 + 7);
+        let mut database = with_asset(&path, &bytes);
+        let mut snapshots = Snapshots::new();
+        let info = database
+            .snapshot_blob(&mut snapshots, "assets", "data", 1)
             .unwrap();
-        drop(database);
-        assert_eq!(snapshot.length, bytes.len() as u64);
-        assert_eq!(
-            snapshot_read(&snapshots, &snapshot.token, 65530, 20).unwrap(),
-            bytes[65530..65550]
+        let mut import = |sql: &str| {
+            database
+                .transaction_with_snapshots(vec![statement(sql, vec![])], &snapshots)
+                .unwrap();
+            std::fs::metadata(wal_path(&path)).unwrap().len()
+        };
+        import("DELETE FROM assets");
+        assert!(
+            import("INSERT INTO assets VALUES('large', randomblob(40 * 1024 * 1024))") > WAL_LIMIT
         );
-        assert_eq!(
-            snapshot_read(&snapshots, &snapshot.token, 0, snapshot.length).unwrap(),
-            bytes
-        );
-        snapshots.remove(&snapshot.token);
-        assert!(snapshot_read(&snapshots, &snapshot.token, 0, 1).is_err());
+        // The reader lets go on its own thread, then the next edits reuse the log.
+        let start = std::time::Instant::now();
+        while import("PRAGMA user_version=2") > WAL_LIMIT {
+            assert!(start.elapsed().as_secs() < 30, "The log was never reused");
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        let read: Vec<u8> = [
+            (0, MAX_CHUNK_LENGTH),
+            (MAX_CHUNK_LENGTH, MAX_CHUNK_LENGTH),
+            (MAX_CHUNK_LENGTH * 2, 7),
+        ]
+        .into_iter()
+        .flat_map(|(offset, length)| {
+            snapshot_read(&snapshots, &info.token, offset, length).unwrap()
+        })
+        .collect();
+        assert_eq!(read, bytes);
     }
 
     #[test]

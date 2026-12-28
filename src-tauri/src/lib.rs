@@ -42,8 +42,9 @@ fn database_open(state: State<Shared>, path: String, create: bool) -> Result<(),
 #[tauri::command]
 fn database_close(state: State<Shared>) {
     let mut s = state.lock().unwrap();
-    s.database = None;
+    // Snapshots read the project file; release them before its last checkpoint.
     s.snapshots.clear();
+    s.database = None;
 }
 #[tauri::command]
 fn database_backup(state: State<Shared>, path: Option<String>) -> Result<String, String> {
@@ -125,15 +126,25 @@ fn database_read_blob(
 fn file_snapshot_open(state: State<Shared>, path: String) -> Result<storage::SnapshotInfo, String> {
     storage::snapshot_open(&mut state.lock().unwrap().snapshots, Path::new(&path))
 }
+/// Runs outside the storage thread, so edits do not queue behind PDF reads.
 #[tauri::command]
-fn file_snapshot_read(
-    state: State<Shared>,
+async fn file_snapshot_read(
+    app: tauri::AppHandle,
     token: String,
     offset: u64,
     length: u64,
 ) -> Result<tauri::ipc::Response, String> {
-    storage::snapshot_read(&state.lock().unwrap().snapshots, &token, offset, length)
-        .map(tauri::ipc::Response::new)
+    tauri::async_runtime::spawn_blocking(move || {
+        let reply = storage::snapshot_request(
+            &app.state::<Shared>().lock().unwrap().snapshots,
+            &token,
+            offset,
+            length,
+        )?;
+        storage::snapshot_reply(reply).map(tauri::ipc::Response::new)
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 #[tauri::command]
 fn file_snapshot_release(state: State<Shared>, token: String) {
@@ -413,7 +424,7 @@ fn should_show_startup_dialog(has_data_dir_override: bool, is_ci: bool) -> bool 
 // invoke at dispatch instead, before argument decoding or any scheduling.
 fn is_storage(command: &str) -> bool {
     command.starts_with("database_")
-        || command.starts_with("file_snapshot_")
+        || (command.starts_with("file_snapshot_") && command != "file_snapshot_read")
         || command == "cache_activate"
 }
 
@@ -435,7 +446,6 @@ impl<R: tauri::Runtime> StorageThread<R> {
                 database_snapshot_blob,
                 database_read_blob,
                 file_snapshot_open,
-                file_snapshot_read,
                 file_snapshot_release,
                 cache_activate
             ];
@@ -495,6 +505,7 @@ pub fn run() {
                 return enqueue_storage(invoke);
             }
             let handle: fn(tauri::ipc::Invoke) -> bool = tauri::generate_handler![
+                file_snapshot_read,
                 app_data_read,
                 app_data_write,
                 app_data_export,
