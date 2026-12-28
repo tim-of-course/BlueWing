@@ -63,7 +63,8 @@ export function wireMessage(message: Message) {
       : {}),
   };
 }
-type MessagingChange = 'bind' | 'message' | 'status' | 'activity';
+/** 'load' fills a conversation that was bound before its messages arrived. */
+type MessagingChange = 'bind' | 'load' | 'message' | 'status' | 'activity';
 export interface MessagingStorage {
   readImage?(path: string): Promise<string>;
   unreadablePaths?(paths: string[]): Promise<string[]>;
@@ -79,6 +80,10 @@ export interface MessageWait {
   waitToken: string;
   messages: Message[];
 }
+const conversationError = (error: unknown) =>
+  `Could not load Wingman conversation: ${error instanceof Error ? error.message : String(error)}`;
+const historyError = (error: unknown) =>
+  `Could not load Wingman activity: ${String(error)}`;
 export class Messaging {
   private projectId: string | null = null;
   private messages: Message[] = [];
@@ -168,6 +173,10 @@ export class Messaging {
       await Promise.all(this.activityWrites.values());
   }
   private loadError: string | null = null;
+  private loading = false;
+  private abandonLoad = () => {
+    /* Nothing is loading. */
+  };
   private paused = false;
   private resumes = 0;
   private queue: Promise<unknown> = Promise.resolve();
@@ -240,6 +249,7 @@ export class Messaging {
       projectId: this.projectId,
       paused: this.paused,
       waiting: this.waiters.size > 0,
+      loading: this.loading,
       loadError: this.loadError,
       activityError: this.activityError,
     };
@@ -298,13 +308,14 @@ export class Messaging {
     return result;
   }
   bind(projectId: string | null): Promise<void> {
+    this.abandonLoad();
     return this.schedule(async () => {
       let messages: Message[] = [];
       let loadError: string | null = null;
       try {
         if (projectId !== null) messages = await this.storage.read(projectId);
       } catch (error) {
-        loadError = `Could not load Wingman conversation: ${error instanceof Error ? error.message : String(error)}`;
+        loadError = conversationError(error);
       }
       const history = {
         entries: [] as WingmanActivity[],
@@ -323,13 +334,14 @@ export class Messaging {
           activityError = null;
         } catch (error) {
           history.entries = [];
-          activityError = `Could not load Wingman activity: ${String(error)}`;
+          activityError = historyError(error);
         }
       } while (this.activityWrites.has(projectId));
       // Commands finishing during these reads still see the outgoing project.
       this.history = history;
       this.activityError = activityError;
       this.loadError = loadError;
+      this.loading = false;
       this.projectId = projectId;
       this.imageReads = new Map();
       this.messages = messages;
@@ -337,6 +349,57 @@ export class Messaging {
       this.waiters.clear();
       this.publish('bind');
     });
+  }
+  /** Bind now and fill the conversation in when storage answers, so a slow or
+   * failed chat never holds up its project. Sends queue behind the load. The
+   * next bind abandons it, and nothing it reads later is kept. */
+  bindEarly(projectId: string): Promise<void> {
+    this.abandonLoad();
+    const abandoned = new Promise<null>((resolve) => {
+      this.abandonLoad = () => {
+        resolve(null);
+      };
+    });
+    return this.schedule(async () => {
+      this.history = { entries: [], replyIds: [] };
+      this.activityError = null;
+      this.loadError = null;
+      this.loading = true;
+      this.projectId = projectId;
+      this.imageReads = new Map();
+      this.messages = [];
+      this.paused = false;
+      this.conversationToken = crypto.randomUUID();
+      this.waiters.clear();
+      this.publish('bind');
+      const results = await Promise.race([
+        abandoned,
+        Promise.allSettled([
+          this.storage.read(projectId),
+          this.storage.readActivity(projectId),
+        ]),
+      ]);
+      if (!results) return;
+      const [messages, activity] = results;
+      if (messages.status === 'fulfilled') this.messages = messages.value;
+      else this.loadError = conversationError(messages.reason);
+      if (activity.status === 'rejected')
+        this.activityError = historyError(activity.reason);
+      const live = this.history.entries;
+      // Work shown while loading belongs after the messages that just arrived.
+      for (const entry of live) entry.afterMessageId = this.lastMessageId;
+      const replyIds = this.messages
+        .filter((message) => message.sender === 'agent')
+        .map((message) => message.id);
+      const saved = activity.status === 'fulfilled' ? activity.value : [];
+      this.history = { entries: [...saved, ...live], replyIds };
+      this.loading = false;
+      this.publish('load');
+    });
+  }
+  /** Resolves once the current load and any sends before it have finished. */
+  async settled(): Promise<void> {
+    await this.queue;
   }
   setPaused(paused: boolean): void {
     if (this.paused === paused) return;
@@ -448,7 +511,8 @@ export class Messaging {
     const copies = structuredClone(attachments);
     const savedViews = structuredClone(views);
     return this.schedule(async () => {
-      if (!projectId || projectId !== this.projectId)
+      // An abandoned load leaves nothing to number the message after.
+      if (!projectId || projectId !== this.projectId || this.loading)
         throw new Error('Open a project before sending a message');
       if (this.loadError) throw new Error(this.loadError);
       if (savedViews.some((view) => view.projectId !== projectId))

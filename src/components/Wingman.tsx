@@ -112,14 +112,13 @@ export default function Wingman(props: Props) {
     messaging.subscribe((change) => {
       setConversation(messaging.status());
       if (change === 'status') return;
-      if (change === 'bind' || change === 'activity')
-        setEntries(messaging.activity);
+      const replaced = change === 'bind' || change === 'load';
+      if (replaced || change === 'activity') setEntries(messaging.activity);
       if (change === 'activity') return;
       const incoming = messaging.snapshot(
-        change === 'bind' ? 0 : messageCursor,
+        replaced ? 0 : messageCursor,
       ).messages;
-      messageCursor =
-        incoming.at(-1)?.id ?? (change === 'bind' ? 0 : messageCursor);
+      messageCursor = incoming.at(-1)?.id ?? (replaced ? 0 : messageCursor);
       // Measure before the new rows change the height of the log.
       const distanceFromBottom = transcript
         ? transcript.scrollHeight -
@@ -127,13 +126,16 @@ export default function Wingman(props: Props) {
           transcript.clientHeight
         : 0;
       followMessages =
-        change === 'bind' ||
+        replaced ||
         distanceFromBottom <= 4 ||
         incoming.some((message) => message.sender === 'user');
       if (change === 'bind') {
         // The conversation rebinds whenever the project opens, closes or switches.
         setPeeking(false);
         setVisual(null);
+      }
+      if (replaced) {
+        // Messages saved before opening are not new.
         setLastRead(messageCursor);
         setMessages(incoming);
       } else setMessages((previous) => [...previous, ...incoming]);
@@ -238,6 +240,7 @@ export default function Wingman(props: Props) {
   );
   const activity = createMemo(
     () => {
+      if (conversation().loading) return 'Loading';
       if (conversation().paused) return 'Paused';
       if (conversation().waiting) return 'Waiting for you';
       if (controller.cliExecuting() || turns().has(0)) return 'Working';
@@ -254,6 +257,8 @@ export default function Wingman(props: Props) {
   );
   function activityTitle() {
     switch (activity()) {
+      case 'Loading':
+        return 'Loading this conversation';
       case 'Not connected':
         return 'No AI has connected to this project yet';
       case 'Working':
@@ -523,6 +528,7 @@ export default function Wingman(props: Props) {
               <button
                 type="button"
                 class="wingman-icon"
+                disabled={conversation().loading}
                 aria-label={conversation().paused ? 'Resume AI' : 'Pause AI'}
                 title={
                   conversation().paused
@@ -673,11 +679,15 @@ export default function Wingman(props: Props) {
                 aria-label="Messages"
                 aria-live="polite"
               >
+                <Show when={conversation().loading}>
+                  <p class="wingman-empty">Loading messages…</p>
+                </Show>
                 <Show
                   when={
-                    props.cloud
+                    !conversation().loading &&
+                    (props.cloud
                       ? !replyIds().length
-                      : !messages().length && !entries().length
+                      : !messages().length && !entries().length)
                   }
                 >
                   <div class="wingman-empty">

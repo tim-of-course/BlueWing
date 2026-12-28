@@ -16,12 +16,15 @@ interface Delivery {
 export class Conversation implements MessagingStorage {
   private messaging: Messaging | undefined;
   private tail = Promise.resolve();
+  private reads = 0;
   bind(messaging: Messaging) {
     this.messaging = messaging;
   }
   async read(projectId: string) {
+    const read = ++this.reads;
     const delivery = await api<Delivery>('projects/' + projectId + '/messages');
-    this.messaging?.setPaused(delivery.paused);
+    // A slow answer for an earlier project must not pause this one.
+    if (read === this.reads) this.messaging?.setPaused(delivery.paused);
     return delivery.messages;
   }
   refresh() {
@@ -30,6 +33,7 @@ export class Conversation implements MessagingStorage {
     if (!project) return Promise.resolve();
     this.tail = this.tail
       .then(async () => {
+        await messaging.settled();
         let after = messaging.lastMessageId;
         while (messaging.status().projectId === project) {
           const value = await api<Delivery>(

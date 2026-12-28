@@ -1133,6 +1133,9 @@ export class Application {
             const path = payload.path as string;
             await this.storage.open(path, request.name === 'project.create');
             try {
+              // A hosted project's path is its ID, so its chat loads beside it.
+              if (this.cloud && request.name === 'project.open')
+                void this.messaging.bindEarly(path);
               const project =
                 request.name === 'project.create'
                   ? createProject(
@@ -1153,7 +1156,9 @@ export class Application {
                   : [];
               if (request.name === 'project.create')
                 await this.storage.initialize(project);
-              await this.messaging.bind(project.id);
+              if (!this.cloud) await this.messaging.bind(project.id);
+              else if (request.name === 'project.create')
+                void this.messaging.bindEarly(project.id);
               this.attach(project, branches);
               this.projectPath = path;
               if (!this.native && !this.cloud) {
@@ -1166,6 +1171,7 @@ export class Application {
               }
               data = project;
             } catch (error) {
+              if (this.cloud) await this.messaging.bind(null);
               await this.storage.close();
               throw error;
             }

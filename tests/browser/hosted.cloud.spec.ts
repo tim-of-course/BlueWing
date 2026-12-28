@@ -1095,3 +1095,122 @@ test('socket handshakes alone do not reset failed sync backoff', async ({
   await live.click();
   await page.getByRole('button', { name: 'Sign out' }).click();
 });
+
+test('projects open before a slow or failed chat and never show another conversation', async ({
+  page,
+  baseURL,
+}) => {
+  const key = String(baseURL).startsWith('https:')
+    ? 'output/test-owner.txt'
+    : 'output/local-owner.txt';
+  await page.goto('/');
+  await page
+    .getByLabel('Personal access key')
+    .fill((await readFile(key, 'utf8')).trim());
+  await page.getByRole('button', { name: 'Sign in' }).click();
+  await expect(
+    page.getByRole('button', { name: 'Create project', exact: true }),
+  ).toBeVisible();
+  const tag = crypto.randomUUID().slice(0, 6);
+  const [first, second] = await page.evaluate(async (tag) => {
+    const post = async (path: string, body: unknown) => {
+      const response = await fetch('/api/projects' + path, {
+        method: 'POST',
+        headers: { 'x-bluewing-api': '1', 'content-type': 'application/json' },
+        body: JSON.stringify(body),
+      });
+      if (!response.ok) throw new Error(await response.text());
+    };
+    const projects = ['Alpha ', 'Beta '].map((name) => ({
+      id: crypto.randomUUID(),
+      name: name + tag,
+    }));
+    for (const { id, name } of projects) {
+      await post('', { id, name });
+      await post('/' + id + '/messages', {
+        id: 1,
+        operationId: crypto.randomUUID(),
+        text: 'Question for ' + name,
+      });
+    }
+    await post('/' + String(projects[0]?.id) + '/pause', { paused: true });
+    return projects;
+  }, tag);
+  if (!first || !second) throw new Error('Expected two projects');
+  const chat = (id: string) => new RegExp('/api/projects/' + id + '/messages$');
+  const live = page.getByRole('button', { name: 'Cloud · Live' });
+  const title = page.locator('.project-title');
+  const log = page.getByRole('log', { name: 'Messages' });
+  const composer = page.getByLabel('Message', { exact: true });
+  const switchTo = async (name: string) => {
+    await live.click();
+    await page
+      .locator('.cloud-list .cloud-row')
+      .filter({ hasText: name })
+      .getByRole('button', { name: 'Open', exact: true })
+      .click();
+    await expect(title).toHaveText(name);
+  };
+
+  // Hold Alpha's chat. The project and its live connection still open.
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  await page.route(
+    chat(first.id),
+    async (route) => {
+      const response = await route.fetch();
+      await held;
+      await route.fulfill({ response });
+    },
+    { times: 1 },
+  );
+  await page.goto('/?project=' + first.id);
+  await expect(title).toHaveText(first.name);
+  await expect(live).toBeVisible();
+  await openPanel(page, 'Wingman');
+  await expect(log).toHaveText('Loading messages…');
+  await expect(page.getByRole('button', { name: 'Pause AI' })).toBeDisabled();
+
+  // Alpha answers, paused, only after Beta is open.
+  await switchTo(second.name);
+  await expect(log).toContainText('Question for ' + second.name);
+  const late = page.waitForResponse(chat(first.id));
+  release();
+  await (await late).finished();
+  await composer.fill('Follow up');
+  await composer.press('Enter');
+  await expect(log).toContainText('Follow up');
+  await expect(composer).toHaveValue('');
+  await expect(log).not.toContainText(first.name);
+  await expect(page.getByRole('button', { name: 'Pause AI' })).toBeEnabled();
+
+  // A failed chat keeps the project open and explains itself in the panel.
+  await page.route(
+    chat(first.id),
+    (route) => route.fulfill({ status: 503, json: { error: 'Chat offline' } }),
+    { times: 1 },
+  );
+  await switchTo(first.name);
+  await openPanel(page, 'Wingman');
+  const problem = page.getByRole('alert').filter({
+    hasText: 'Could not load Wingman conversation: Chat offline',
+  });
+  await expect(problem).toBeVisible();
+  await expect(live).toBeVisible();
+  await composer.fill('Keep this');
+  await composer.press('Enter');
+  await expect(problem).toBeVisible();
+  await expect(composer).toHaveValue('Keep this');
+  await composer.fill('');
+
+  // A normal load restores the pause and the saved message.
+  await page.reload();
+  await expect(title).toHaveText(first.name);
+  await openPanel(page, 'Wingman');
+  await expect(log).toContainText('Question for ' + first.name);
+  await expect(page.getByRole('button', { name: 'Resume AI' })).toBeEnabled();
+  await live.click();
+  await page.getByRole('button', { name: 'Sign out' }).click();
+});
