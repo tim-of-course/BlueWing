@@ -9,14 +9,15 @@ export default function ModalForm(props: {
   opener: HTMLElement | undefined;
   busy: boolean;
   onClose: () => void;
-  onShow?: () => void;
+  onShow?: (dialog: HTMLDialogElement) => undefined | (() => void);
 }) {
   let dialog: HTMLDialogElement | undefined;
   onSettled(() => {
     const opener = props.opener;
     dialog?.showModal();
-    props.onShow?.();
+    const cleanup = dialog && props.onShow?.(dialog);
     return () => {
+      cleanup?.();
       dialog?.close();
       opener?.focus({ preventScroll: true });
     };

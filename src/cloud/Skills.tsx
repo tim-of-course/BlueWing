@@ -41,11 +41,6 @@ export default function Skills(props: { owner: boolean }) {
   });
   return (
     <>
-      <p>
-        Skills hold your organization’s scopes, standards and preferences.
-        Connected agents read them before takeoff work.{' '}
-        {props.owner ? '' : 'Only owners can change them.'}
-      </p>
       <Show when={error()}>
         <div role="alert" class="cloud-error">
           {error()}
@@ -56,6 +51,12 @@ export default function Skills(props: { owner: boolean }) {
         keyed
         fallback={
           <>
+            <h3>Organization skills</h3>
+            <p>
+              Connected agents read these instructions before a takeoff. Use
+              them for scope, estimating rules and handoff requirements.{' '}
+              {props.owner ? '' : 'Only owners can change skills.'}
+            </p>
             <Show when={props.owner}>
               <div class="cloud-row cloud-copy-actions">
                 <input
@@ -82,6 +83,7 @@ export default function Skills(props: { owner: boolean }) {
                 />
                 <button
                   type="button"
+                  class="primary"
                   disabled={busy()}
                   onClick={() => {
                     setError('');
@@ -108,7 +110,7 @@ export default function Skills(props: { owner: boolean }) {
               when={skills()?.length}
               fallback={
                 <small role="status">
-                  {skills() ? 'No skills yet.' : 'Loading skills…'}
+                  {skills() ? 'No organization skills yet.' : 'Loading skills…'}
                 </small>
               }
             >
@@ -120,47 +122,49 @@ export default function Skills(props: { owner: boolean }) {
                         <strong>{skill.name}</strong>
                         <small>{skill.description}</small>
                       </div>
-                      <button
-                        type="button"
-                        disabled={busy()}
-                        aria-label={
-                          (props.owner ? 'Edit ' : 'View ') + skill.name
-                        }
-                        onClick={() => {
-                          run(() => load(skill.name));
-                        }}
-                      >
-                        {props.owner ? 'Edit' : 'View'}
-                      </button>
-                      <Show when={props.owner}>
+                      <div class="cloud-actions">
                         <button
                           type="button"
-                          class="danger"
                           disabled={busy()}
                           aria-label={
-                            (confirm() === skill.name
-                              ? 'Confirm delete '
-                              : 'Delete ') + skill.name
+                            (props.owner ? 'Edit ' : 'View ') + skill.name
                           }
                           onClick={() => {
-                            if (confirm() !== skill.name) {
-                              setConfirm(skill.name);
-                              return;
-                            }
-                            run(async () => {
-                              setConfirm('');
-                              await api(
-                                `skills/${skill.name}?revision=${String(skill.revision)}`,
-                                'DELETE',
-                              ).finally(refresh);
-                            });
+                            run(() => load(skill.name));
                           }}
                         >
-                          {confirm() === skill.name
-                            ? 'Confirm delete'
-                            : 'Delete'}
+                          {props.owner ? 'Edit' : 'View'}
                         </button>
-                      </Show>
+                        <Show when={props.owner}>
+                          <button
+                            type="button"
+                            class="danger"
+                            disabled={busy()}
+                            aria-label={
+                              (confirm() === skill.name
+                                ? 'Confirm delete '
+                                : 'Delete ') + skill.name
+                            }
+                            onClick={() => {
+                              if (confirm() !== skill.name) {
+                                setConfirm(skill.name);
+                                return;
+                              }
+                              run(async () => {
+                                setConfirm('');
+                                await api(
+                                  `skills/${skill.name}?revision=${String(skill.revision)}`,
+                                  'DELETE',
+                                ).finally(refresh);
+                              });
+                            }}
+                          >
+                            {confirm() === skill.name
+                              ? 'Confirm delete'
+                              : 'Delete'}
+                          </button>
+                        </Show>
+                      </div>
                     </div>
                   )}
                 </For>
@@ -175,6 +179,13 @@ export default function Skills(props: { owner: boolean }) {
           const [content, setContent] = createSignal(skill.content);
           return (
             <div class="skill-editor">
+              <h3>
+                {!props.owner
+                  ? 'Skill details'
+                  : skill.revision
+                    ? 'Edit skill'
+                    : 'New skill'}
+              </h3>
               <label>
                 Name
                 <input
@@ -185,18 +196,32 @@ export default function Skills(props: { owner: boolean }) {
                   onInput={(e) => setName(e.currentTarget.value)}
                 />
               </label>
+              <Show when={props.owner && !skill.revision}>
+                <small>
+                  Use lowercase letters, numbers and hyphens. The name is fixed
+                  after saving.
+                </small>
+              </Show>
               <label>
                 When agents should use it
-                <input
+                <textarea
+                  rows={3}
                   value={description()}
                   readonly={busy() || !props.owner}
                   maxlength={skillLimits.description}
-                  onInput={(e) => setDescription(e.currentTarget.value)}
+                  onInput={(e) => {
+                    const field = e.currentTarget;
+                    // SKILL.md stores its description on one line.
+                    if (field.value.includes('\n'))
+                      field.value = field.value.replaceAll('\n', ' ');
+                    setDescription(field.value);
+                  }}
                 />
               </label>
               <label>
                 Instructions
                 <textarea
+                  class="skill-instructions"
                   rows={12}
                   value={content()}
                   readonly={busy() || !props.owner}
@@ -204,7 +229,7 @@ export default function Skills(props: { owner: boolean }) {
                   onInput={(e) => setContent(e.currentTarget.value)}
                 />
               </label>
-              <div class="cloud-row">
+              <div class="cloud-actions">
                 <button
                   type="button"
                   disabled={busy()}

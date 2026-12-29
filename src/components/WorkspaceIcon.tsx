@@ -7,6 +7,7 @@ const paths = {
   wingman:
     'M5 4h14a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2h-8l-6 4v-4a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2Z M7 9h10M7 13h6',
   sheets: 'M12 2 2 7l10 5 10-5z M2 12l10 5 10-5M2 17l10 5 10-5',
+  team: 'M12 8a4 4 0 1 1-8 0 4 4 0 1 1 8 0ZM2 20v-2a4 4 0 0 1 4-4h4a4 4 0 0 1 4 4v2m2-16a4 4 0 0 1 0 8m2 2a4 4 0 0 1 4 4v2',
   settings:
     'M3 6h4m4 0h10M3 12h10m4 0h4M3 18h4m4 0h10M7 4h4v4H7zM13 10h4v4h-4zM7 16h4v4H7z',
   down: 'm6 9 6 6 6-6',

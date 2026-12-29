@@ -1,4 +1,5 @@
 import {
+  createEffect,
   createSignal,
   For,
   onCleanup,
@@ -13,6 +14,7 @@ import { Application } from '../app/application';
 import type { WorkspaceController } from '../app/contracts';
 import Icon from '../components/WorkspaceIcon';
 import ModalForm from '../components/ModalForm';
+import { trackPhoneViewport } from '../components/phone-viewport';
 import { api, bindMember, CloudError, retry } from './api';
 import { transfer } from './portable';
 import { CloudStorage, type Panel } from './storage';
@@ -158,7 +160,10 @@ function formatBytes(count: number) {
     }) + (scale === 30 ? ' GiB' : scale === 20 ? ' MiB' : ' KiB')
   );
 }
-function StorageDetails(props: { refresh: () => Promise<unknown> }) {
+function StorageDetails(props: {
+  storage: Directory['storage'];
+  refresh: () => Promise<unknown>;
+}) {
   const [report, setReport] = createSignal<StorageReport>();
   const [pending, setPending] = createSignal(false);
   const [confirm, setConfirm] = createSignal('');
@@ -187,7 +192,10 @@ function StorageDetails(props: { refresh: () => Promise<unknown> }) {
         if (e.currentTarget.open) void update();
       }}
     >
-      <summary>Storage details</summary>
+      <summary>
+        Storage details · {formatBytes(props.storage.bytes)} of{' '}
+        {formatBytes(props.storage.limit)}
+      </summary>
       <Show when={pending()}>
         <small role="status">Updating storage…</small>
       </Show>
@@ -257,6 +265,13 @@ function StorageDetails(props: { refresh: () => Promise<unknown> }) {
     </details>
   );
 }
+const sections = [
+  { key: 'projects', label: 'Projects', icon: 'open' },
+  { key: 'agents', label: 'Agents', icon: 'wingman' },
+  { key: 'skills', label: 'Skills', icon: 'handoff' },
+  { key: 'team', label: 'Team', icon: 'team' },
+] as const;
+
 function CloudMenu(props: {
   store: CloudStorage;
   controller: WorkspaceController;
@@ -278,12 +293,25 @@ function CloudMenu(props: {
   const [teamKey, setTeamKey] = createSignal(false);
   const [usage, setUsage] = createSignal<ComputeReport | null>(null);
   const [confirm, setConfirm] = createSignal('');
+  const [emailMember, setEmailMember] = createSignal('');
+  const [addingMember, setAddingMember] = createSignal(false);
   let button: HTMLButtonElement | undefined;
+  let content: HTMLDivElement | undefined;
   let filePicker: HTMLInputElement | undefined;
   const user = () => account().user;
   const endpoint = location.origin + '/mcp';
   const projectId = () => props.controller.project()?.id;
   const active = () => account().projects.find((p) => p.id === projectId());
+  createEffect(
+    () => [section(), secret()],
+    ([panel, key]) => {
+      if (panel && content) {
+        content.scrollTop = 0;
+        if (key) content.querySelector<HTMLElement>('#issued-key')?.focus();
+      }
+    },
+    { name: 'settings.showSection' },
+  );
   const refresh = async () => setAccount(await cloud.list());
   const run = (action: () => Promise<unknown>) => {
     if (busy()) return;
@@ -303,6 +331,7 @@ function CloudMenu(props: {
     });
   };
   const open = (next: Panel | null) => {
+    if (next === section()) return;
     setUsage(null);
     setSection(next);
     setError('');
@@ -310,6 +339,8 @@ function CloudMenu(props: {
     setSecret('');
     setLookup('');
     setConfirm('');
+    setEmailMember('');
+    setAddingMember(false);
     setScope(projectId() ?? '');
     setTeamKey(false);
     if (next) run(refresh);
@@ -407,7 +438,7 @@ function CloudMenu(props: {
           class="settings-trigger"
           aria-label="Settings"
           aria-haspopup="dialog"
-          title="Settings for projects, agents and team access"
+          title="Workspace settings"
           onClick={() => {
             open('projects');
           }}
@@ -423,82 +454,100 @@ function CloudMenu(props: {
             opener={button}
             label="Workspace settings"
             busy={busy()}
+            onShow={(dialog) =>
+              trackPhoneViewport(dialog, () => {
+                const field = document.activeElement;
+                if (field && content?.contains(field))
+                  field.scrollIntoView({ block: 'nearest' });
+              })
+            }
             onClose={() => {
               open(null);
             }}
           >
-            <div class="cloud-row">
-              <div>
-                <h2>Workspace settings</h2>
-                <small>
-                  {user().orgName} · {user().name} · {user().role}
-                </small>
-              </div>
+            <div class="cloud-title">
+              <h2>
+                <Icon name="gear" size={21} />
+                Workspace settings
+              </h2>
               <button
                 type="button"
+                aria-label="Close"
+                title="Close"
                 onClick={() => {
                   open(null);
                 }}
                 disabled={busy()}
               >
-                Close
+                <Icon name="close" size={20} />
               </button>
             </div>
             <nav aria-label="Settings sections">
-              <For each={['projects', 'agents', 'skills', 'team'] as const}>
-                {(key) => (
+              <For each={sections}>
+                {(item) => (
                   <button
                     type="button"
-                    class={section() === key ? 'active' : ''}
-                    disabled={busy()}
+                    aria-current={section() === item.key ? 'true' : undefined}
+                    aria-controls="settings-content"
+                    id={'settings-' + item.key}
+                    disabled={busy() && section() !== item.key}
                     onClick={() => {
-                      open(key);
+                      open(item.key);
                     }}
                   >
-                    {key[0]?.toUpperCase()}
-                    {key.slice(1)}
+                    <Icon name={item.icon} />
+                    {item.label}
                   </button>
                 )}
               </For>
             </nav>
-            <Show when={secret()}>
-              <div class="cloud-reveal">
-                <label for="issued-key">
-                  Copy this private key now. It is shown once.
-                </label>
-                <div class="cloud-row">
-                  <input
-                    id="issued-key"
-                    readonly
-                    value={secret()}
-                    onFocus={(e) => {
-                      e.currentTarget.select();
-                    }}
-                  />
-                  <button
-                    type="button"
-                    onClick={() => {
-                      copy(secret());
-                    }}
-                  >
-                    Copy
-                  </button>
-                  <button type="button" onClick={() => setSecret('')}>
-                    Hide
-                  </button>
-                </div>
-              </div>
-            </Show>
             <Show when={error()}>
               <div role="alert" class="cloud-error">
                 {error()}
               </div>
             </Show>
             <Show when={note()}>
-              <span role="status">{note()}</span>
+              <div role="status">{note()}</div>
             </Show>
-            <div class="cloud-content">
+            <div
+              class="cloud-content"
+              ref={content}
+              id="settings-content"
+              role="region"
+              aria-labelledby={'settings-' + (section() ?? '')}
+            >
+              <Show when={secret()}>
+                <div class="cloud-reveal">
+                  <label for="issued-key">
+                    Copy this private key now. It is shown once.
+                  </label>
+                  <div class="cloud-row">
+                    <textarea
+                      id="issued-key"
+                      rows={2}
+                      spellcheck="false"
+                      readonly
+                      value={secret()}
+                      onFocus={(e) => {
+                        e.currentTarget.select();
+                      }}
+                    />
+                    <button
+                      type="button"
+                      onClick={() => {
+                        copy(secret());
+                      }}
+                    >
+                      Copy
+                    </button>
+                    <button type="button" onClick={() => setSecret('')}>
+                      Hide
+                    </button>
+                  </div>
+                </div>
+              </Show>
               <Show when={section() === 'projects'}>
+                <h3>Shared projects</h3>
                 <div class="cloud-row">
                   <input
                     placeholder="Find a project"
@@ -516,11 +565,25 @@ function CloudMenu(props: {
                     Refresh
                   </button>
                 </div>
-                <details
-                  class="cloud-project-files"
-                  open={!window.matchMedia(reviewScreen).matches}
-                >
+                <details open={!window.matchMedia(reviewScreen).matches}>
                   <summary>Project files and history</summary>
+                  <Show
+                    when={active()}
+                    fallback={
+                      <small>
+                        {user().role === 'viewer'
+                          ? 'Open a project to download it.'
+                          : 'Open a project to download it or make a copy.'}
+                      </small>
+                    }
+                  >
+                    {(project) => (
+                      <small>
+                        Open project · <strong>{project().name}</strong> ·
+                        Revision {project().revision}
+                      </small>
+                    )}
+                  </Show>
                   <div class="cloud-row cloud-copy-actions">
                     <input
                       type="file"
@@ -577,9 +640,8 @@ function CloudMenu(props: {
                     </Show>
                   </div>
                   <small>
-                    Cloud copies share the original PDFs and have independent
-                    edits. Downloads include the PDFs. Drafts, chat and history
-                    stay with the original.
+                    Copies share PDFs but keep edits separate. Downloads include
+                    PDFs. Drafts, chat and history stay with the original.
                   </small>
                   <Show when={user().role === 'owner' && active()}>
                     {(project) => (
@@ -648,7 +710,11 @@ function CloudMenu(props: {
                       <p>
                         {busy()
                           ? 'Loading…'
-                          : 'No matching projects. Use Create project on the start screen to start one.'}
+                          : lookup().trim()
+                            ? 'No matching projects. Try a different name.'
+                            : user().role === 'viewer'
+                              ? 'No shared projects yet.'
+                              : 'No projects yet. Choose Create project on the start screen or import a .bluewing file.'}
                       </p>
                     }
                   >
@@ -661,31 +727,33 @@ function CloudMenu(props: {
                             {new Date(p.updated * 1000).toLocaleDateString()}
                           </small>
                         </div>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            copy(location.origin + '/?project=' + p.id);
-                          }}
-                        >
-                          Copy link
-                        </button>
-                        <button
-                          type="button"
-                          class="primary"
-                          disabled={
-                            p.id === projectId() ||
-                            busy() ||
-                            props.controller.busy()
-                          }
-                          onClick={() => {
-                            run(async () => {
-                              await props.controller.openRecentProject(p.id);
-                              open(null);
-                            });
-                          }}
-                        >
-                          {p.id === projectId() ? 'Current' : 'Open'}
-                        </button>
+                        <div class="cloud-actions">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              copy(location.origin + '/?project=' + p.id);
+                            }}
+                          >
+                            Copy link
+                          </button>
+                          <button
+                            type="button"
+                            class="primary"
+                            disabled={
+                              p.id === projectId() ||
+                              busy() ||
+                              props.controller.busy()
+                            }
+                            onClick={() => {
+                              run(async () => {
+                                await props.controller.openRecentProject(p.id);
+                                open(null);
+                              });
+                            }}
+                          >
+                            {p.id === projectId() ? 'Current' : 'Open'}
+                          </button>
+                        </div>
                       </div>
                     )}
                   </For>
@@ -694,11 +762,20 @@ function CloudMenu(props: {
               <Show when={section() === 'agents'}>
                 <h3>Connect an AI app</h3>
                 <p>
-                  Add this remote MCP server in your AI app. Sign in to Bluewing
-                  and choose the projects it may use.
+                  Add this URL as a remote MCP server in your AI app. Sign in to
+                  Bluewing and choose which projects to share.
                 </p>
-                <div class="cloud-row">
-                  <input aria-label="MCP endpoint" readonly value={endpoint} />
+                <div class="cloud-row cloud-endpoint">
+                  <textarea
+                    aria-label="MCP endpoint"
+                    readonly
+                    rows={2}
+                    spellcheck="false"
+                    value={endpoint}
+                    onFocus={(e) => {
+                      e.currentTarget.select();
+                    }}
+                  />
                   <button
                     type="button"
                     onClick={() => {
@@ -734,7 +811,159 @@ function CloudMenu(props: {
                     />
                   )}
                 </Show>
-                <h3>Device compute</h3>
+                <details>
+                  <summary>Create a connection key</summary>
+                  <p>
+                    Create a key for a helper or an AI app that can’t sign in.
+                    Choose one project to limit its access.
+                  </p>
+                  <form
+                    class="cloud-form key-form"
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      const data = new FormData(e.currentTarget);
+                      setSecret('');
+                      run(async () => {
+                        const issued = await api<{ token: string }>(
+                          'connections',
+                          'POST',
+                          {
+                            label: data.get('label'),
+                            projectId: scope() || null,
+                            writable: data.get('access') === 'edit',
+                            draftOnly: data.get('access') === 'draft',
+                            computeOnly: teamKey(),
+                            noCloudJobs: !teamKey() && data.has('noCloudJobs'),
+                          },
+                        );
+                        setSecret(issued.token);
+                        await refresh();
+                      });
+                    }}
+                  >
+                    <div class="cloud-fields">
+                      <label>
+                        Key name
+                        <input
+                          required
+                          name="label"
+                          placeholder="e.g. Office estimator"
+                          maxlength={80}
+                        />
+                      </label>
+                      <label>
+                        Project access
+                        <select
+                          value={scope()}
+                          onChange={(e) => {
+                            setScope(e.currentTarget.value);
+                            setTeamKey(false);
+                          }}
+                        >
+                          <option value="">All projects</option>
+                          <For each={account().projects}>
+                            {(p) => <option value={p.id}>{p.name}</option>}
+                          </For>
+                        </select>
+                      </label>
+                    </div>
+                    <Show when={scope()}>
+                      <small>
+                        Selected project ·{' '}
+                        {account().projects.find((p) => p.id === scope())?.name}
+                      </small>
+                    </Show>
+                    <div class="cloud-fields">
+                      <label>
+                        Key permission
+                        <select
+                          name="access"
+                          disabled={teamKey() || user().role === 'viewer'}
+                        >
+                          <option value="read">Read only</option>
+                          <option value="draft">Propose changes</option>
+                          <option value="edit">Edit live project</option>
+                        </select>
+                      </label>
+                      <Show when={user().role === 'owner' && scope()}>
+                        <label class="cloud-check">
+                          <input
+                            type="checkbox"
+                            checked={teamKey()}
+                            onChange={(e) =>
+                              setTeamKey(e.currentTarget.checked)
+                            }
+                          />
+                          Team helper
+                        </label>
+                      </Show>
+                    </div>
+                    <Show when={!teamKey()}>
+                      <label class="cloud-check">
+                        <input type="checkbox" name="noCloudJobs" />
+                        Devices and cached results only
+                      </label>
+                      <small>
+                        Check this to prevent new cloud jobs for this key.
+                      </small>
+                    </Show>
+                    <Show when={teamKey()}>
+                      <small>
+                        Use on a trusted team computer only. This key reads PDFs
+                        and receives live jobs when a member selects team
+                        compute. It cannot use MCP, edit the project or receive
+                        private drafts.
+                      </small>
+                    </Show>
+                    <button class="primary" type="submit" disabled={busy()}>
+                      Create key
+                    </button>
+                  </form>
+                </details>
+                <h3>Active connections</h3>
+                <div class="cloud-list">
+                  <For
+                    each={account().connections}
+                    fallback={<p>No active connections.</p>}
+                  >
+                    {(c) => (
+                      <div class="cloud-row">
+                        <div>
+                          <strong>{c.label}</strong>
+                          <small>
+                            {c.projectId
+                              ? account().projects.find(
+                                  (p) => p.id === c.projectId,
+                                )?.name
+                              : 'All projects'}{' '}
+                            ·{' '}
+                            {c.computeOnly
+                              ? 'Team helper'
+                              : c.writable === 2
+                                ? 'Propose changes'
+                                : c.writable === 1
+                                  ? 'Edit live'
+                                  : 'Read only'}{' '}
+                            {c.noCloudJobs ? '· Devices and cache only ' : ''}·
+                            Expires{' '}
+                            {new Date(c.expires * 1000).toLocaleDateString()}
+                          </small>
+                        </div>
+                        <button
+                          type="button"
+                          disabled={busy()}
+                          class="danger"
+                          onClick={() => {
+                            revoke('connections', c.id);
+                          }}
+                        >
+                          {confirm() === c.id ? 'Confirm revoke' : 'Revoke'}
+                        </button>
+                      </div>
+                    )}
+                  </For>
+                </div>
+                <h3>Run jobs on your device</h3>
                 <label class="cloud-check">
                   <input
                     type="checkbox"
@@ -746,9 +975,8 @@ function CloudMenu(props: {
                   Use this tab for my agents
                 </label>
                 <p>
-                  While this tab is visible, your agents can use it for crops,
-                  PDF text and calculations. Cloud rendering takes over when
-                  needed.
+                  While this tab is visible, it can render crops, read PDF text
+                  and run calculations. The cloud takes over as needed.
                 </p>
                 <Show when={active()}>
                   {(project) => (
@@ -817,7 +1045,7 @@ function CloudMenu(props: {
                       Download the Node helper
                     </a>{' '}
                     and unzip it. Install Node 22.13 or later. Create a
-                    read-only key below and save it in a private text file named
+                    read-only key above and save it in a private text file named
                     key.txt next to package.json.
                   </p>
                   <code>
@@ -840,140 +1068,227 @@ function CloudMenu(props: {
                     matching PDF bytes on this computer.
                   </p>
                 </details>
-                <h3>Connection keys</h3>
-                <form
-                  onSubmit={(e) => {
-                    e.preventDefault();
-                    const data = new FormData(e.currentTarget);
-                    setSecret('');
-                    run(async () => {
-                      const issued = await api<{ token: string }>(
-                        'connections',
-                        'POST',
-                        {
-                          label: data.get('label'),
-                          projectId: scope() || null,
-                          writable: data.get('access') === 'edit',
-                          draftOnly: data.get('access') === 'draft',
-                          computeOnly: teamKey(),
-                          noCloudJobs: !teamKey() && data.has('noCloudJobs'),
-                        },
-                      );
-                      setSecret(issued.token);
-                      await refresh();
-                    });
-                  }}
-                >
-                  <div class="cloud-row">
-                    <input
-                      required
-                      name="label"
-                      aria-label="Key name"
-                      placeholder="Key name"
-                      maxlength={80}
-                    />
-                    <select
-                      aria-label="Project access"
-                      value={scope()}
-                      onChange={(e) => {
-                        setScope(e.currentTarget.value);
-                        setTeamKey(false);
-                      }}
-                    >
-                      <option value="">All projects</option>
-                      <For each={account().projects}>
-                        {(p) => <option value={p.id}>{p.name}</option>}
-                      </For>
-                    </select>
-                  </div>
-                  <div class="cloud-row">
-                    <select
-                      name="access"
-                      aria-label="Key permission"
-                      disabled={teamKey() || user().role === 'viewer'}
-                    >
-                      <option value="read">Read only</option>
-                      <option value="draft">Propose changes</option>
-                      <option value="edit">Edit live project</option>
-                    </select>
-                    <Show when={user().role === 'owner' && scope()}>
-                      <label class="cloud-check">
-                        <input
-                          type="checkbox"
-                          checked={teamKey()}
-                          onChange={(e) => setTeamKey(e.currentTarget.checked)}
-                        />
-                        Team helper
-                      </label>
-                    </Show>
-                    <button type="submit" disabled={busy()}>
-                      Create key
-                    </button>
-                  </div>
-                  <Show when={!teamKey()}>
-                    <label title="Block new hosted rendering and calculation jobs for this key. Storage and other online services still apply.">
-                      <input type="checkbox" name="noCloudJobs" />
-                      Devices and cached results only
-                    </label>
-                  </Show>
-                  <Show when={teamKey()}>
-                    <small>
-                      Use on a trusted team computer only. This key reads PDFs
-                      and receives live jobs when a member selects team compute.
-                      It cannot use MCP, edit the project or receive private
-                      drafts.
-                    </small>
-                  </Show>
-                </form>
-                <div class="cloud-list">
-                  <For each={account().connections}>
-                    {(c) => (
-                      <div class="cloud-row">
-                        <div>
-                          <strong>{c.label}</strong>
-                          <small>
-                            {c.projectId
-                              ? account().projects.find(
-                                  (p) => p.id === c.projectId,
-                                )?.name
-                              : 'All projects'}{' '}
-                            ·{' '}
-                            {c.computeOnly
-                              ? 'Team helper'
-                              : c.writable === 2
-                                ? 'Propose changes'
-                                : c.writable === 1
-                                  ? 'Edit live'
-                                  : 'Read only'}{' '}
-                            {c.noCloudJobs ? '· Devices and cache only ' : ''}·
-                            Expires{' '}
-                            {new Date(c.expires * 1000).toLocaleDateString()}
-                          </small>
-                        </div>
-                        <button
-                          type="button"
-                          disabled={busy()}
-                          class="danger"
-                          onClick={() => {
-                            revoke('connections', c.id);
-                          }}
-                        >
-                          {confirm() === c.id ? 'Confirm revoke' : 'Revoke'}
-                        </button>
-                      </div>
-                    )}
-                  </For>
-                </div>
               </Show>
               <Show when={section() === 'skills'}>
                 <Skills owner={user().role === 'owner'} />
               </Show>
               <Show when={section() === 'team'}>
+                <div class="cloud-row team-heading">
+                  <h3>Team members</h3>
+                  <Show when={user().role === 'owner'}>
+                    <button
+                      type="button"
+                      class={addingMember() ? '' : 'primary'}
+                      disabled={busy()}
+                      aria-expanded={addingMember() ? 'true' : 'false'}
+                      onClick={() => {
+                        setAddingMember((current) => !current);
+                        setConfirm('');
+                      }}
+                    >
+                      {addingMember() ? 'Cancel' : 'Add member'}
+                    </button>
+                  </Show>
+                </div>
                 <p>
-                  Members share projects, source PDFs, and the organization’s
-                  assembly library. Viewers have read-only access.
+                  Everyone can view shared projects, PDFs and assemblies.
+                  Editors can also make changes.
                 </p>
-                <StorageDetails refresh={refresh} />
+                <Show when={user().role === 'owner' && addingMember()}>
+                  <form
+                    class="cloud-form"
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      const data = new FormData(e.currentTarget);
+                      setSecret('');
+                      run(async () => {
+                        const issued = await api<{ key: string | null }>(
+                          'members',
+                          'POST',
+                          {
+                            name: data.get('name'),
+                            role: data.get('role'),
+                            email: data.get('email') ?? '',
+                          },
+                        );
+                        setAddingMember(false);
+                        if (issued.key) setSecret(issued.key);
+                        else
+                          setNote('Added. They can sign in with that email.');
+                        await refresh();
+                      });
+                    }}
+                  >
+                    <div class="cloud-fields">
+                      <label>
+                        Member name
+                        <input
+                          name="name"
+                          required
+                          maxlength={80}
+                          placeholder="Display name in Bluewing"
+                        />
+                      </label>
+                      <label>
+                        Role
+                        <select name="role">
+                          <option value="viewer">Viewer</option>
+                          <option value="editor">Editor</option>
+                        </select>
+                      </label>
+                    </div>
+                    <Show
+                      when={account().emailSignIn}
+                      fallback={
+                        <small>
+                          Bluewing will give you a private sign-in key to share
+                          with this member.
+                        </small>
+                      }
+                    >
+                      <label>
+                        Member email (optional)
+                        <input
+                          type="email"
+                          name="email"
+                          maxlength={254}
+                          aria-describedby="member-sign-in"
+                        />
+                      </label>
+                      <small id="member-sign-in">
+                        Use the email they sign in with. Leave it blank to
+                        create a personal access key instead.
+                      </small>
+                    </Show>
+                    <button type="submit" class="primary" disabled={busy()}>
+                      Add member
+                    </button>
+                  </form>
+                </Show>
+                <div class="cloud-list">
+                  <For each={account().members}>
+                    {(member) => (
+                      <div
+                        class="cloud-member"
+                        role="group"
+                        aria-label={member.name}
+                      >
+                        <div class="cloud-row">
+                          <div>
+                            <strong>
+                              {member.name}
+                              {member.id === user().id ? ' (you)' : ''}
+                            </strong>
+                            <span class="cloud-role">{member.role}</span>
+                            <small>
+                              {member.email || 'Personal access key'}
+                            </small>
+                          </div>
+                          <Show when={user().role === 'owner'}>
+                            <div class="cloud-actions">
+                              <Show when={account().emailSignIn}>
+                                <button
+                                  type="button"
+                                  disabled={busy()}
+                                  aria-expanded={
+                                    emailMember() === member.id
+                                      ? 'true'
+                                      : 'false'
+                                  }
+                                  onClick={() => {
+                                    setEmailMember(
+                                      emailMember() === member.id
+                                        ? ''
+                                        : member.id,
+                                    );
+                                    setConfirm('');
+                                  }}
+                                >
+                                  {emailMember() === member.id
+                                    ? 'Cancel'
+                                    : member.email
+                                      ? 'Edit email'
+                                      : 'Add email'}
+                                </button>
+                              </Show>
+                              <Show when={member.role !== 'owner'}>
+                                <button
+                                  type="button"
+                                  class="danger"
+                                  disabled={busy()}
+                                  onClick={() => {
+                                    revoke('members', member.id);
+                                  }}
+                                >
+                                  {confirm() === member.id
+                                    ? 'Confirm removal'
+                                    : 'Remove'}
+                                </button>
+                              </Show>
+                            </div>
+                          </Show>
+                        </div>
+                        <Show
+                          when={
+                            account().emailSignIn &&
+                            user().role === 'owner' &&
+                            emailMember() === member.id
+                          }
+                        >
+                          <form
+                            class="cloud-form"
+                            onSubmit={(e) => {
+                              e.preventDefault();
+                              const email = new FormData(e.currentTarget).get(
+                                'email',
+                              );
+                              const replaced =
+                                !!member.email && email !== member.email;
+                              run(async () => {
+                                await api('members/' + member.id, 'PUT', {
+                                  email,
+                                });
+                                setEmailMember('');
+                                await refresh();
+                                setNote(
+                                  replaced
+                                    ? `Sign-in email saved. ${member.name} was signed out elsewhere and must reconnect any AI apps.`
+                                    : 'Sign-in email saved.',
+                                );
+                              });
+                            }}
+                          >
+                            <label>
+                              Sign-in email
+                              <input
+                                type="email"
+                                name="email"
+                                aria-label={'Sign-in email for ' + member.name}
+                                maxlength={254}
+                                value={member.email ?? ''}
+                              />
+                            </label>
+                            <Show when={member.email}>
+                              <small>
+                                Changing this email ends other sessions and
+                                disconnects this member’s AI apps.
+                              </small>
+                            </Show>
+                            <button
+                              class="primary"
+                              type="submit"
+                              disabled={busy()}
+                            >
+                              Save email
+                            </button>
+                          </form>
+                        </Show>
+                      </div>
+                    )}
+                  </For>
+                </div>
+                <h3>Workspace usage</h3>
+                <StorageDetails storage={account().storage} refresh={refresh} />
                 <details>
                   <summary>
                     Cloud jobs today ·{' '}
@@ -992,7 +1307,7 @@ function CloudMenu(props: {
                   </small>
                   <Show when={user().role === 'owner'}>
                     <form
-                      class="cloud-row"
+                      class="cloud-row cloud-limit"
                       onSubmit={(e) => {
                         e.preventDefault();
                         const entry = new FormData(e.currentTarget).get(
@@ -1032,134 +1347,15 @@ function CloudMenu(props: {
                     </small>
                   </Show>
                 </details>
-                <Show when={user().role === 'owner'}>
-                  <form
-                    class="cloud-row"
-                    onSubmit={(e) => {
-                      e.preventDefault();
-                      const data = new FormData(e.currentTarget);
-                      setSecret('');
-                      run(async () => {
-                        const issued = await api<{ key: string | null }>(
-                          'members',
-                          'POST',
-                          {
-                            name: data.get('name'),
-                            role: data.get('role'),
-                            email: data.get('email') ?? '',
-                          },
-                        );
-                        if (issued.key) setSecret(issued.key);
-                        else
-                          setNote('Added. They can sign in with that email.');
-                        await refresh();
-                      });
-                    }}
-                  >
-                    <input
-                      placeholder="Member name"
-                      aria-label="Member name"
-                      name="name"
-                      required
-                      maxlength={80}
-                    />
-                    <Show when={account().emailSignIn}>
-                      <input
-                        type="email"
-                        placeholder="Email (optional)"
-                        aria-label="Member email"
-                        name="email"
-                        maxlength={254}
-                      />
-                    </Show>
-                    <select aria-label="Role" name="role">
-                      <option value="viewer">Viewer</option>
-                      <option value="editor">Editor</option>
-                    </select>
-                    <button type="submit" disabled={busy()}>
-                      Add member
-                    </button>
-                  </form>
-                </Show>
-                <div class="cloud-list">
-                  <For each={account().members}>
-                    {(member) => (
-                      <div class="cloud-row">
-                        <div>
-                          <strong>{member.name}</strong>
-                          <small>
-                            {member.role}
-                            {member.email ? ' · ' + member.email : ''}
-                          </small>
-                        </div>
-                        <Show
-                          when={
-                            account().emailSignIn && user().role === 'owner'
-                          }
-                        >
-                          <form
-                            class="cloud-row"
-                            onSubmit={(e) => {
-                              e.preventDefault();
-                              const email = new FormData(e.currentTarget).get(
-                                'email',
-                              );
-                              const replaced =
-                                !!member.email && email !== member.email;
-                              run(async () => {
-                                await api('members/' + member.id, 'PUT', {
-                                  email,
-                                });
-                                await refresh();
-                                setNote(
-                                  replaced
-                                    ? `Sign-in email saved. ${member.name} was signed out elsewhere and must reconnect any AI apps.`
-                                    : 'Sign-in email saved.',
-                                );
-                              });
-                            }}
-                          >
-                            <input
-                              type="email"
-                              name="email"
-                              aria-label={'Sign-in email for ' + member.name}
-                              placeholder="Sign-in email"
-                              value={member.email ?? ''}
-                            />
-                            <button type="submit" disabled={busy()}>
-                              Save email
-                            </button>
-                          </form>
-                        </Show>
-                        <Show
-                          when={
-                            user().role === 'owner' && member.role !== 'owner'
-                          }
-                        >
-                          <button
-                            type="button"
-                            class="danger"
-                            disabled={busy()}
-                            onClick={() => {
-                              revoke('members', member.id);
-                            }}
-                          >
-                            {confirm() === member.id
-                              ? 'Confirm removal'
-                              : 'Remove'}
-                          </button>
-                        </Show>
-                      </div>
-                    )}
-                  </For>
-                </div>
               </Show>
             </div>
-            <div class="cloud-row cloud-footer">
-              <small>
-                File storage · {formatBytes(account().storage.bytes)} of{' '}
-                {formatBytes(account().storage.limit)}
-              </small>
+            <div class="cloud-footer">
+              <div>
+                <strong>{user().orgName}</strong>
+                <small>
+                  {user().name} · {user().role}
+                </small>
+              </div>
               <button
                 type="button"
                 disabled={busy() || props.controller.busy()}

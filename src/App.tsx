@@ -40,6 +40,7 @@ import {
   type PanelName,
 } from './app/panel-layout';
 import SheetNavigator from './components/SheetNavigator';
+import { trackPhoneViewport } from './components/phone-viewport';
 import { PdfDropTarget } from './components/PdfDropTarget';
 import SheetScaleDialog from './components/SheetScaleDialog';
 import SheetNamesDialog from './components/SheetNamesDialog';
@@ -200,39 +201,9 @@ export default function App(props: {
   const [wingman, setWingman] = createSignal<WingmanHandle>();
   const reviewing = () => reviewMode() && projectOpen();
   const chatOpen = () => reviewing() && chat();
-  // Some phone keyboards resize only the visual viewport. Keep the composer
-  // and sheet search in that space without changing desktop or browser zoom.
   createEffect(
     reviewing,
-    (active) => {
-      const viewport = window.visualViewport;
-      if (!active || !viewport) return;
-      function resetBounds() {
-        workspace.style.removeProperty('--review-height');
-        workspace.style.removeProperty('--review-top');
-        workspace.removeAttribute('data-short');
-      }
-      function measure() {
-        if (!viewport || Math.abs(viewport.scale - 1) > 0.01) return;
-        workspace.style.setProperty(
-          '--review-height',
-          String(viewport.height) + 'px',
-        );
-        workspace.style.setProperty(
-          '--review-top',
-          String(viewport.offsetTop) + 'px',
-        );
-        workspace.toggleAttribute('data-short', viewport.height < 350);
-      }
-      measure();
-      viewport.addEventListener('resize', measure);
-      viewport.addEventListener('scroll', measure);
-      return () => {
-        viewport.removeEventListener('resize', measure);
-        viewport.removeEventListener('scroll', measure);
-        resetBounds();
-      };
-    },
+    (active) => (active ? trackPhoneViewport(workspace) : undefined),
     { name: 'workspace.reviewViewport' },
   );
   const activeView = (): Destination =>
