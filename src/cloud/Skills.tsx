@@ -1,4 +1,4 @@
-import { createSignal, For, onSettled, Show } from 'solid-js';
+import { createEffect, createSignal, For, onSettled, Show } from 'solid-js';
 import { api } from './api';
 import type { Skill, SkillInfo } from './protocol';
 import { formatSkill, parseSkill, skillLimits } from './skill-file';
@@ -13,6 +13,26 @@ export default function Skills(props: { owner: boolean }) {
   const [confirm, setConfirm] = createSignal('');
   const [error, setError] = createSignal('');
   let picker: HTMLInputElement | undefined;
+  let editorTitle: HTMLHeadingElement | undefined;
+  let alert: HTMLDivElement | undefined;
+  createEffect(
+    draft,
+    (current, previous) => {
+      const target = current
+        ? editorTitle
+        : previous && document.getElementById('open-skill-' + previous.name);
+      target?.scrollIntoView({ block: current ? 'start' : 'nearest' });
+      target?.focus({ preventScroll: true });
+    },
+    { name: 'skills.showEditorOrRow' },
+  );
+  createEffect(
+    error,
+    (message) => {
+      if (message) alert?.scrollIntoView({ block: 'nearest' });
+    },
+    { name: 'skills.showError' },
+  );
   const run = (action: () => Promise<unknown>) => {
     if (busy()) return;
     setBusy(true);
@@ -42,7 +62,7 @@ export default function Skills(props: { owner: boolean }) {
   return (
     <>
       <Show when={error()}>
-        <div role="alert" class="cloud-error">
+        <div ref={alert} role="alert" class="cloud-error">
           {error()}
         </div>
       </Show>
@@ -124,6 +144,7 @@ export default function Skills(props: { owner: boolean }) {
                       </div>
                       <div class="cloud-actions">
                         <button
+                          id={'open-skill-' + skill.name}
                           type="button"
                           disabled={busy()}
                           aria-label={
@@ -179,24 +200,26 @@ export default function Skills(props: { owner: boolean }) {
           const [content, setContent] = createSignal(skill.content);
           return (
             <div class="skill-editor">
-              <h3>
+              <h3 ref={editorTitle} tabindex="-1">
                 {!props.owner
-                  ? 'Skill details'
+                  ? skill.name
                   : skill.revision
-                    ? 'Edit skill'
+                    ? 'Edit ' + skill.name
                     : 'New skill'}
               </h3>
-              <label>
-                Name
-                <input
-                  value={name()}
-                  readonly={busy() || !props.owner || skill.revision > 0}
-                  maxlength={skillLimits.name}
-                  placeholder="company-estimating"
-                  onInput={(e) => setName(e.currentTarget.value)}
-                />
-              </label>
               <Show when={props.owner && !skill.revision}>
+                <label>
+                  Name
+                  <input
+                    value={name()}
+                    readonly={busy()}
+                    maxlength={skillLimits.name}
+                    autocapitalize="none"
+                    spellcheck="false"
+                    placeholder="company-estimating"
+                    onInput={(e) => setName(e.currentTarget.value)}
+                  />
+                </label>
                 <small>
                   Use lowercase letters, numbers and hyphens. The name is fixed
                   after saving.

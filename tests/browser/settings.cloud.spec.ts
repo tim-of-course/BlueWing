@@ -58,6 +58,39 @@ async function settings(page: Page, role: 'owner' | 'viewer') {
 test.describe('phone settings', () => {
   test.use({ viewport: { width: 320, height: 568 }, hasTouch: true });
 
+  test('opening an editor reveals the form and keeps save errors in view', async ({
+    page,
+  }) => {
+    const { dialog, button } = await settings(page, 'owner');
+    await button('Team').tap();
+    await button('Edit email').tap();
+    await expect(button('Save email')).toBeInViewport({ ratio: 1 });
+    await button('Cancel').tap();
+
+    const others = Array.from({ length: 6 }, (_, i) => ({
+      ...skill,
+      name: 'scope-' + String(i),
+    }));
+    await page.route('**/api/skills', (route) =>
+      route.fulfill({ json: [...others, skill] }),
+    );
+    await button('Skills').tap();
+    const edit = button('Edit ' + skill.name);
+    await edit.tap();
+    await expect(
+      dialog.getByRole('heading', { name: 'Edit ' + skill.name }),
+    ).toBeInViewport({ ratio: 1 });
+    await page.route('**/api/skills/*', (route) =>
+      route.fulfill({ status: 409, json: { error: 'This skill changed.' } }),
+    );
+    await button('Save skill').tap();
+    const error = dialog.getByRole('alert');
+    await expect(error).toHaveText('This skill changed.');
+    await expect(error).toBeInViewport({ ratio: 1 });
+    await button('Cancel').tap();
+    await expect(edit).toBeInViewport({ ratio: 1 });
+  });
+
   test('sections fit, new sections start at the top and a key stays reachable in landscape', async ({
     page,
   }) => {

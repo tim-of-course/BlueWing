@@ -298,6 +298,7 @@ function CloudMenu(props: {
   let button: HTMLButtonElement | undefined;
   let content: HTMLDivElement | undefined;
   let filePicker: HTMLInputElement | undefined;
+  let emailForm: HTMLFormElement | undefined;
   const user = () => account().user;
   const endpoint = location.origin + '/mcp';
   const projectId = () => props.controller.project()?.id;
@@ -311,6 +312,13 @@ function CloudMenu(props: {
       }
     },
     { name: 'settings.showSection' },
+  );
+  createEffect(
+    emailMember,
+    (id) => {
+      if (id) emailForm?.scrollIntoView({ block: 'nearest' });
+    },
+    { name: 'settings.showEmailForm' },
   );
   const refresh = async () => setAccount(await cloud.list());
   const run = (action: () => Promise<unknown>) => {
@@ -1236,6 +1244,7 @@ function CloudMenu(props: {
                           }
                         >
                           <form
+                            ref={emailForm}
                             class="cloud-form"
                             onSubmit={(e) => {
                               e.preventDefault();
