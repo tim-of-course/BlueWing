@@ -43,7 +43,7 @@ export default function SheetPicker(props: {
     props.onSelect();
     props.onClose();
   }
-  function focusPicker() {
+  function focusPicker(): undefined {
     // Let the phone open with its keyboard out of the way.
     if (!props.reviewing) input.focus({ preventScroll: true });
     list

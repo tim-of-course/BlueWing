@@ -92,6 +92,7 @@ test('signed-in editor, browser device, MCP, live sync and reopen share the same
   await modal.getByRole('button', { name: 'Agents', exact: true }).click();
   await expect(modal.getByLabel('MCP endpoint')).toHaveValue(origin + '/mcp');
   await modal.getByLabel('Use this tab for my agents').check();
+  await modal.getByText('Create a connection key', { exact: true }).click();
   const projectId = await modal.getByLabel('Project access').inputValue();
   expect(projectId).toMatch(/^[a-f0-9-]{36}$/);
   await modal.getByLabel('Key name').fill(name);
@@ -471,6 +472,7 @@ test('signed-in editor, browser device, MCP, live sync and reopen share the same
     modal.getByText('Draft applied.', { exact: true }),
   ).toBeVisible();
   const label = 'Full access ' + crypto.randomUUID().slice(0, 8);
+  await modal.getByText('Create a connection key', { exact: true }).click();
   await modal.getByLabel('Key name').fill(label);
   await expect(
     modal.getByLabel('Devices and cached results only'),
@@ -592,6 +594,7 @@ test('signed-in editor, browser device, MCP, live sync and reopen share the same
   await expect(canvas).toHaveAttribute('aria-busy', 'false');
   await syncedSettings(page).click();
   await modal.getByRole('button', { name: 'Agents', exact: true }).click();
+  await modal.getByText('Create a connection key', { exact: true }).click();
   await expect(modal.getByLabel('Project access')).not.toHaveValue(projectId);
   const row = modal
     .locator('.cloud-row')

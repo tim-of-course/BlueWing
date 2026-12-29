@@ -44,6 +44,7 @@
     "@solidjs/web": "2.0.0-rc.8",
     "@tauri-apps/api": "2.11.1",
     "@tauri-apps/plugin-dialog": "2.7.3",
+    "marked": "18.0.14",
     "modern-screenshot": "4.7.0",
     "solid-js": "2.0.0-rc.8",
     "three": "0.186.1"

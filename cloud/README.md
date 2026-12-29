@@ -26,13 +26,13 @@ Apply D1 migration 0007 before deploying the updated Worker. See [Terminal AI se
 
 The [stdio adapter](scripts/mcp-stdio.mjs) uses the same MCP SDK as the pilot. It forwards requests to Bluewing over HTTPS. It starts no listener, renderer or model. A running device helper for the same Bluewing member and project can still supply compute.
 
-1. Open a test project. Under **Cloud → Agents**, issue a **Propose changes** connection key scoped to that project. Keep the organization login key out of MCP.
+1. Open a test project. Under **Settings → Agents → Create a connection key**, issue a **Propose changes** key scoped to that project. Keep the organization login key out of MCP.
 2. Store a JSON object with the fields `url` (the full HTTPS endpoint ending in `/mcp`) and `token` (the connection key without the Bearer prefix) in a private, user-only file outside the checkout. This file contains the raw key.
 3. From the repository root, run `bun build cloud/scripts/mcp-stdio.mjs --target=node --outfile=tmp/bluewing-t3-stdio.mjs`. Copy the bundle to a stable folder outside the worktree.
 4. In T3, add a command MCP server named `bluewing` for the intended project. Use the absolute path to Node as the command. Pass the absolute bundle and JSON paths as two arguments. Every new thread in that T3 project can use this grant.
-5. Open a new thread and ask it to call `project_list`, check its scope, and inspect a small plan region. Use **Cloud → Agents → Review agent drafts** to check an agent's proposal before applying it.
+5. Open a new thread and ask it to call `project_list`, check its scope, and inspect a small plan region. Use **Settings → Agents → Review agent drafts** to check an agent's proposal before applying it.
 
-Revoke the key in **Cloud → Agents** to stop access. Rotate it by replacing the private file and starting a fresh thread. Each adapter reads its configuration once at startup. For local development only, an HTTP loopback endpoint is also supported.
+Revoke the key in **Settings → Agents → Active connections** to stop access. Rotate it by replacing the private file and starting a fresh thread. Each adapter reads its configuration once at startup. For local development only, an HTTP loopback endpoint is also supported.
 
 Run `node cloud/tests/stdio.mjs` against a test deployment to verify tool discovery, a concurrent image and project request, proposal permissions and revocation. An optional argument selects a compiled bundle. This check creates a QA project.
 
@@ -219,7 +219,9 @@ A newly inspected pinned draft can be discarded or evicted without a draft datab
 
 ## Email sign-in
 
-Personal access keys always work. Email sign-in is optional and has two sources. Each only proves an email address. The person also needs an active membership with that email, which an owner enters in **Settings → Team**. One email belongs to one membership across all organizations. Bluewing then issues its own 30-day session, so roles, agent connections and removal work as before.
+In **Settings → Team**, choose **Add member**, enter a display name and choose Viewer or Editor. Enter the member's verified sign-in email or leave the field blank to issue a personal access key. If Bluewing shows a key after you submit, copy it now and share it privately. To link an existing member, find their row under **Team members**, choose **Add email** or **Edit email**, and select **Save email**.
+
+Email sign-in is optional and has two sources. Each only proves an email address. The person also needs an active membership with that email. One email belongs to one membership across all organizations. Bluewing then issues its own 30-day session, so roles, agent connections and removal work as before.
 
 - **WorkOS** signs in members of any organization on its hosted AuthKit page, with whichever methods its environment enables. The page also handles emailed verification codes and two-step login. Create a WorkOS application for Bluewing, add `https://YOUR-HOST/auth/callback` as a redirect URI and `https://YOUR-HOST/api/sign-in/workos` as the sign-in endpoint. WorkOS must report the email as verified.
 - **PocketBase** email and password works for a single organization. The PocketBase account must be verified. Bluewing calls only its public sign-in endpoint and holds no PocketBase administrator credentials. It cannot open any other organization.
@@ -260,6 +262,6 @@ The script writes a new private file under `output` before replacing the login d
 
 - D1 holds the directory, role and connection records, shared library and storage reservations. The capability to edit is checked on writes. Credential modes in `writable` are 0 for read, 1 for live editing and 2 for proposals only. Only 1 can commit live changes. The project object owns revisions and the authoritative journal. The directory's revision is an index and can lag.
 - A signed-in user can export the saved estimate with source PDFs. Owners can retrieve a specific revision. Test the exported copy by importing under a new ID. This does not back up every organization record, workspace, private message or OAuth grant. Hosted copies share the canonical source object. Preserve that object while any asset or retained revision references it, including copies of copies.
-- Inactive personal keys should be revoked in **Cloud → Agents**. The pilot has no public registration or self-service owner recovery. An email sign-in only opens a membership an owner already created. Preserve the current private key outside the worktree. Do not post owner keys in chat or place them in a URL.
+- Revoke unused agent keys in **Settings → Agents → Active connections**. The pilot has no public registration or self-service owner recovery. An email sign-in only opens a membership an owner already created. Preserve the current private key outside the worktree. Do not post owner keys in chat or place them in a URL.
 - A request that times out may have committed. Retry an edit with the exact operation ID and payload. For a conflict, inspect the returned revision and affected records before preparing a new edit. Never clear the journal to resolve a stale edit.
 - The rate limits are per location. Keep the renderer pool bounded and check active container time, Durable Object duration, R2 object operations and total stored bytes. Use a new cache version in `src/compute.ts` when changing trusted source rendering semantics. For CPU work placement and per-device trust, see the [device instructions](renderer/README.md).

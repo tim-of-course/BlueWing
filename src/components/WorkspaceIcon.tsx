@@ -7,6 +7,7 @@ const paths = {
   wingman:
     'M5 4h14a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2h-8l-6 4v-4a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2Z M7 9h10M7 13h6',
   sheets: 'M12 2 2 7l10 5 10-5z M2 12l10 5 10-5M2 17l10 5 10-5',
+  team: 'M12 8a4 4 0 1 1-8 0 4 4 0 1 1 8 0ZM2 20v-2a4 4 0 0 1 4-4h4a4 4 0 0 1 4 4v2m2-16a4 4 0 0 1 0 8m2 2a4 4 0 0 1 4 4v2',
   settings:
     'M3 6h4m4 0h10M3 12h10m4 0h4M3 18h4m4 0h10M7 4h4v4H7zM13 10h4v4h-4zM7 16h4v4H7z',
   down: 'm6 9 6 6 6-6',
@@ -29,6 +30,8 @@ const paths = {
   close: 'M6 6l12 12M6 18 18 6',
   open: 'M3 18V5h7l2 3h8v3M3 19l3-8h16l-3 8z',
   edit: 'M4 20l5-1L20 8l-4-4L5 15Z M13 7l4 4',
+  link: 'M10 14a5 5 0 0 0 7 0l3-3a5 5 0 0 0-7-7l-1 1M14 10a5 5 0 0 0-7 0l-3 3a5 5 0 0 0 7 7l1-1',
+  download: 'M12 3v12m-5-5 5 5 5-5M4 20h16',
   handoff: 'M5 3h10l4 4v14H5zM14 3v5h5M9 12h6M9 16h4',
   activity: 'M2 12h5l3-8 4 16 3-8h5',
   updates: 'M21 11a9 9 0 1 0-3 8M21 4v7h-7',
