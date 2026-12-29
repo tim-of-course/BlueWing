@@ -296,6 +296,7 @@ function CloudMenu(props: {
   const [emailMember, setEmailMember] = createSignal('');
   const [addingMember, setAddingMember] = createSignal(false);
   let button: HTMLButtonElement | undefined;
+  let menu: HTMLDialogElement | undefined;
   let content: HTMLDivElement | undefined;
   let filePicker: HTMLInputElement | undefined;
   let emailForm: HTMLFormElement | undefined;
@@ -352,6 +353,16 @@ function CloudMenu(props: {
     setScope(projectId() ?? '');
     setTeamKey(false);
     if (next) run(refresh);
+  };
+  // Removing the dialog ends it at once, so let its exit animation finish.
+  const close = () => {
+    menu?.setAttribute('data-closing', '');
+    const exit = menu?.getAnimations()[0];
+    const done = () => {
+      open(null);
+    };
+    if (exit) exit.finished.then(done, done);
+    else done();
   };
   const copy = (value: string) => {
     run(async () => {
@@ -462,16 +473,15 @@ function CloudMenu(props: {
             opener={button}
             label="Workspace settings"
             busy={busy()}
-            onShow={(dialog) =>
-              trackPhoneViewport(dialog, () => {
+            onShow={(dialog) => {
+              menu = dialog;
+              return trackPhoneViewport(dialog, () => {
                 const field = document.activeElement;
                 if (field && content?.contains(field))
                   field.scrollIntoView({ block: 'nearest' });
-              })
-            }
-            onClose={() => {
-              open(null);
+              });
             }}
+            onClose={close}
           >
             <div class="cloud-title">
               <div>
@@ -505,15 +515,18 @@ function CloudMenu(props: {
                 class="quiet icon-only"
                 aria-label="Close"
                 title="Close"
-                onClick={() => {
-                  open(null);
-                }}
+                onClick={close}
                 disabled={busy()}
               >
                 <Icon name="close" size={20} />
               </button>
             </div>
-            <nav aria-label="Settings sections">
+            <nav
+              aria-label="Settings sections"
+              style={{
+                '--tab': sections.findIndex((item) => item.key === section()),
+              }}
+            >
               <For each={sections}>
                 {(item) => (
                   <button

@@ -217,6 +217,8 @@ test('owners can link a sign-in email or add a member by email without issuing a
 test('viewers can read skills and team details without owner controls', async ({
   page,
 }) => {
+  // Closing must not depend on an exit animation.
+  await page.emulateMedia({ reducedMotion: 'reduce' });
   const { dialog, button, check } = await settings(page, 'viewer');
   await button('Skills').click();
   await expect(button('New skill')).toBeHidden();
@@ -231,6 +233,8 @@ test('viewers can read skills and team details without owner controls', async ({
   await expect(button('Add member')).toBeHidden();
   await expect(button('Edit email')).toBeHidden();
   await check('Team');
+  await button('Close').click();
+  await expect(dialog).toBeHidden();
 });
 
 test('skills read as formatted Markdown and edits can be previewed', async ({

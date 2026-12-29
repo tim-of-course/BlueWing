@@ -152,26 +152,44 @@
   flex: none;
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
-  padding: 0 calc(var(--inset) - 8px);
-  border-bottom: 1px solid #30394b;
+  position: relative;
+  margin-inline: calc(var(--inset) - 8px);
+  padding-bottom: 8px;
 }
-.cloud-menu nav button {
+/* One pill slides between the equal columns. */
+.cloud-menu nav::before {
+  content: '';
+  position: absolute;
+  inset: 0 auto 8px 0;
+  width: 25%;
+  border-radius: 8px;
+  background: #293a54;
+  transform: translateX(calc(var(--tab) * 100%));
+  transition: transform 220ms cubic-bezier(0.25, 0.8, 0.3, 1);
+}
+.cloud-menu nav button,
+.cloud-menu nav button:hover:not(:disabled) {
+  position: relative;
   justify-content: center;
-  min-height: 40px;
+  min-height: 34px;
   padding-inline: 2px;
   border: 0;
-  border-bottom: 2px solid transparent;
-  border-radius: 0;
+  border-radius: 8px;
   background: transparent;
   color: #a7b7cd;
 }
-.cloud-menu nav button:hover:not(:disabled) {
-  background: transparent;
-  color: #e3efff;
+.cloud-menu nav button[aria-current],
+.cloud-menu nav button[aria-current]:hover:not(:disabled) {
+  color: #f1f6fd;
 }
-.cloud-menu nav button[aria-current] {
-  border-color: #5b9dff;
-  color: #e3efff;
+/* Switching sections briefly marks the others busy. Do not dim them. */
+.cloud-menu nav button:disabled {
+  opacity: 1;
+}
+@media (hover: hover) {
+  .cloud-menu nav button:hover:not(:disabled) {
+    color: #f1f6fd;
+  }
 }
 .cloud-menu > :is([role='status'], [role='alert']) {
   margin: 10px var(--inset) 0;
@@ -195,6 +213,7 @@
 .cloud-content {
   flex: 1;
   min-height: 0;
+  border-top: 1px solid #30394b;
   padding: 14px var(--inset) 20px;
   scroll-padding: 14px;
   align-content: start;
@@ -594,7 +613,11 @@
     display: none;
   }
   .cloud-menu[data-short] nav {
-    padding-inline: 4px 48px;
+    margin-inline: 4px 48px;
+    padding-block: 4px;
+  }
+  .cloud-menu[data-short] nav::before {
+    inset-block: 4px;
   }
   .cloud-menu[data-short] .cloud-content {
     padding-block: 6px;
@@ -614,5 +637,67 @@
   }
   .cloud-reveal textarea {
     flex-basis: 100%;
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .cloud-menu {
+    animation: settings-in 180ms cubic-bezier(0.2, 0.8, 0.3, 1);
+    interpolate-size: allow-keywords;
+  }
+  .cloud-menu::backdrop {
+    animation: settings-fade 180ms ease-out;
+  }
+  .cloud-menu[data-closing],
+  .cloud-menu[data-closing]::backdrop {
+    animation: settings-out 120ms ease-in forwards;
+  }
+  .cloud-menu :is(button, input, select, textarea) {
+    transition:
+      background-color 120ms,
+      border-color 120ms,
+      color 120ms;
+  }
+  /* Runs when a section, form or skill is inserted. Opacity alone keeps
+     scroll positions and tap targets exact while it plays. */
+  .cloud-content > :not(.skill-editor),
+  .skill-editor > :not(.skill-bar),
+  .cloud-member > form {
+    animation: settings-fade 160ms ease-out;
+  }
+  .cloud-menu details::details-content {
+    block-size: 0;
+    overflow: clip;
+    overflow-clip-margin: 6px;
+    opacity: 0;
+    transition:
+      block-size 200ms cubic-bezier(0.2, 0.8, 0.3, 1),
+      opacity 160ms,
+      content-visibility 200ms allow-discrete;
+  }
+  .cloud-menu details[open]::details-content {
+    block-size: auto;
+    opacity: 1;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .cloud-menu nav::before {
+    transition: none;
+  }
+}
+@keyframes settings-in {
+  from {
+    opacity: 0;
+    transform: translateY(8px) scale(0.985);
+  }
+}
+@keyframes settings-fade {
+  from {
+    opacity: 0;
+  }
+}
+@keyframes settings-out {
+  to {
+    opacity: 0;
   }
 }
