@@ -30,6 +30,8 @@ const paths = {
   close: 'M6 6l12 12M6 18 18 6',
   open: 'M3 18V5h7l2 3h8v3M3 19l3-8h16l-3 8z',
   edit: 'M4 20l5-1L20 8l-4-4L5 15Z M13 7l4 4',
+  link: 'M10 14a5 5 0 0 0 7 0l3-3a5 5 0 0 0-7-7l-1 1M14 10a5 5 0 0 0-7 0l-3 3a5 5 0 0 0 7 7l1-1',
+  download: 'M12 3v12m-5-5 5 5 5-5M4 20h16',
   handoff: 'M5 3h10l4 4v14H5zM14 3v5h5M9 12h6M9 16h4',
   activity: 'M2 12h5l3-8 4 16 3-8h5',
   updates: 'M21 11a9 9 0 1 0-3 8M21 4v7h-7',

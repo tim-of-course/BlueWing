@@ -7,7 +7,8 @@ const project = 'North Building — Second Floor ' + 'A'.repeat(55);
 const skill: Skill = {
   name: 'company-estimating',
   description: 'Use the company scope and waste rules for every new estimate.',
-  content: 'Check the sheet scale first.',
+  content:
+    '# Scale\n\nCheck the **sheet scale** first.\n\n- Walls\n  - Framing\n\n| Item | Waste |\n| --- | --- |\n| Board | 5% |\n\n<img src=x onerror=alert(1)> [bad](javascript:alert(1))',
   revision: 2,
   updated: 1785283823,
 };
@@ -75,8 +76,9 @@ test.describe('phone settings', () => {
       route.fulfill({ json: [...others, skill] }),
     );
     await button('Skills').tap();
-    const edit = button('Edit ' + skill.name);
-    await edit.tap();
+    const open = button('Open ' + skill.name);
+    await open.tap();
+    await button('Edit').tap();
     await expect(
       dialog.getByRole('heading', { name: 'Edit ' + skill.name }),
     ).toBeInViewport({ ratio: 1 });
@@ -88,7 +90,8 @@ test.describe('phone settings', () => {
     await expect(error).toHaveText('This skill changed.');
     await expect(error).toBeInViewport({ ratio: 1 });
     await button('Cancel').tap();
-    await expect(edit).toBeInViewport({ ratio: 1 });
+    await button('All skills').tap();
+    await expect(open).toBeInViewport({ ratio: 1 });
   });
 
   test('sections fit, new sections start at the top and a key stays reachable in landscape', async ({
@@ -112,7 +115,9 @@ test.describe('phone settings', () => {
 
     await button('Skills').tap();
     await expect(button('New skill')).toBeInViewport();
-    await button('Edit company-estimating').tap();
+    await button('Open company-estimating').tap();
+    await check('Skills');
+    await button('Edit').tap();
     await expect(dialog.getByLabel('Instructions')).toHaveValue(skill.content);
     await check('Skills');
     await button('Cancel').tap();
@@ -215,13 +220,54 @@ test('viewers can read skills and team details without owner controls', async ({
   const { dialog, button, check } = await settings(page, 'viewer');
   await button('Skills').click();
   await expect(button('New skill')).toBeHidden();
-  await button('View company-estimating').click();
-  await expect(dialog.getByLabel('Instructions')).not.toBeEditable();
+  await button('Open company-estimating').click();
+  await expect(dialog.getByText('Check the sheet scale first.')).toBeVisible();
+  await expect(button('Edit')).toBeHidden();
+  await expect(button('Delete company-estimating')).toBeHidden();
   await check('Skills');
-  await button('Back').click();
+  await button('All skills').click();
   await button('Team').click();
   await expect(dialog.getByText(email)).toBeVisible();
   await expect(button('Add member')).toBeHidden();
   await expect(button('Edit email')).toBeHidden();
   await check('Team');
+});
+
+test('skills read as formatted Markdown and edits can be previewed', async ({
+  page,
+}) => {
+  const { dialog, button } = await settings(page, 'owner');
+  let saved: unknown;
+  await button('Skills').click();
+  await button('Open company-estimating').click();
+  await expect(dialog.getByRole('heading', { name: 'Scale' })).toBeVisible();
+  await expect(dialog.locator('.markdown strong')).toHaveText('sheet scale');
+  await expect(dialog.locator('.markdown li li')).toHaveText('Framing');
+  await expect(dialog.getByRole('cell', { name: 'Board' })).toBeVisible();
+  // Markup and unsafe links in a skill stay inert.
+  await expect(dialog.getByText('<img src=x')).toBeVisible();
+  await expect(dialog.locator('.markdown :is(img, a)')).toHaveCount(0);
+
+  await button('Edit').click();
+  await dialog.getByLabel('Instructions').fill('## Waste\n\nUse *5%*.');
+  await button('Preview').click();
+  await expect(dialog.getByRole('heading', { name: 'Waste' })).toBeVisible();
+  await button('Preview').click();
+  await expect(dialog.getByLabel('Instructions')).toHaveValue(
+    '## Waste\n\nUse *5%*.',
+  );
+  await page.route('**/api/skills/*', (route) => {
+    saved = route.request().postDataJSON();
+    return route.fulfill({
+      json: { ...skill, content: '## Waste\n\nUse *5%*.', revision: 3 },
+    });
+  });
+  await button('Save skill').click();
+  await expect(button('Edit')).toBeVisible();
+  await expect(dialog.locator('.markdown em')).toHaveText('5%');
+  expect(saved).toEqual({
+    description: skill.description,
+    content: '## Waste\n\nUse *5%*.',
+    revision: 2,
+  });
 });

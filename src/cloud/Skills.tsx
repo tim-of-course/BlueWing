@@ -1,16 +1,20 @@
 import { createEffect, createSignal, For, onSettled, Show } from 'solid-js';
+import Icon from '../components/WorkspaceIcon';
 import { api } from './api';
+import Markdown from './Markdown';
 import type { Skill, SkillInfo } from './protocol';
 import { formatSkill, parseSkill, skillLimits } from './skill-file';
 
-type Draft = Pick<Skill, 'name' | 'description' | 'content' | 'revision'>;
+type Draft = Pick<Skill, 'name' | 'description' | 'content' | 'revision'> & {
+  saved: boolean;
+};
 
 /** Instructions every agent connected to this organization reads. */
 export default function Skills(props: { owner: boolean }) {
   const [skills, setSkills] = createSignal<SkillInfo[]>();
   const [draft, setDraft] = createSignal<Draft>();
   const [busy, setBusy] = createSignal(false);
-  const [confirm, setConfirm] = createSignal('');
+  const [confirm, setConfirm] = createSignal(false);
   const [error, setError] = createSignal('');
   let picker: HTMLInputElement | undefined;
   let editorTitle: HTMLHeadingElement | undefined;
@@ -45,7 +49,7 @@ export default function Skills(props: { owner: boolean }) {
   };
   const refresh = async () => setSkills(await api<SkillInfo[]>('skills'));
   const load = async (name: string) =>
-    setDraft(await api<Skill>('skills/' + name));
+    setDraft({ ...(await api<Skill>('skills/' + name)), saved: true });
   const download = (skill: Draft) => {
     const url = URL.createObjectURL(
       new Blob([formatSkill(skill)], { type: 'text/markdown' }),
@@ -71,14 +75,12 @@ export default function Skills(props: { owner: boolean }) {
         keyed
         fallback={
           <>
-            <h3>Organization skills</h3>
             <p>
-              Connected agents read these instructions before a takeoff. Use
-              them for scope, estimating rules and handoff requirements.{' '}
-              {props.owner ? '' : 'Only owners can change skills.'}
+              Agents read these before every takeoff.
+              {props.owner ? '' : ' Only owners can change them.'}
             </p>
             <Show when={props.owner}>
-              <div class="cloud-row cloud-copy-actions">
+              <div class="cloud-actions">
                 <input
                   type="file"
                   hidden
@@ -97,7 +99,11 @@ export default function Skills(props: { owner: boolean }) {
                         (s) => s.name === skill.name,
                       );
                       // Importing over an existing skill opens it as an edit.
-                      setDraft({ ...skill, revision: existing?.revision ?? 0 });
+                      setDraft({
+                        ...skill,
+                        revision: existing?.revision ?? 0,
+                        saved: false,
+                      });
                     });
                   }}
                 />
@@ -112,6 +118,7 @@ export default function Skills(props: { owner: boolean }) {
                       description: '',
                       content: '',
                       revision: 0,
+                      saved: false,
                     });
                   }}
                 >
@@ -137,56 +144,22 @@ export default function Skills(props: { owner: boolean }) {
               <div class="cloud-list">
                 <For each={skills()}>
                   {(skill) => (
-                    <div class="cloud-row">
-                      <div>
+                    <button
+                      id={'open-skill-' + skill.name}
+                      type="button"
+                      class="skill-row"
+                      disabled={busy()}
+                      aria-label={'Open ' + skill.name}
+                      onClick={() => {
+                        run(() => load(skill.name));
+                      }}
+                    >
+                      <span>
                         <strong>{skill.name}</strong>
                         <small>{skill.description}</small>
-                      </div>
-                      <div class="cloud-actions">
-                        <button
-                          id={'open-skill-' + skill.name}
-                          type="button"
-                          disabled={busy()}
-                          aria-label={
-                            (props.owner ? 'Edit ' : 'View ') + skill.name
-                          }
-                          onClick={() => {
-                            run(() => load(skill.name));
-                          }}
-                        >
-                          {props.owner ? 'Edit' : 'View'}
-                        </button>
-                        <Show when={props.owner}>
-                          <button
-                            type="button"
-                            class="danger"
-                            disabled={busy()}
-                            aria-label={
-                              (confirm() === skill.name
-                                ? 'Confirm delete '
-                                : 'Delete ') + skill.name
-                            }
-                            onClick={() => {
-                              if (confirm() !== skill.name) {
-                                setConfirm(skill.name);
-                                return;
-                              }
-                              run(async () => {
-                                setConfirm('');
-                                await api(
-                                  `skills/${skill.name}?revision=${String(skill.revision)}`,
-                                  'DELETE',
-                                ).finally(refresh);
-                              });
-                            }}
-                          >
-                            {confirm() === skill.name
-                              ? 'Confirm delete'
-                              : 'Delete'}
-                          </button>
-                        </Show>
-                      </div>
-                    </div>
+                      </span>
+                      <Icon name="forward" />
+                    </button>
                   )}
                 </For>
               </div>
@@ -198,93 +171,114 @@ export default function Skills(props: { owner: boolean }) {
           const [name, setName] = createSignal(skill.name);
           const [description, setDescription] = createSignal(skill.description);
           const [content, setContent] = createSignal(skill.content);
+          // Imported files are drafts too, so they open ready to save.
+          const [editing, setEditing] = createSignal(!skill.saved);
+          const [preview, setPreview] = createSignal(false);
+          const close = () => {
+            setError('');
+            setConfirm(false);
+            setDraft(undefined);
+          };
           return (
             <div class="skill-editor">
-              <h3 ref={editorTitle} tabindex="-1">
-                {!props.owner
-                  ? skill.name
-                  : skill.revision
-                    ? 'Edit ' + skill.name
-                    : 'New skill'}
-              </h3>
-              <Show when={props.owner && !skill.revision}>
-                <label>
-                  Name
-                  <input
-                    value={name()}
-                    readonly={busy()}
-                    maxlength={skillLimits.name}
-                    autocapitalize="none"
-                    spellcheck="false"
-                    placeholder="company-estimating"
-                    onInput={(e) => setName(e.currentTarget.value)}
-                  />
-                </label>
-                <small>
-                  Use lowercase letters, numbers and hyphens. The name is fixed
-                  after saving.
-                </small>
-              </Show>
-              <label>
-                When agents should use it
-                <textarea
-                  rows={3}
-                  value={description()}
-                  readonly={busy() || !props.owner}
-                  maxlength={skillLimits.description}
-                  onInput={(e) => {
-                    const field = e.currentTarget;
-                    // SKILL.md stores its description on one line.
-                    if (field.value.includes('\n'))
-                      field.value = field.value.replaceAll('\n', ' ');
-                    setDescription(field.value);
-                  }}
-                />
-              </label>
-              <label>
-                Instructions
-                <textarea
-                  class="skill-instructions"
-                  rows={12}
-                  value={content()}
-                  readonly={busy() || !props.owner}
-                  maxlength={skillLimits.content}
-                  onInput={(e) => setContent(e.currentTarget.value)}
-                />
-              </label>
-              <div class="cloud-actions">
-                <button
-                  type="button"
-                  disabled={busy()}
-                  onClick={() => {
-                    setError('');
-                    setDraft(undefined);
-                  }}
+              <div class="skill-bar">
+                <Show
+                  when={editing()}
+                  fallback={
+                    <>
+                      <button
+                        type="button"
+                        class="quiet"
+                        disabled={busy()}
+                        onClick={close}
+                      >
+                        <Icon name="back" />
+                        All skills
+                      </button>
+                      <button
+                        type="button"
+                        class="quiet icon-only"
+                        aria-label="Download"
+                        title="Download SKILL.md"
+                        onClick={() => {
+                          download(skill);
+                        }}
+                      >
+                        <Icon name="download" />
+                      </button>
+                      <Show when={props.owner}>
+                        <button
+                          type="button"
+                          class={['danger quiet', { 'icon-only': !confirm() }]}
+                          disabled={busy()}
+                          aria-label={
+                            (confirm() ? 'Confirm delete ' : 'Delete ') +
+                            skill.name
+                          }
+                          title="Delete"
+                          onClick={() => {
+                            if (!confirm()) {
+                              setConfirm(true);
+                              return;
+                            }
+                            run(async () => {
+                              setConfirm(false);
+                              await api(
+                                `skills/${skill.name}?revision=${String(skill.revision)}`,
+                                'DELETE',
+                              ).finally(refresh);
+                              setDraft(undefined);
+                            });
+                          }}
+                        >
+                          {confirm() ? (
+                            'Confirm delete'
+                          ) : (
+                            <Icon name="delete" />
+                          )}
+                        </button>
+                        <button
+                          type="button"
+                          class="primary"
+                          disabled={busy()}
+                          onClick={() => {
+                            setConfirm(false);
+                            setEditing(true);
+                          }}
+                        >
+                          Edit
+                        </button>
+                      </Show>
+                    </>
+                  }
                 >
-                  {props.owner ? 'Cancel' : 'Back'}
-                </button>
-                <button
-                  type="button"
-                  disabled={!name() || !description()}
-                  onClick={() => {
-                    download({
-                      name: name(),
-                      description: description(),
-                      content: content(),
-                      revision: skill.revision,
-                    });
-                  }}
-                >
-                  Download
-                </button>
-                <Show when={props.owner}>
+                  <button
+                    type="button"
+                    class="quiet"
+                    disabled={busy()}
+                    onClick={() => {
+                      if (skill.saved) setDraft({ ...skill });
+                      else close();
+                      setError('');
+                    }}
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="button"
+                    aria-pressed={preview() ? 'true' : 'false'}
+                    onClick={() => setPreview((shown) => !shown)}
+                  >
+                    Preview
+                  </button>
                   <button
                     type="button"
                     class="primary"
+                    aria-label="Save skill"
                     disabled={busy()}
                     onClick={() => {
                       run(async () => {
-                        await api(
+                        const saved = await api<Skill>(
                           'skills/' + encodeURIComponent(name().trim()),
                           'PUT',
                           {
@@ -293,15 +287,88 @@ export default function Skills(props: { owner: boolean }) {
                             revision: skill.revision,
                           },
                         );
+                        setDraft({ ...saved, saved: true });
                         await refresh();
-                        setDraft(undefined);
                       });
                     }}
                   >
-                    Save skill
+                    Save
                   </button>
                 </Show>
               </div>
+              <h3 ref={editorTitle} tabindex="-1">
+                {!editing()
+                  ? skill.name
+                  : skill.saved
+                    ? 'Edit ' + skill.name
+                    : skill.revision
+                      ? 'Replace ' + skill.name
+                      : 'New skill'}
+              </h3>
+              <Show
+                when={editing()}
+                fallback={
+                  <>
+                    <p class="skill-description">{skill.description}</p>
+                    <Markdown text={skill.content} />
+                  </>
+                }
+              >
+                <Show when={!skill.revision}>
+                  <label>
+                    Name
+                    <input
+                      value={name()}
+                      readonly={busy()}
+                      maxlength={skillLimits.name}
+                      autocapitalize="none"
+                      spellcheck="false"
+                      placeholder="company-estimating"
+                      aria-describedby="skill-name-rules"
+                      onInput={(e) => setName(e.currentTarget.value)}
+                    />
+                  </label>
+                  <small id="skill-name-rules">
+                    Lowercase letters, numbers and hyphens. Fixed after saving.
+                  </small>
+                </Show>
+                <label>
+                  When agents should use it
+                  <textarea
+                    class="skill-when"
+                    rows={2}
+                    value={description()}
+                    readonly={busy()}
+                    maxlength={skillLimits.description}
+                    onInput={(e) => {
+                      const field = e.currentTarget;
+                      // SKILL.md stores its description on one line.
+                      if (field.value.includes('\n'))
+                        field.value = field.value.replaceAll('\n', ' ');
+                      setDescription(field.value);
+                    }}
+                  />
+                </label>
+                <Show
+                  when={!preview()}
+                  fallback={<Markdown text={content()} />}
+                >
+                  <label>
+                    Instructions
+                    <textarea
+                      class="skill-instructions"
+                      rows={14}
+                      value={content()}
+                      readonly={busy()}
+                      maxlength={skillLimits.content}
+                      placeholder={
+                        '# Heading\n\n- List item\n- **Bold** for what matters'
+                      }
+                      onInput={(e) => setContent(e.currentTarget.value)}
+                    />
+                  </label>
+                </Show>
+              </Show>
             </div>
           );
         }}

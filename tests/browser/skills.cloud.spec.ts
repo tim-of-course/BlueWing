@@ -35,14 +35,12 @@ test('an owner imports a skill and a connected agent reads it', async ({
   });
   await expect(settings.getByLabel('Name', { exact: true })).toHaveValue(name);
   await settings.getByRole('button', { name: 'Save skill' }).click();
-  await settings.getByRole('button', { name: 'Edit ' + name }).click();
+  await settings.getByRole('button', { name: 'Edit', exact: true }).click();
   const text = settings.getByLabel('Instructions');
   await expect(text).toHaveValue('Use 5% waste.');
   await text.fill('Use 10% waste.');
   await settings.getByRole('button', { name: 'Save skill' }).click();
-  await expect(
-    settings.getByRole('button', { name: 'Edit ' + name }),
-  ).toBeVisible();
+  await expect(settings.getByText('Use 10% waste.')).toBeVisible();
 
   const { token, credential } = await page.evaluate(async () => {
     const response = await fetch('/api/connections', {
@@ -93,6 +91,6 @@ test('an owner imports a skill and a connected agent reads it', async ({
       .click();
   }
   await expect(
-    settings.getByRole('button', { name: 'Edit ' + name }),
+    settings.getByRole('button', { name: 'Open ' + name }),
   ).toBeHidden();
 });

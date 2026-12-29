@@ -474,12 +474,35 @@ function CloudMenu(props: {
             }}
           >
             <div class="cloud-title">
-              <h2>
-                <Icon name="gear" size={21} />
-                Workspace settings
-              </h2>
+              <div>
+                <h2>Workspace settings</h2>
+                <small>
+                  {user().orgName} · {user().name}, {user().role}
+                </small>
+              </div>
               <button
                 type="button"
+                class="quiet"
+                disabled={busy() || props.controller.busy()}
+                onClick={() => {
+                  run(async () => {
+                    if (props.controller.project())
+                      await props.controller.closeProject();
+                    await api('logout', 'POST');
+                    announceAccountChange();
+                    if (typeof caches !== 'undefined')
+                      await caches
+                        .delete('bluewing-page-images-v1' + cloud.namespace)
+                        .catch(() => false);
+                    location.assign('/');
+                  });
+                }}
+              >
+                Sign out
+              </button>
+              <button
+                type="button"
+                class="quiet icon-only"
                 aria-label="Close"
                 title="Close"
                 onClick={() => {
@@ -555,7 +578,6 @@ function CloudMenu(props: {
                 </div>
               </Show>
               <Show when={section() === 'projects'}>
-                <h3>Shared projects</h3>
                 <div class="cloud-row">
                   <input
                     placeholder="Find a project"
@@ -565,12 +587,15 @@ function CloudMenu(props: {
                   />
                   <button
                     type="button"
+                    class="icon-only"
+                    aria-label="Refresh projects"
+                    title="Refresh"
                     disabled={busy()}
                     onClick={() => {
                       run(refresh);
                     }}
                   >
-                    Refresh
+                    <Icon name="updates" />
                   </button>
                 </div>
                 <details open={!window.matchMedia(reviewScreen).matches}>
@@ -738,15 +763,17 @@ function CloudMenu(props: {
                         <div class="cloud-actions">
                           <button
                             type="button"
+                            class="quiet icon-only"
+                            aria-label="Copy link"
+                            title="Copy link"
                             onClick={() => {
                               copy(location.origin + '/?project=' + p.id);
                             }}
                           >
-                            Copy link
+                            <Icon name="link" />
                           </button>
                           <button
                             type="button"
-                            class="primary"
                             disabled={
                               p.id === projectId() ||
                               busy() ||
@@ -774,10 +801,9 @@ function CloudMenu(props: {
                   Bluewing and choose which projects to share.
                 </p>
                 <div class="cloud-row cloud-endpoint">
-                  <textarea
+                  <input
                     aria-label="MCP endpoint"
                     readonly
-                    rows={2}
                     spellcheck="false"
                     value={endpoint}
                     onFocus={(e) => {
@@ -1197,6 +1223,22 @@ function CloudMenu(props: {
                               <Show when={account().emailSignIn}>
                                 <button
                                   type="button"
+                                  class={[
+                                    'quiet',
+                                    {
+                                      'icon-only':
+                                        !!member.email &&
+                                        emailMember() !== member.id,
+                                    },
+                                  ]}
+                                  aria-label={
+                                    emailMember() !== member.id && member.email
+                                      ? 'Edit email'
+                                      : undefined
+                                  }
+                                  title={
+                                    member.email ? 'Edit email' : undefined
+                                  }
                                   disabled={busy()}
                                   aria-expanded={
                                     emailMember() === member.id
@@ -1212,25 +1254,38 @@ function CloudMenu(props: {
                                     setConfirm('');
                                   }}
                                 >
-                                  {emailMember() === member.id
-                                    ? 'Cancel'
-                                    : member.email
-                                      ? 'Edit email'
-                                      : 'Add email'}
+                                  {emailMember() === member.id ? (
+                                    'Cancel'
+                                  ) : member.email ? (
+                                    <Icon name="edit" />
+                                  ) : (
+                                    'Add email'
+                                  )}
                                 </button>
                               </Show>
                               <Show when={member.role !== 'owner'}>
                                 <button
                                   type="button"
-                                  class="danger"
+                                  class={[
+                                    'danger quiet',
+                                    { 'icon-only': confirm() !== member.id },
+                                  ]}
+                                  aria-label={
+                                    confirm() === member.id
+                                      ? undefined
+                                      : 'Remove'
+                                  }
+                                  title="Remove member"
                                   disabled={busy()}
                                   onClick={() => {
                                     revoke('members', member.id);
                                   }}
                                 >
-                                  {confirm() === member.id
-                                    ? 'Confirm removal'
-                                    : 'Remove'}
+                                  {confirm() === member.id ? (
+                                    'Confirm removal'
+                                  ) : (
+                                    <Icon name="delete" />
+                                  )}
                                 </button>
                               </Show>
                             </div>
@@ -1358,33 +1413,6 @@ function CloudMenu(props: {
                 </details>
               </Show>
             </div>
-            <div class="cloud-footer">
-              <div>
-                <strong>{user().orgName}</strong>
-                <small>
-                  {user().name} · {user().role}
-                </small>
-              </div>
-              <button
-                type="button"
-                disabled={busy() || props.controller.busy()}
-                onClick={() => {
-                  run(async () => {
-                    if (props.controller.project())
-                      await props.controller.closeProject();
-                    await api('logout', 'POST');
-                    announceAccountChange();
-                    if (typeof caches !== 'undefined')
-                      await caches
-                        .delete('bluewing-page-images-v1' + cloud.namespace)
-                        .catch(() => false);
-                    location.assign('/');
-                  });
-                }}
-              >
-                Sign out
-              </button>
-            </div>
           </ModalForm>
         </Portal>
       </Show>
@@ -1393,6 +1421,14 @@ function CloudMenu(props: {
 }
 
 export async function mount(root: HTMLElement) {
+  // iOS zooms the page into any field under 16px unless a maximum is set. It
+  // still lets people pinch to zoom. Android would not, so leave it alone.
+  if (CSS.supports('-webkit-touch-callout', 'none')) {
+    const viewport = document.querySelector<HTMLMetaElement>(
+      'meta[name="viewport"]',
+    );
+    if (viewport) viewport.content += ', maximum-scale=1';
+  }
   try {
     const directory = await api<Directory>('account');
     const expire = () => {
