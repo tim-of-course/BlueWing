@@ -2,10 +2,7 @@ import { parentPort } from 'node:worker_threads';
 import type { Work } from './pool';
 import { Models } from './models';
 import { createCanvas, ImageData, Path2D } from '@napi-rs/canvas';
-import {
-  PdfiumDocument,
-  type WarmRuntime,
-} from '../../../src/pdf/pdfium-document';
+import { PdfiumDocument } from '../../../src/pdf/pdfium-document';
 import { openFile } from '../../../src/pdf/random-file';
 import { paintOverlay } from '../../../src/components/canvas/overlay';
 import { frame } from '../../../src/cloud/jobs';
@@ -17,41 +14,18 @@ import { renderModel } from '../../../src/cloud/model-image';
 Object.assign(globalThis, { Path2D });
 if (!parentPort) throw new Error('Expected a PDF worker thread');
 const port = parentPort;
+let document: PdfiumDocument | undefined;
+let opened: string | undefined;
 const idle = () => {};
-// Every PDF shares one PDFium runtime. The pool sends PDFs of a single scope.
-let warm: WarmRuntime | undefined;
-/** Oldest first. A cost is the most source bytes that the reader keeps. */
-const documents = new Map<string, { pdf: PdfiumDocument; cost: number }>();
-const budget = 32 * 1024 * 1024;
-const maxOpen = 24;
-// PDFium's memory never shrinks. Past this size keep only the latest PDF.
-const crowded = 192 * 1024 * 1024;
-const heap = () => warm?.heap.HEAPU8.length ?? 0;
-/** Close the oldest PDFs until this many more, of this cost, fit. */
-function makeRoom(more: number, cost: number) {
-  let used = cost;
-  for (const { pdf, cost } of documents.values()) used += cost + pdf.indexBytes;
-  for (const [key, { pdf, cost }] of documents) {
-    if (documents.size + more <= 1) break;
-    if (documents.size + more <= maxOpen && used <= budget && heap() <= crowded)
-      break;
-    used -= cost + pdf.indexBytes;
-    documents.delete(key);
-    pdf.close();
-  }
-}
 async function open(key: string, size: number, directory?: Uint8Array) {
-  const found = documents.get(key);
-  if (found) {
-    documents.delete(key);
-    documents.set(key, found);
-    return found.pdf;
-  }
+  if (document && opened === key) return document;
+  // The pool sends another PDF only when it may share this PDFium runtime.
+  const warm = document?.close();
+  document = undefined;
+  if (warm) models = new Models();
   if (!Number.isSafeInteger(size) || size <= 0)
     throw new Error('Missing source PDF');
-  const cost = Math.min(size, budget);
-  makeRoom(1, cost);
-  const pdf = await PdfiumDocument.open(
+  document = await PdfiumDocument.open(
     {
       openFile: (runtime) =>
         openFile(
@@ -69,11 +43,10 @@ async function open(key: string, size: number, directory?: Uint8Array) {
     undefined,
     warm,
   );
-  warm = { runtime: pdf.runtime, heap: pdf.heap };
-  documents.set(key, { pdf, cost });
-  return pdf;
+  opened = key;
+  return document;
 }
-const models = new Models();
+let models = new Models();
 async function report(work: Extract<Work, { kind: 'calculate' }>) {
   const model = models.open(work);
   const task = { ...work, project: model.project };
@@ -173,12 +146,9 @@ interface Message {
 port.on('message', ({ task, key, size, directory }: Message) => {
   void perform(task, () => open(key, size, directory)).then(
     (data) => {
-      makeRoom(0, 0);
       const bytes = Uint8Array.from(data);
-      const keys = [...documents.keys()];
-      port.postMessage({ bytes, models: models.ids, keys, heap: heap() }, [
-        bytes.buffer,
-      ]);
+      const sound = document?.intact ?? true;
+      port.postMessage({ bytes, models: models.ids, sound }, [bytes.buffer]);
     },
     (error: unknown) => {
       port.postMessage({

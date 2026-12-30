@@ -92,8 +92,8 @@ const small = Object.fromEntries(['A', 'B', 'C'].map((n) => [n, plan(n)]));
 const draw = (pool, name, scope, task = image, bytes = small[name]) =>
   pool.run(name, bytes.length, task, reader(bytes), undefined, scope);
 /** Threads started while running this on a new pool, stopped afterwards. */
-async function using(capacity, run) {
-  const pool = new Pool(capacity);
+async function using(capacity, run, memory = () => 0) {
+  const pool = new Pool(capacity, memory);
   const before = spawns;
   try {
     await run(pool, () => spawns - before);
@@ -143,47 +143,18 @@ test('PDFs swapped inside one thread give the same results as a thread each', as
 
 test('one organization moving across many PDFs starts only the pool’s threads', () =>
   using(2, async (pool, started) => {
-    const names = Array.from({ length: 30 }, (_, i) => 'P' + i);
-    await Promise.all(
-      names.map((name) => draw(pool, name, 'org', image, small.A)),
-    );
-    for (const name of names) await draw(pool, name, 'org', image, small.A);
+    for (let i = 0; i < 40; i++)
+      await draw(pool, 'P' + (i % 15), 'org', image, small.A);
     assert.equal(started(), 2);
-  }));
-
-test('a thread closes its oldest PDFs by count and by size, and can reopen them', () =>
-  using(1, async (pool, started) => {
-    const expected = await draw(pool, 'A', 'org');
-    for (let i = 0; i < 23; i++)
-      await draw(pool, 'P' + i, 'org', image, small.B);
-    await draw(pool, 'A', 'org');
-    assert.equal(pool.slots[0].keys.length, 24);
-    await draw(pool, 'C', 'org');
-    const { keys } = pool.slots[0];
-    assert.equal(keys.length, 24);
-    assert.ok(!keys.includes('P0') && keys.includes('P1'));
-    const [first, second] = [plan('X', 18_000_000), plan('Y', 18_000_000)];
-    await draw(pool, 'X', 'org', image, first);
-    assert.ok(pool.slots[0].keys.includes('A'));
-    await draw(pool, 'Y', 'org', image, second);
-    assert.deepEqual(pool.slots[0].keys, ['Y']);
-    assert.deepEqual(await draw(pool, 'A', 'org'), expected);
-    assert.equal(started(), 1);
   }));
 
 test('a reopened PDF gets its directory again, and an open one does not', () =>
   using(1, async (pool) => {
     const bytes = plan('D', 6_000_000);
     const index = packIndex(bytes, 0, [0]);
+    const directory = () => Promise.resolve(index);
     const indexed = () =>
-      pool.run(
-        'D',
-        bytes.length,
-        image,
-        reader(bytes),
-        () => Promise.resolve(index),
-        'org',
-      );
+      pool.run('D', bytes.length, image, reader(bytes), directory, 'org');
     await draw(pool, 'A', 'org');
     const sent = [];
     const { worker } = pool.slots[0];
@@ -194,83 +165,74 @@ test('a reopened PDF gets its directory again, and an open one does not', () =>
     };
     const first = await indexed();
     await indexed();
-    await draw(pool, 'X', 'org', image, plan('X', 30_000_000));
+    await draw(pool, 'A', 'org');
     assert.deepEqual(await indexed(), first);
     assert.deepEqual(sent, [true, false, false, true]);
   }));
 
-test('a thread with a grown heap is replaced before it opens another PDF', () =>
+test('every PDF gets a new thread once the process holds 1 GiB', async () => {
+  let held = 0;
+  await using(
+    1,
+    async (pool, started) => {
+      const expected = await draw(pool, 'A', 'org');
+      await draw(pool, 'B', 'org');
+      assert.equal(started(), 1);
+      held = 1024 ** 3;
+      assert.deepEqual(await draw(pool, 'A', 'org'), expected);
+      await draw(pool, 'B', 'org');
+      await draw(pool, 'B', 'org');
+      assert.equal(started(), 3);
+      held = 0;
+      await draw(pool, 'A', 'org');
+      assert.equal(started(), 3);
+    },
+    () => held,
+  );
+});
+
+test('a thread that opened a damaged PDF opens no other', () =>
   using(1, async (pool, started) => {
-    await draw(pool, 'A', 'org');
-    assert.ok(pool.slots[0].heap > 0);
-    pool.slots[0].heap = 257 * 1024 * 1024;
-    await draw(pool, 'A', 'org');
+    const expected = await draw(pool, 'A', 'org');
+    // PDFium finds the objects again if this points to the wrong place.
+    const damaged = Buffer.from(
+      small.B.toString('latin1').replace(/startxref\n\d+/, 'startxref\n9'),
+      'latin1',
+    );
+    await draw(pool, 'damaged', 'org', image, damaged);
+    await draw(pool, 'damaged', 'org', image, damaged);
     assert.equal(started(), 1);
-    pool.slots[0].heap = 257 * 1024 * 1024;
-    await draw(pool, 'B', 'org');
+    assert.deepEqual(await draw(pool, 'A', 'org'), expected);
     assert.equal(started(), 2);
   }));
 
 test('PDFs of two organizations never share a thread', () =>
-  using(1, async (pool, started) => {
-    const expected = { A: await draw(pool, 'A'), B: await draw(pool, 'B') };
+  using(2, async (pool, started) => {
     const owners = new Map();
-    for (const scope of ['one', 'two', 'one'])
-      // Even the same key belongs to one organization only.
-      for (const name of ['A', 'B', 'A']) {
-        assert.deepEqual(await draw(pool, name, scope), expected[name]);
-        const { worker } = pool.slots[0];
-        assert.equal(owners.get(worker) ?? scope, scope);
-        owners.set(worker, scope);
-      }
-    assert.equal(owners.size, 3);
-    assert.equal(started(), 5);
+    const start = pool.start.bind(pool);
+    pool.start = (slot, item) => {
+      const seen = owners.get(slot.worker) ?? item.scope;
+      assert.equal(seen, item.scope);
+      owners.set(slot.worker, item.scope);
+      start(slot, item);
+    };
+    const scopes = ['one', 'two', 'three', undefined];
+    const run = (i) => {
+      const scope = scopes[(i * i + (i >> 2)) % 4];
+      return draw(pool, `${scope}/${i % 5}`, scope, image, small.A);
+    };
+    for (let i = 0; i < 12; i++) await run(i);
+    await Promise.all(Array.from({ length: 36 }, (_, i) => run(i)));
+    assert.equal(owners.size, started());
+    assert.ok(owners.size > 4);
   }));
 
 test('two organizations taking turns each keep a thread', () =>
   using(2, async (pool, started) => {
-    for (let i = 0; i < 4; i++)
-      for (const name of ['A', 'B', 'C']) {
-        await draw(pool, name, 'one');
-        await draw(pool, name, 'two');
-      }
+    for (let i = 0; i < 12; i++)
+      for (const scope of ['one', 'two'])
+        await draw(pool, scope + (i % 3), scope, image, small.A);
     assert.equal(started(), 2);
-  }));
-
-test('two busy organizations keep a thread each, and a third gets its turn', () =>
-  using(2, async (pool, started) => {
-    const burst = (scopes) =>
-      Promise.all(
-        Array.from({ length: 12 }, (_, i) =>
-          draw(pool, 'P' + i, scopes[i % scopes.length], image, small.A),
-        ),
-      );
-    await burst(['one', 'two']);
-    await burst(['one', 'two']);
-    assert.equal(started(), 2);
-    await burst(['one', 'two', 'three']);
-    assert.ok(started() > 2);
-  }));
-
-test('at most sixteen later PDFs pass one from an organization with a busy thread', () =>
-  using(2, async (pool) => {
-    await Promise.all([draw(pool, 'A', 'one'), draw(pool, 'B', 'two')]);
-    const free = pool.slots.find((slot) => slot.scope === 'one');
-    pool.slots.find((slot) => slot !== free).busy = true;
-    free.busy = true;
-    const order = [];
-    pool.start = (slot, item) => {
-      slot.busy = true;
-      order.push(item.key);
-    };
-    void draw(pool, 'waiting', 'two', image, small.C);
-    for (let i = 0; i < 20; i++)
-      void draw(pool, 'P' + i, 'one', image, small.A);
-    while (!order.includes('waiting')) {
-      free.busy = false;
-      pool.pump();
-    }
-    assert.equal(order.indexOf('waiting'), 16);
   }));
 
 test('without a scope every PDF gets its own thread', () =>
@@ -280,7 +242,7 @@ test('without a scope every PDF gets its own thread', () =>
       ['A'],
       ['B'],
       ['A', 'org'],
-      ['B', 'org'],
+      ['C', 'org'],
       ['B'],
       ['A'],
     ])
@@ -288,29 +250,77 @@ test('without a scope every PDF gets its own thread', () =>
     assert.equal(started(), 5);
   }));
 
-test('a calculation borrows a thread and leaves its PDFs and organization alone', () =>
+test('jobs start in the same order with and without a scope', async () => {
+  // Three organizations, warm and cold PDFs, estimates and a very large file.
+  const jobs = Array.from({ length: 40 }, (_, i) => ({
+    scope: 'org' + (i % 3),
+    key: i % 7 === 6 ? 'model' : `${i % 3}/${(i * i) % 4}`,
+    size: i % 7 === 6 ? 0 : i % 11 === 10 ? 200 * 1024 * 1024 : 1000,
+  }));
+  const simulate = (scoped) =>
+    using(2, (pool) => {
+      const order = [];
+      let clock = 0;
+      pool.start = (slot, item) => {
+        slot.busy = true;
+        order.push([pool.slots.indexOf(slot), item.name]);
+      };
+      jobs.forEach(({ key, size, scope }, i) => {
+        const task = size ? image : calculation;
+        void pool.run(
+          key,
+          size,
+          task,
+          reader(small.A),
+          undefined,
+          scoped ? scope : undefined,
+        );
+        const item = pool.queue.at(-1);
+        if (item) item.name = i;
+      });
+      while (pool.queue.length) {
+        // The thread that started first finishes first.
+        const slot = pool.slots
+          .filter((s) => s.busy)
+          .sort((a, b) => a.last - b.last)[0];
+        slot.busy = false;
+        slot.last = ++clock;
+        pool.pump();
+      }
+      simulated.push(order);
+      return Promise.resolve();
+    });
+  const simulated = [];
+  await simulate(true);
+  await simulate(false);
+  assert.ok(simulated[0].length > 30);
+  assert.deepEqual(
+    simulated[0].map(([, name]) => name),
+    simulated[1].map(([, name]) => name),
+  );
+});
+
+test('a calculation borrows a thread and leaves its PDF and organization alone', () =>
   using(1, async (pool, started) => {
     await draw(pool, 'A', 'one');
     const [slot] = pool.slots;
     const start = pool.start.bind(pool);
-    const borrowed = [];
     pool.start = (thread, item) => {
       if (item.task.kind !== 'calculate') return start(thread, item);
-      borrowed.push(thread);
+      assert.equal(thread, slot);
+      thread.models = [item.task.model];
       item.resolve(new Uint8Array());
     };
     await pool.run('model', 0, calculation, reader(small.A), undefined, 'two');
-    assert.deepEqual(borrowed, [slot]);
-    assert.equal(slot.scope, 'one');
+    assert.deepEqual([slot.scope, slot.key], ['one', 'A']);
     await draw(pool, 'B', 'one');
-    assert.deepEqual(slot.keys, ['A', 'B']);
+    assert.deepEqual([slot.scope, slot.key, slot.models], ['one', 'B', []]);
     assert.equal(started(), 1);
   }));
 
 test('a PDF over 128 MiB closes another idle one, also when a thread is reused', () =>
   using(2, async (pool, started) => {
-    await draw(pool, 'A', 'org');
-    await Promise.all([draw(pool, 'B', 'org'), draw(pool, 'C', 'org')]);
+    await Promise.all([draw(pool, 'A', 'org'), draw(pool, 'B', 'org')]);
     const [first, second] = pool.slots;
     first.size = 200 * 1024 * 1024;
     first.last = 2;
@@ -319,33 +329,61 @@ test('a PDF over 128 MiB closes another idle one, also when a thread is reused',
       item.resolve(new Uint8Array());
       assert.equal(slot, second);
     };
-    await pool.run(
-      'huge',
-      200 * 1024 * 1024,
-      image,
-      reader(small.A),
-      undefined,
-      'org',
-    );
+    const size = 200 * 1024 * 1024;
+    await pool.run('huge', size, image, reader(small.A), undefined, 'org');
     assert.deepEqual(pool.slots, [second]);
     assert.equal(started(), 2);
   }));
 
-test('a failed PDF or read discards the thread, and the next PDF is exact', () =>
+test('a failure in a reused thread is tried once more in a new one', () =>
   using(1, async (pool, started) => {
+    const expected = await draw(pool, 'B');
+    await draw(pool, 'A', 'org');
+    const before = started();
+    // The first thread fails only because of what it did earlier.
+    const { worker } = pool.slots[0];
+    const post = worker.postMessage.bind(worker);
+    worker.postMessage = (message) => post({ ...message, size: -1 });
+    assert.deepEqual(await draw(pool, 'B', 'org'), expected);
+    assert.equal(started(), before + 1);
+    // A crash of a reused thread fails no job, and a bad PDF fails only its own.
+    await draw(pool, 'A', 'org');
+    const lost = draw(pool, 'B', 'org');
+    pool.slots[0].worker.emit('error', new Error('Out of memory'));
+    assert.deepEqual(await lost, expected);
+    await draw(pool, 'A', 'org');
+    const junk = Buffer.alloc(5000, 65);
+    const [bad, good] = await Promise.allSettled([
+      draw(pool, 'bad', 'org', image, junk),
+      draw(pool, 'B', 'org'),
+    ]);
+    assert.match(bad.reason.message, /Invalid PDF file/);
+    assert.deepEqual(good.value, expected);
+    // A new thread reports a failure at once, like a pool without reuse.
+    const now = started();
+    await assert.rejects(draw(pool, 'bad', 'other', image, junk));
+    assert.equal(started(), now + 1);
+  }));
+
+test('a read that fails or comes back empty fails only its own job', () =>
+  using(1, async (pool) => {
     const expected = await draw(pool, 'A', 'org');
-    await assert.rejects(
-      draw(pool, 'bad', 'org', image, Buffer.alloc(5000, 65)),
-    );
-    assert.deepEqual(await draw(pool, 'A', 'org'), expected);
-    assert.equal(started(), 2);
     const gone = () => Promise.reject(new Error('Disconnected'));
-    await assert.rejects(pool.run('B', 900, image, gone, undefined, 'org'));
     // An interrupted host answers its pending read with nothing.
     const empty = () => Promise.resolve(new Uint8Array());
-    await assert.rejects(pool.run('B', 900, image, empty, undefined, 'org'));
+    for (const read of [gone, empty]) {
+      await assert.rejects(pool.run('B', 900, image, read, undefined, 'org'));
+      assert.deepEqual(await draw(pool, 'A', 'org'), expected);
+    }
+  }));
+
+test('a thread that stops while idle is replaced', () =>
+  using(1, async (pool, started) => {
+    const expected = await draw(pool, 'A', 'org');
+    await pool.slots[0].worker.terminate();
+    assert.equal(pool.slots.length, 0);
     assert.deepEqual(await draw(pool, 'A', 'org'), expected);
-    assert.equal(started(), 4);
+    assert.equal(started(), 2);
   }));
 
 test('a late range for one PDF never reaches the next', () =>
