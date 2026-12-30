@@ -479,11 +479,13 @@ export class Ledger {
     session: ProjectSession,
     sizes: number[],
     base?: { project: Project; revision: number },
+    /** Its serialized length, or a little more. */
+    length = projectLength(session.accepted),
   ) {
     this.active = session;
     this.sizes = sizes;
     session.retainHistory(sizes.length);
-    this.sizeBound = projectLength(session.accepted);
+    this.sizeBound = length;
     if (base) this.draftBase = base;
     this.kv.put('revision', session.accepted.revision);
   }

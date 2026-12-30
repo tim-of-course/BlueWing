@@ -172,6 +172,8 @@ export class ProjectServer {
   private readonly open = new Map<string, Open>();
   /** Frozen revisions that drafts started from, or that are due a saved copy. */
   private readonly bases = new Map<string, Project>();
+  /** Many drafts start from one revision. Measure it once. */
+  private readonly lengths = new WeakMap<Project, number>();
   /** Estimates in flight keep their exact revision through later edits. */
   private readonly models = new Map<string, Project>();
 
@@ -253,12 +255,13 @@ export class ProjectServer {
     token: string,
     size: number,
     base?: { project: Project; revision: number },
+    length?: number,
   ): Open {
     const outbox = new Outbox();
     const ledger = new Ledger(outbox, true, {
       pin: (job) => this.pin(head, entry, job),
     });
-    ledger.adopt(session, sizes, base);
+    ledger.adopt(session, sizes, base, length);
     outbox.take();
     const entry: Open = { ledger, outbox, token, size };
     return entry;
@@ -277,10 +280,22 @@ export class ProjectServer {
       trustedProject,
     );
     session.restoreHistory(history);
-    const entry = this.entry(head, session, sizes, token, 0, {
-      project: start,
-      revision: base,
-    });
+    let length = this.lengths.get(from);
+    if (length === undefined) {
+      length = projectLength(from);
+      this.lengths.set(from, length);
+    }
+    // The ledger counts later edits in the same way.
+    for (const edit of edits) length += JSON.stringify(edit).length * 2 + 128;
+    const entry = this.entry(
+      head,
+      session,
+      sizes,
+      token,
+      0,
+      { project: start, revision: base },
+      length,
+    );
     this.hold(keyOf(projectId, workId), entry);
     return entry;
   }
