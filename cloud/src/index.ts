@@ -30,6 +30,7 @@ import { room, workspace, type Env } from './env';
 import { unwrap } from './ledger';
 import { skillApi } from './skills';
 import { terminalApi, pairingApi } from './terminal';
+import { emptyTrash, recoverProject, trashProject } from './trash';
 import { provider } from './oauth';
 export { ProjectRoom, WorkRoom } from './rooms';
 export { RenderHost } from './compute';
@@ -95,7 +96,7 @@ async function create(env: Env, actor: Actor, request: Request) {
     await room(env, actor, projectId).initialize(project),
   );
   await env.DIRECTORY.prepare(
-    'UPDATE projects SET ready=1 WHERE id=? AND org_id=?',
+    'UPDATE projects SET ready=1 WHERE id=? AND org_id=? AND ready=0',
   )
     .bind(projectId, actor.orgId)
     .run();
@@ -170,6 +171,10 @@ async function api(request: Request, env: Env, url: URL) {
     );
   if (!match) return accountApi(env, actor, request, path);
   const projectId = id(match[1]);
+  if (action === 'trash' && method === 'POST')
+    return trashProject(env, actor, projectId);
+  if (action === 'recover' && method === 'POST')
+    return recoverProject(env, actor, projectId);
   await checkProject(env, actor, projectId, action.startsWith('assets/'));
   if (action === 'copy' && method === 'POST')
     return copyProject(env, actor, projectId, request);
@@ -368,5 +373,8 @@ export default {
     } catch (error) {
       return failure(error);
     }
+  },
+  scheduled(_event: ScheduledController, env: Env) {
+    return emptyTrash(env);
   },
 } satisfies ExportedHandler<Env>;

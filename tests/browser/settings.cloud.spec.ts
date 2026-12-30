@@ -23,6 +23,10 @@ async function settings(page: Page, role: 'owner' | 'viewer') {
     projects: [
       { id: 'project', name: project, revision: 5, updated: 1785283823 },
     ],
+    trashed:
+      role === 'owner'
+        ? [{ id: 'old', name: project, deletes: 1786493423 }]
+        : [],
     allowance: { limit: 1000, used: 12, revision: 1 },
     storage: { bytes: 1024, limit: 2 ** 30 },
     emailSignIn: true,
@@ -100,6 +104,10 @@ test.describe('phone settings', () => {
     const { dialog, button, check } = await settings(page, 'owner');
     await dialog.getByText('Project files and history').tap();
     await expect(button('Import .bluewing')).toBeVisible();
+    await dialog.getByText('Trashed (1)').tap();
+    await expect(button('Recover')).toBeVisible();
+    await button('Delete').tap();
+    await expect(button('Move to trash')).toBeVisible();
     await check('Projects');
 
     await button('Agents').tap();

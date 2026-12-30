@@ -43,7 +43,12 @@ import type {
 type Summary = Omit<CommandResult, 'project'>;
 type Commit = EditResult & { sync: ProjectSync };
 type Header =
-  'Live' | 'Connecting' | 'Reconnecting' | 'Sign in again' | 'Cloud';
+  | 'Live'
+  | 'Connecting'
+  | 'Reconnecting'
+  | 'Sign in again'
+  | 'Project deleted'
+  | 'Cloud';
 export type Panel = 'projects' | 'agents' | 'skills' | 'team';
 export type Signal =
   | { type: 'status' }
@@ -429,12 +434,10 @@ export class CloudStorage implements ProjectStorage {
     );
   }
   lost(error: unknown) {
-    if (
-      error instanceof CloudError &&
-      (error.status === 401 || error.status === 403)
-    ) {
+    if (error instanceof CloudError && [401, 403, 404].includes(error.status)) {
       this.disconnect();
-      this.status = 'Sign in again';
+      // Returning to this tab checks again, in case it was recovered.
+      this.status = error.status === 404 ? 'Project deleted' : 'Sign in again';
       this.publish();
       return;
     }

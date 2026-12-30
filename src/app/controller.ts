@@ -915,6 +915,9 @@ export function createWorkspace(
         );
       }
     },
+    forgetProject(path) {
+      setRecentProjects((items) => items.filter((item) => item.path !== path));
+    },
     closeProject: () => command('project.close'),
     async renameProject(name) {
       await command('project.rename', { name });

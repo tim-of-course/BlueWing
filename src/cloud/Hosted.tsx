@@ -213,6 +213,10 @@ function StorageDetails(props: {
               <br />
               Pending PDF uploads {formatBytes(data.totals.uploading)} ·
               Unfinished imports {formatBytes(data.totals.importing)}
+              <Show when={data.totals.trashed > 0}>
+                <br />
+                PDFs in trashed projects {formatBytes(data.totals.trashed)}
+              </Show>
             </small>
             <Show when={data.totals.reused > 0}>
               <small>
@@ -281,7 +285,7 @@ function CloudMenu(props: {
   const [status, setStatus] = createSignal(cloud.status);
   const [progress, setProgress] = createSignal(cloud.progress);
   const problem = () =>
-    status() === 'Reconnecting' || status() === 'Sign in again';
+    ['Reconnecting', 'Sign in again', 'Project deleted'].includes(status());
   const [account, setAccount] = createSignal(cloud.directory);
   const [section, setSection] = createSignal<Panel | null>(null);
   const [busy, setBusy] = createSignal(false);
@@ -393,6 +397,29 @@ function CloudMenu(props: {
         if (projectId() === result.id) open(null);
         else setNote(result.name + ' is ready to open.');
       });
+    });
+  };
+  const trash = (id: string) => {
+    if (confirm() !== id) {
+      setConfirm(id);
+      return;
+    }
+    const controller = props.controller;
+    const current = projectId() === id;
+    run(async () => {
+      setConfirm('');
+      // Closing first keeps the project if this tab has unsent work in it.
+      if (current) await controller.closeProject();
+      await retry(() => api('projects/' + id + '/trash', 'POST'));
+      controller.forgetProject(id);
+      await refresh();
+    });
+  };
+  const recover = (id: string, name: string) => {
+    run(async () => {
+      await retry(() => api('projects/' + id + '/recover', 'POST'));
+      await refresh();
+      setNote(name + ' was recovered.');
     });
   };
   const revoke = (kind: 'members' | 'connections', id: string) => {
@@ -785,6 +812,29 @@ function CloudMenu(props: {
                           >
                             <Icon name="link" />
                           </button>
+                          <Show when={user().role === 'owner'}>
+                            <button
+                              type="button"
+                              class={[
+                                'danger quiet',
+                                { 'icon-only': confirm() !== p.id },
+                              ]}
+                              aria-label={
+                                confirm() === p.id ? undefined : 'Delete'
+                              }
+                              title="Delete project"
+                              disabled={busy() || props.controller.busy()}
+                              onClick={() => {
+                                trash(p.id);
+                              }}
+                            >
+                              {confirm() === p.id ? (
+                                'Move to trash'
+                              ) : (
+                                <Icon name="delete" />
+                              )}
+                            </button>
+                          </Show>
                           <button
                             type="button"
                             disabled={
@@ -806,6 +856,42 @@ function CloudMenu(props: {
                     )}
                   </For>
                 </div>
+                <Show when={account().trashed.length > 0}>
+                  <details>
+                    <summary>Trashed ({account().trashed.length})</summary>
+                    <small>
+                      Nobody can open these projects, and they still use
+                      storage. Each one is permanently deleted 14 days after it
+                      was trashed.
+                    </small>
+                    <div class="cloud-list">
+                      <For each={account().trashed}>
+                        {(p) => (
+                          <div class="cloud-row">
+                            <div>
+                              <strong>{p.name}</strong>
+                              <small>
+                                Will be deleted on{' '}
+                                {new Date(
+                                  p.deletes * 1000,
+                                ).toLocaleDateString()}
+                              </small>
+                            </div>
+                            <button
+                              type="button"
+                              disabled={busy()}
+                              onClick={() => {
+                                recover(p.id, p.name);
+                              }}
+                            >
+                              Recover
+                            </button>
+                          </div>
+                        )}
+                      </For>
+                    </div>
+                  </details>
+                </Show>
               </Show>
               <Show when={section() === 'agents'}>
                 <h3>Connect an AI app</h3>
@@ -979,9 +1065,9 @@ function CloudMenu(props: {
                           <strong>{c.label}</strong>
                           <small>
                             {c.projectId
-                              ? account().projects.find(
+                              ? (account().projects.find(
                                   (p) => p.id === c.projectId,
-                                )?.name
+                                )?.name ?? 'Deleted project')
                               : 'All projects'}{' '}
                             ·{' '}
                             {c.computeOnly

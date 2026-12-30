@@ -30,6 +30,7 @@ export interface StorageReport {
     reused: number;
     uploading: number;
     importing: number;
+    trashed: number;
     attachments: number;
   };
   unfinished: Array<{
@@ -46,6 +47,12 @@ export interface ProjectInfo {
   name: string;
   revision: number;
   updated: number;
+}
+export interface TrashedProject {
+  id: string;
+  name: string;
+  /** When it is permanently deleted, in Unix seconds. */
+  deletes: number;
 }
 export interface AgentDraft {
   id: string;
@@ -93,6 +100,8 @@ export interface Directory {
   user: Account;
   members: Member[];
   projects: ProjectInfo[];
+  /** Only owners see these. */
+  trashed: TrashedProject[];
   connections: Connection[];
   storage: { bytes: number; limit: number };
   allowance: Allowance;

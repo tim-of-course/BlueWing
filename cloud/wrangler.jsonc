@@ -11,6 +11,8 @@
     "WORKSPACE_STORAGE": "pinned",
   },
   "preview_urls": false,
+  // Erase projects that have been in the trash for 14 days.
+  "triggers": { "crons": ["17 * * * *"] },
   "assets": {
     "directory": "./build/site",
     "binding": "ASSETS",
