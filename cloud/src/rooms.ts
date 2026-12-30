@@ -52,6 +52,7 @@ import { estimateReference, initialPlan, prepare } from './queries';
 import { operations, outline, type OperationName } from './project-server';
 import { Remote, type Arguments, type Result } from './remote';
 import {
+  callStandbys,
   pull,
   queuePage,
   queueProgress,
@@ -60,6 +61,7 @@ import {
   type Next,
   type Finished,
   type NextReceipt,
+  type Standby,
 } from './queue';
 import {
   active,
@@ -169,6 +171,105 @@ export class ProjectRoom extends DurableObject<Env> {
         !watcher.ignores?.includes(reason)
       )
         watcher.finish(reason);
+    if (reason === 'work') this.callStandbys();
+    else if (reason !== 'revision')
+      for (const standby of this.standbys)
+        if (standby.actor.id === member) standby.call?.();
+  }
+  private seat() {
+    requireThat(
+      this.watchers.size + this.standbys.size < 128,
+      429,
+      'Too many watchers. Ask again without waiting.',
+    );
+  }
+  private standbys = new Set<Standby>();
+  private leaseTimer: ReturnType<typeof setTimeout> | null = null;
+  private callStandbys() {
+    clearTimeout(this.leaseTimer);
+    if (!this.standbys.size) return;
+    const expiry = callStandbys(this.ledger, this.standbys);
+    // A waiter leaves within a minute. Never arm a timer for a day-long lease.
+    const remaining = expiry * 1000 - Date.now();
+    if (remaining < 60_000)
+      this.leaseTimer = setTimeout(() => {
+        this.callStandbys();
+      }, remaining);
+  }
+  /** A pull that sleeps outside the ledger until there is a task for it. The
+   * claim itself is an ordinary pull, with the same checks and receipt. */
+  hold(actor: Actor, operationId: string, input: Next) {
+    return attempt(async () => {
+      const { waitSeconds = 0, ...last } = input;
+      requireThat(
+        !input.report,
+        400,
+        'Report without waitSeconds. If no task comes back, pull again with it.',
+      );
+      // Nothing tells the server that a sleeping client has gone away. Only a
+      // lease returns the task it was given.
+      requireThat(
+        input.leaseSeconds,
+        400,
+        'Pass leaseSeconds with waitSeconds.',
+      );
+      const { queue } = input;
+      const deadline = Date.now() + waitSeconds * 1000;
+      const standby: Standby = { actor, queue, operationId };
+      try {
+        for (;;) {
+          const over =
+            Date.now() >= deadline ||
+            paused(this.ledger, actor) ||
+            unread(this.ledger, actor) > 0;
+          const request = over ? last : input;
+          let value = unwrap(await this.next(actor, operationId, request));
+          if ('handoff' in value)
+            value = unwrap(
+              await workspace(
+                this.env,
+                actor,
+                this.projectId,
+                value.handoff,
+              ).next(
+                actor,
+                this.projectId,
+                operationId,
+                request,
+                value.handoff,
+              ),
+            );
+          if (!('waiting' in value)) return value;
+          if (!this.standbys.has(standby)) {
+            this.seat();
+            this.standbys.add(standby);
+          }
+          await new Promise<void>((resolve) => {
+            const timer = setTimeout(() => {
+              standby.call?.();
+            }, deadline - Date.now());
+            standby.call = () => {
+              clearTimeout(timer);
+              delete standby.call;
+              resolve();
+            };
+            // Work may have arrived since the pull. Look again now that a
+            // later change is sure to find this worker.
+            if (paused(this.ledger, actor) || unread(this.ledger, actor))
+              standby.call();
+            else this.callStandbys();
+          });
+        }
+      } finally {
+        this.standbys.delete(standby);
+        // A retry of this same pull has its receipt now. Any other task it was
+        // called for goes to the next worker.
+        for (const other of this.standbys)
+          if (other.actor.id === actor.id && other.operationId === operationId)
+            other.call?.();
+        this.callStandbys();
+      }
+    });
   }
 
   private privateNotice(
@@ -259,7 +360,7 @@ export class ProjectRoom extends DurableObject<Env> {
             400,
             'Wait with the last processed message ID.',
           );
-          requireThat(this.watchers.size < 128, 429, 'Too many watchers.');
+          this.seat();
           // Register before releasing the ledger, then wait outside its write queue.
           pending = new Promise<void>((resolve) => {
             const watcher = {
@@ -545,11 +646,7 @@ export class ProjectRoom extends DurableObject<Env> {
           reason = release;
           break;
         }
-        requireThat(
-          this.watchers.size < 128,
-          429,
-          'Too many watchers. Read activity without waiting.',
-        );
+        this.seat();
         waited = true;
         reason = await new Promise<string>((resolve) => {
           const watch = {
@@ -788,8 +885,11 @@ export class ProjectRoom extends DurableObject<Env> {
     return this.ledger.run(async () => {
       this.checkPause(actor);
       await checkWriter(this.env, actor, this.projectId, 'draft');
+      // How long a caller will wait is not part of what it asked for.
+      const request = { ...input };
+      delete request.waitSeconds;
       const op =
-        finish?.op ?? (await operation(actor, operationId, { next: input }));
+        finish?.op ?? (await operation(actor, operationId, { next: request }));
       const { value, changed } = pull(
         this.ledger,
         actor,

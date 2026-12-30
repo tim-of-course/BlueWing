@@ -27,6 +27,8 @@ export type Next = {
     limit?: number;
   };
   leaseSeconds?: number;
+  /** Set while a held pull can keep waiting. An empty pull is then not final. */
+  waitSeconds?: number;
   report?: {
     workId: string;
     expectedRevision: number;
@@ -61,6 +63,44 @@ function summary(items: Queued[]) {
   };
 }
 
+const lapsed = ({ ticket }: Queued, time: number) =>
+  ticket.state === 'claimed' && (ticket.leaseUntil ?? Infinity) <= time;
+
+export interface Standby {
+  actor: Actor;
+  queue: string;
+  operationId: string;
+  /** Present while asleep. A worker already called keeps its place without it. */
+  call?: () => void;
+}
+/** Call one waiting worker per free task, first come first served. Returns
+ * when the next lease that could free a task runs out. */
+export function callStandbys(ledger: Ledger, standbys: Iterable<Standby>) {
+  const items = active(ledger);
+  const time = now();
+  const taken = new Set<string>();
+  const rosters = new Map<string, Queued[]>();
+  let nextExpiry = Infinity;
+  for (const standby of standbys) {
+    const { actor, queue } = standby;
+    const key = [actor.id, actor.draftOnly, queue].join(':');
+    const own = rosters.get(key) ?? roster(items, actor, queue);
+    rosters.set(key, own);
+    const free = own.find(
+      (item) =>
+        !taken.has(item.id) &&
+        (item.ticket.state === 'pending' || lapsed(item, time)),
+    );
+    if (free) {
+      taken.add(free.id);
+      standby.call?.();
+    } else
+      for (const { ticket } of own)
+        if (ticket.leaseUntil && ticket.leaseUntil > time)
+          nextExpiry = Math.min(nextExpiry, ticket.leaseUntil);
+  }
+  return nextExpiry;
+}
 export function queueProgress(ledger: Ledger, actor: Actor, queue: string) {
   return summary(roster(active(ledger), actor, queue));
 }
@@ -152,10 +192,13 @@ export function pull(
   draftRevision?: number,
   handoff?: string,
   saved?: Finished,
-): { value: NextReceipt | { handoff: string }; changed: boolean } {
+): {
+  value: NextReceipt | { handoff: string } | { waiting: true };
+  changed: boolean;
+} {
   const prior = ledger.replay(op) as NextReceipt | undefined;
   if (prior) return { value: prior, changed: false };
-  const { queue, worker, takeNext, report, leaseSeconds } = input;
+  const { queue, worker, takeNext, report, leaseSeconds, waitSeconds } = input;
   requireThat(
     takeNext || report,
     400,
@@ -220,9 +263,7 @@ export function pull(
   }
   let assignment: NextReceipt['assignment'] = null;
   if (takeNext) {
-    const expired = (item: Queued) =>
-      item.ticket.state === 'claimed' &&
-      (item.ticket.leaseUntil ?? Infinity) <= time;
+    const expired = (item: Queued) => lapsed(item, time);
     const held = items.find(
       (item) =>
         item.ticket.state === 'claimed' && item.ticket.worker === worker,
@@ -247,6 +288,8 @@ export function pull(
         // The first pass is just a hint. Go through this draft's queue before
         // advancing its attempt, checking eligibility again after any save.
         if (!handoff) return { value: { handoff: next.id }, changed: false };
+        if (waitSeconds && handoff !== next.id)
+          return { value: { waiting: true }, changed: false };
         requireThat(
           handoff === next.id && draftRevision !== undefined,
           409,
@@ -269,6 +312,8 @@ export function pull(
       changed.push(next);
     }
   }
+  if (waitSeconds && !assignment)
+    return { value: { waiting: true }, changed: false };
   const value = {
     ...(saved ? { saved } : {}),
     assignment,

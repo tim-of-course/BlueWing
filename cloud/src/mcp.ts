@@ -287,6 +287,11 @@ function createServer(
             }
           }
           const output = await action(args, offer);
+          // A message can be what ended a held pull.
+          if (name === 'work_next' && args.waitSeconds)
+            unread = (
+              await room(env, actor, id(args.projectId)).contact(actor, name)
+            ).unread;
           if (unread)
             output.content.push({
               type: 'text',
@@ -1130,7 +1135,7 @@ function createServer(
   );
   tool(
     'work_next',
-    'Claim a draft with a unique worker name. Set inspect to {} for its first sheet inspection, adding maxDimension for a crop. The claim comes first, even on inspection failure. Pass workId, revision and attempt to work_edit. Report ready or blocked, optionally taking more work. Use status finish with report.commands to save and review a final batch at expectedRevision before taking the next job. Check saved.status. Warnings or conflicts block the saved draft. Release keeps edits. Optional leaseSeconds permits takeover after expiry. Renew with status renew, leaseSeconds and takeNext false. If empty, use activity and retry at nextExpiry (Unix seconds) without a report. Use a new operationId per pull, the same one on retry.',
+    'Claim a draft with a unique worker name. Set inspect to {} for its first sheet inspection, adding maxDimension for a crop. The claim comes first, even on inspection failure. Pass workId, revision and attempt to work_edit. Report ready or blocked, optionally taking more work. Use status finish with report.commands to save and review a final batch at expectedRevision before taking the next job. Check saved.status. Warnings or conflicts block the saved draft. Release keeps edits. Optional leaseSeconds permits takeover after expiry. Renew with status renew, leaseSeconds and takeNext false. A null assignment means stop. If more work is coming, instead pull again without a report, passing waitSeconds (up to 50) and leaseSeconds to sleep until a task is free. Use a new operationId per pull, the same one on retry.',
     {
       ...project,
       operationId: key,
@@ -1147,6 +1152,7 @@ function createServer(
         })
         .optional(),
       leaseSeconds: z.int().min(15).max(86_400).optional(),
+      waitSeconds: z.int().min(0).max(50).optional(),
       report: z
         .strictObject({
           workId: key,
@@ -1177,6 +1183,9 @@ function createServer(
               ),
             }
           : {}),
+        ...(args.waitSeconds
+          ? { waitSeconds: integer(args.waitSeconds, 'waitSeconds', 0, 50) }
+          : {}),
         ...(report
           ? {
               report: {
@@ -1194,9 +1203,11 @@ function createServer(
         workId: input.report?.workId,
       });
       let receipt = unwrap(
-        report
-          ? await head.next(actor, projectId, op, input)
-          : await live.next(actor, op, input),
+        input.waitSeconds
+          ? await live.hold(actor, op, input)
+          : report
+            ? await head.next(actor, projectId, op, input)
+            : await live.next(actor, op, input),
       );
       if ('handoff' in receipt) {
         const { handoff } = receipt;
