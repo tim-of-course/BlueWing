@@ -26,7 +26,7 @@ test('renderer saturation and queue expiry are retryable without starting anothe
 
 test('sixteen later warm requests can pass a cold one, and the seventeenth waits', () => {
   const pool = new Pool(1);
-  const slot = { key: 'plan', size: 1, busy: true, models: [] };
+  const slot = { keys: ['plan'], size: 1, busy: true, models: [] };
   pool.slots.push(slot);
   const started = [];
   pool.start = (worker, item) => {
@@ -46,8 +46,8 @@ test('sixteen later warm requests can pass a cold one, and the seventeenth waits
 test('a second very large plan waits while other work uses the free thread', () => {
   const pool = new Pool(2);
   const size = 300 * 1024 * 1024;
-  const other = { key: 'other', size: 0, busy: false, models: [] };
-  pool.slots.push({ key: 'plan', size, busy: true, models: [] }, other);
+  const other = { keys: ['other'], size: 0, busy: false, models: [] };
+  pool.slots.push({ keys: ['plan'], size, busy: true, models: [] }, other);
   const started = [];
   pool.start = (slot, item) => {
     slot.busy = true;
@@ -74,8 +74,8 @@ test('kept calculations are limited by their pieces, and the latest always stays
 
 test('model affinity distinguishes same-revision drafts and takeoffs on PDF workers', () => {
   const pool = new Pool(2);
-  const first = { key: 'a', busy: true, models: [] };
-  const second = { key: 'b', busy: true, models: [] };
+  const first = { keys: ['a'], busy: true, models: [] };
+  const second = { keys: ['b'], busy: true, models: [] };
   pool.slots.push(first, second);
   const submit = (x, takeoffId = 'main') =>
     pool.run('model', 0, {
@@ -103,8 +103,8 @@ test('a named calculation waits for its own thread and fails once it is dropped'
   const pool = new Pool(2);
   const task = { kind: 'calculate', takeoffId: 'main', model: 'kept' };
   await assert.rejects(pool.reuse(task), /not open/);
-  const owner = { key: 'a', size: 0, busy: true, models: ['kept'] };
-  const other = { key: 'b', size: 0, busy: false, models: [] };
+  const owner = { keys: ['a'], size: 0, busy: true, models: ['kept'] };
+  const other = { keys: ['b'], size: 0, busy: false, models: [] };
   pool.slots.push(owner, other);
   const started = [];
   pool.start = (slot, item) => {

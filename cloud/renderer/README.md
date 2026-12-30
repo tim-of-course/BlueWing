@@ -8,7 +8,7 @@ A personal, outbound-only compute process for one hosted project. It can run wit
 4. Run `node build/device.mjs https://YOUR-BLUEWING-URL PROJECT-ID PATH-TO-KEY-FILE`. Cloud → Agents has the command with your actual URL and selected project. The last argument is optional if `BLUEWING_MCP_TOKEN` is set in the process environment.
 5. Keep this window open. Press Ctrl+C to stop. Revoke the key in Cloud → Agents when finished.
 
-Two jobs can run at once by default. Set `BLUEWING_SLOTS` to 1 through 4 before launch to change that. Use one slot on a low-memory laptop. Each PDF worker retains up to 32 MiB of recent source ranges. A further 16 MiB of source data and 32 MiB of results can be shared across workers in this process. These are cache limits. PDF decoding, calculations, attached originals and images can take more memory. Stop the helper before sharing a machine with someone else.
+Two jobs can run at once by default. Set `BLUEWING_SLOTS` to 1 through 4 before launch to change that. Use one slot on a low-memory laptop. Each PDF worker keeps recently used PDFs open and retains up to 32 MiB of their source ranges and line indexes. A further 16 MiB of source data and 32 MiB of results can be shared across workers in this process. These are cache limits. PDF decoding, calculations, attached originals and images can take more memory. Stop the helper before sharing a machine with someone else.
 
 Only connect to your trusted Bluewing deployment. It can send the helper PDF data and takeoff calculations for the selected project.
 

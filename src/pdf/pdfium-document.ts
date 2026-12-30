@@ -507,6 +507,10 @@ export class PdfiumDocument {
   // handles or the result of a range-miss retry. The transform is part of the key.
   private vectorIndex = new Map<string, LineIndex>();
   private vectorBytes = 0;
+  /** Memory this document keeps outside PDFium for later line queries. */
+  get indexBytes() {
+    return this.vectorBytes;
+  }
   async lines(sheet: Sheet, probe: Probe, check: Check): Promise<LineMatches> {
     const key = JSON.stringify([
       sheet.pageIndex,
