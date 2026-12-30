@@ -111,6 +111,8 @@ export function mergeProjects(
   incoming: Project,
   live: Project,
   preferIncoming = false,
+  /** Let the result reuse records of the inputs. */
+  share = false,
 ): { project: Project; conflicts: MergeConflict[] } {
   const conflicts: MergeConflict[] = [];
   const strip = (project: Project) => {
@@ -127,8 +129,9 @@ export function mergeProjects(
     conflicts,
     preferIncoming,
   ) as Omit<Project, 'revision'>;
+  const project = { ...merged, revision: live.revision };
   return {
-    project: structuredClone({ ...merged, revision: live.revision }),
+    project: share ? project : structuredClone(project),
     conflicts: structuredClone(conflicts),
   };
 }

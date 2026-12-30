@@ -1,28 +1,75 @@
-import { createServer } from 'node:http';
+import {
+  createServer,
+  type IncomingMessage,
+  type ServerResponse,
+} from 'node:http';
+import { Readable } from 'node:stream';
 import { json } from 'node:stream/consumers';
+import { pipeline } from 'node:stream/promises';
 import { WebSocketServer } from 'ws';
 import type { ComputeTask } from '../../../src/cloud/jobs';
+import { readLines } from '../../../src/cloud/project-stream';
+import {
+  ProjectServer,
+  type At,
+  type ServerRequest,
+} from '../../src/project-server';
 import { Pool, RendererBusy, type Reference } from './pool';
 
 // This port is private to the render object. It has no bucket credentials,
 // project API token, public route, arbitrary file path or Internet access.
 const pool = new Pool(2);
-const server = createServer((request, response) => {
-  if (request.url !== '/model') {
-    response.end('ready');
-    return;
-  }
-  // A page of a calculation that is still open. The host sends the project
-  // over a socket as usual after any other answer.
-  void json(request)
-    .then(async (body) => {
-      const task = body as Reference;
-      const bytes = await pool.reuse(task);
+const projects = new ProjectServer();
+/** Organizations never share this process when it holds large projects. */
+async function answer(request: IncomingMessage, response: ServerResponse) {
+  if (request.url === '/load') {
+    const lines = readLines(
+      Readable.toWeb(request) as ReadableStream<Uint8Array>,
+    );
+    response.end(JSON.stringify(await projects.load(lines)));
+  } else if (request.url === '/project') {
+    const input = (await json(request)) as ServerRequest;
+    response.end(JSON.stringify(await projects.run(input)));
+  } else if (request.url === '/outline') {
+    const outline = projects.outline((await json(request)) as At);
+    if (outline) response.end(JSON.stringify(outline));
+    else response.writeHead(404).end();
+  } else if (request.url === '/read') {
+    const lines = projects.read((await json(request)) as At);
+    if (!lines) response.writeHead(404).end();
+    else
+      await pipeline(
+        Readable.from(
+          (function* () {
+            for (const line of lines) yield line + '\n';
+          })(),
+        ),
+        response,
+      );
+  } else if (request.url === '/model') {
+    const task = (await json(request)) as Reference;
+    // A project this process holds, or a calculation that is still open. The
+    // host sends the project over a socket as usual after a miss.
+    const text = projects.modelText(task.model, task);
+    try {
+      const bytes = await (text ? pool.open(task, text) : pool.reuse(task));
       if (bytes.length > 8_000_000) throw new Error('Result is too large');
       response.setHeader('x-bluewing-model', task.model).end(bytes);
-    })
-    .catch(() => response.writeHead(404).end());
+    } catch (error) {
+      const status = error instanceof RendererBusy ? 429 : 422;
+      response.writeHead(text ? status : 404).end();
+    }
+  } else response.end('ready');
+}
+const server = createServer((request, response) => {
+  void answer(request, response).catch((error: unknown) => {
+    console.error(error instanceof Error ? error.message : 'Request failed');
+    if (response.headersSent) response.destroy();
+    else response.writeHead(500).end();
+  });
 });
+// An import arrives at the speed of the user's connection.
+server.requestTimeout = 600_000;
 const sockets = new WebSocketServer({
   server,
   path: '/compute',

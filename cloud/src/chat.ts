@@ -7,11 +7,11 @@ import {
   requireThat,
   str,
   type Actor,
-  type Env,
   type Fields,
 } from './common';
+import type { Env } from './env';
 import { operation, type Ledger } from './ledger';
-import { planView } from './queries';
+import type { SharedPlan } from '../../src/cloud/protocol';
 
 interface FileInfo {
   id: string;
@@ -169,6 +169,7 @@ export async function append(
   projectId: string,
   operationId: string,
   input: Fields,
+  view: (input: Fields) => SharedPlan | Promise<SharedPlan>,
 ) {
   const op = await operation(actor, operationId, { message: input });
   const saved = ledger.replay(op) as Chat | undefined;
@@ -205,7 +206,7 @@ export async function append(
         })
       : [];
   if (actor.kind !== 'session' && input.view)
-    views.push({ ...planView(ledger.session, fields(input.view)) });
+    views.push({ ...(await view(fields(input.view))) });
   requireThat(
     attachments.length + views.length <= 8 &&
       text.length <= 32000 &&

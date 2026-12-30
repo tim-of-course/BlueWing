@@ -1,14 +1,7 @@
 import type { SignInOptions } from '../../src/cloud/protocol';
 import { limit, startSession } from './access';
-import {
-  body,
-  json,
-  Problem,
-  requireThat,
-  secret,
-  str,
-  type Env,
-} from './common';
+import { body, json, Problem, requireThat, secret, str } from './common';
+import type { Env } from './env';
 
 // Identity services only prove an email address. Bluewing's own membership
 // decides the organization and role, and its own session carries the access.

@@ -103,6 +103,132 @@ export function takeoffProject(
   }
   return view;
 }
+/** A draft that a command on one takeoff can edit in place. It shares the other
+ * takeoffs' records with a frozen project, where a stray write throws. */
+export function takeoffDraft(
+  project: Project,
+  id = mainId(project),
+  shareGeometries = false,
+): Project {
+  const view = takeoffProject(project, id);
+  const main = id === mainId(project);
+  // Copy records are long, and no command on one takeoff writes them.
+  const { copies, ...takeoff } = requireTakeoff(project, id);
+  const draft = structuredClone({
+    ...view,
+    takeoffs: {},
+    ...(shareGeometries ? { geometries: {} } : {}),
+  });
+  delete draft.takeoffId;
+  // A phase view has its own construction and review in place of Main's.
+  if (!main) {
+    delete draft.construction;
+    delete draft.review;
+    if (project.construction) draft.construction = project.construction;
+    if (project.review) draft.review = project.review;
+  }
+  for (const key of ownedCollections)
+    Object.assign(draft, { [key]: { ...project[key], ...draft[key] } });
+  draft.takeoffs = {
+    ...project.takeoffs,
+    [id]: { ...structuredClone(takeoff), ...(copies ? { copies } : {}) },
+  };
+  return draft;
+}
+const separate = new Set<string>([
+  ...ownedCollections,
+  'takeoffs',
+  'construction',
+  'review',
+  'name',
+  'notes',
+]);
+/** Takeoffs that can differ from an accepted project. Its records are frozen,
+ * so the same object is the same content. Undefined means any of them can. */
+export function changedTakeoffs(project: Project, accepted: Project) {
+  const differs = (key: string) =>
+    !sameValue(Reflect.get(project, key), Reflect.get(accepted, key));
+  const main = mainId(accepted);
+  const ids = Object.keys(project.takeoffs);
+  if (
+    ids.length !== Object.keys(accepted.takeoffs).length ||
+    ids.some(
+      (id) =>
+        !Object.hasOwn(accepted.takeoffs, id) ||
+        accepted.takeoffs[id]?.kind !== project.takeoffs[id]?.kind,
+    ) ||
+    [...new Set([...Object.keys(project), ...Object.keys(accepted)])].some(
+      (key) => !separate.has(key) && differs(key),
+    )
+  )
+    return;
+  const changed = new Set<string>();
+  if (differs('construction') || differs('review')) changed.add(main);
+  for (const [id, takeoff] of Object.entries(project.takeoffs)) {
+    const saved = accepted.takeoffs[id];
+    if (saved === takeoff) continue;
+    changed.add(id);
+    // Main owns whatever no other takeoff lists.
+    for (const key of ownedCollections) {
+      const before = saved?.owned[key] ?? [];
+      const after = takeoff.owned[key] ?? [];
+      if (sameValue(before, after)) continue;
+      const kept = (one: string) =>
+        Object.hasOwn(project[key], one) && Object.hasOwn(accepted[key], one);
+      const [a, b] = [new Set(before), new Set(after)];
+      if (
+        before.some((one) => !b.has(one) && kept(one)) ||
+        after.some((one) => !a.has(one) && kept(one))
+      )
+        changed.add(main);
+    }
+  }
+  for (const key of ownedCollections) {
+    const [next, saved] = [project[key], accepted[key]];
+    if (next === saved) continue;
+    const records = [
+      ...Object.keys(next).filter(
+        (id) => !Object.hasOwn(saved, id) || next[id] !== saved[id],
+      ),
+      ...Object.keys(saved).filter((id) => !Object.hasOwn(next, id)),
+    ];
+    if (!records.length) continue;
+    for (const owners of [
+      collectionOwners(project, key),
+      collectionOwners(accepted, key),
+    ])
+      for (const id of records) changed.add(owners.get(id) ?? main);
+  }
+  return changed;
+}
+/** A valid project with one takeoff's records beside the shared sheets. The
+ * others keep only their names, so read it but never save it. */
+export function soloTakeoff(project: Project, id: string): Project {
+  const { takeoffId, construction, review, ...view } = takeoffProject(
+    project,
+    id,
+  );
+  const main = mainId(project) === takeoffId;
+  return {
+    ...view,
+    ...(main && construction ? { construction } : {}),
+    ...(main && review ? { review } : {}),
+    takeoffs: Object.fromEntries(
+      Object.values(project.takeoffs).map((takeoff) => {
+        const { copies, owned, mainTakeoffId, name, kind } = takeoff;
+        const summary = {
+          id: takeoff.id,
+          name,
+          kind,
+          ...(mainTakeoffId ? { mainTakeoffId } : {}),
+          owned: {},
+        };
+        if (takeoff.id !== id) return [takeoff.id, summary];
+        return [id, copies ? { ...takeoff, owned, copies: [] } : takeoff];
+      }),
+    ),
+  };
+}
 const mergedFields = new Set<string>([
   ...ownedCollections,
   'takeoffId',

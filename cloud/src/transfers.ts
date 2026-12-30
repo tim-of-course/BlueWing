@@ -10,11 +10,10 @@ import {
   objectKey,
   requireThat,
   requireWrite,
-  room,
   str,
   type Actor,
-  type Env,
 } from './common';
+import { room, type Env } from './env';
 import { projectLimit, textLimit } from '../../src/cloud/project-stream';
 import { command, unwrap } from './ledger';
 import type { StorageReport } from '../../src/cloud/protocol';
@@ -122,6 +121,7 @@ export async function copyProject(
       saved.lines,
       { id: target, name },
       files,
+      saved.large,
     ),
   );
   await checkWriter(env, actor, source);
@@ -193,7 +193,7 @@ export async function importProject(
   );
   if (request.method === 'DELETE') return cancelImport(env, actor, projectId);
   if (request.headers.get('content-type') === 'application/x-ndjson') {
-    bytes(request, projectLimit * 2);
+    const length = bytes(request, projectLimit * 2);
     const row = await env.DIRECTORY.prepare(
       'SELECT name,ready,revision FROM projects WHERE id=? AND org_id=? AND creator=?',
     )
@@ -212,6 +212,7 @@ export async function importProject(
         request.body as ReadableStream<Uint8Array>,
         { id: projectId, name },
         await readyAssets(env, projectId),
+        length > textLimit,
       ),
     );
     return publish(env, projectId, name);

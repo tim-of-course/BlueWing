@@ -1,14 +1,6 @@
 import { authenticate, checkProject, limit } from './access';
-import {
-  body,
-  hash,
-  id,
-  json,
-  requireThat,
-  uid,
-  type Actor,
-  type Env,
-} from './common';
+import { body, hash, id, json, requireThat, uid, type Actor } from './common';
+import type { Env } from './env';
 
 // These endpoints are for a signed-in editor only. The invitation in a
 // prompt identifies a pending request. It never authorizes a device.

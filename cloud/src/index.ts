@@ -23,12 +23,10 @@ import {
   Problem,
   requireThat,
   requireWrite,
-  room,
   str,
-  workspace,
   type Actor,
-  type Env,
 } from './common';
+import { room, workspace, type Env } from './env';
 import { unwrap } from './ledger';
 import { skillApi } from './skills';
 import { terminalApi, pairingApi } from './terminal';
@@ -37,13 +35,21 @@ export { ProjectRoom, WorkRoom } from './rooms';
 export { RenderHost } from './compute';
 
 type Reply = ReadableStream<Uint8Array> | undefined;
-/** Large projects arrive as a stream. Write the same JSON around it. */
-function projectReply(sync: object, edit?: object) {
+/** Large projects arrive as a stream of the reply's last fields. */
+function projectReply(request: Request, sync: object, edit?: object) {
   const { stream, ...rest } = sync as { stream?: Reply };
   if (!stream) return json(edit ? { ...edit, sync: rest } : rest);
+  if (request.headers.get('x-bluewing-catch-up-v1') !== '1') {
+    // An edit was saved. Its reply only loses the project itself.
+    if (edit) return json({ ...edit, sync: rest });
+    throw new Problem(
+      409,
+      'Bluewing has been updated. Reload this tab to open this project.',
+    );
+  }
   const text = (value: object) => JSON.stringify(value).slice(0, -1);
   const comma = Object.keys(rest).length ? ',' : '';
-  const start = `${edit ? text(edit) + ',"sync":' : ''}${text(rest)}${comma}"snapshot":`;
+  const start = `${edit ? text(edit) + ',"sync":' : ''}${text(rest)}${comma}`;
   const encoder = new TextEncoder();
   const wrap = new TransformStream<Uint8Array, Uint8Array>({
     start(controller) {
@@ -117,7 +123,9 @@ async function api(request: Request, env: Env, url: URL) {
     requireThat(
       match &&
         ['GET', 'HEAD'].includes(method) &&
-        (action === 'device' || action.startsWith('assets/')),
+        (action === 'device' ||
+          action === 'model' ||
+          action.startsWith('assets/')),
       403,
       'Use the MCP endpoint',
     );
@@ -268,16 +276,40 @@ async function api(request: Request, env: Env, url: URL) {
       },
     });
   }
+  if (action === 'model' && method === 'GET') {
+    const workId = url.searchParams.get('work');
+    requireThat(
+      device && !(workId && actor.computeOnly),
+      403,
+      'Open this project in the editor.',
+    );
+    const lines = workId
+      ? await workspace(env, actor, projectId, id(workId)).model(actor, {
+          projectId,
+          workId,
+        })
+      : await object.model();
+    return new Response(unwrap(lines), {
+      headers: {
+        'content-type': 'application/x-ndjson',
+        'cache-control': 'private, no-store',
+      },
+    });
+  }
   if (!action && method === 'GET') {
     const after = integer(
       Number(url.searchParams.get('after') ?? -1),
       'revision',
       -1,
     );
-    return projectReply(unwrap(await object.sync(actor, after, compact)));
+    return projectReply(
+      request,
+      unwrap(await object.sync(actor, after, compact)),
+    );
   }
   if (method === 'GET' && /^versions\/\d+$/.test(action)) {
     return projectReply(
+      request,
       unwrap(
         await object.version(
           actor,
@@ -304,7 +336,7 @@ async function api(request: Request, env: Env, url: URL) {
     const sync = unwrap(
       await object.sync(actor, edit.expectedRevision, compact),
     );
-    return projectReply(sync, reply);
+    return projectReply(request, sync, reply);
   }
   throw new Problem(404, 'Unknown project operation');
 }

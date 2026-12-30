@@ -4,6 +4,7 @@ import {
   inspectTakeoff,
   takeoffProject,
   mergeTakeoff,
+  changedTakeoffs,
   mainId,
   ownedCollections,
 } from './takeoffs';
@@ -21,6 +22,7 @@ import {
 } from './annotations';
 import { searchNotes } from './notes';
 import { isAcceptedGeometry } from './accepted-geometry';
+import { sameValue } from './merge';
 import type {
   Assignment,
   CommandCall,
@@ -1224,9 +1226,44 @@ const projectSchema = object(
   ],
 );
 
+/** Only the records that are not the accepted project's own frozen objects. */
+function unaccepted(project: Project, accepted: Project) {
+  const rest: Record<string, unknown> = { ...project };
+  for (const key of [
+    'sheets',
+    'annotations',
+    'takeoffs',
+    ...ownedCollections,
+  ] as const) {
+    const [records, saved] = [project[key], accepted[key]] as Record<
+      string,
+      unknown
+    >[];
+    if (records && saved && typeof records === 'object')
+      rest[key] = Object.fromEntries(
+        Object.entries(records).filter(
+          ([id, value]) => !Object.hasOwn(saved, id) || saved[id] !== value,
+        ),
+      );
+  }
+  rest.takeoffs = Object.fromEntries(
+    Object.entries(rest.takeoffs as Project['takeoffs']).map(
+      ([id, takeoff]) => {
+        // Copy records are long, and an ordinary edit never changes them.
+        const { copies, ...changed } = takeoff;
+        return copies && copies === accepted.takeoffs[id]?.copies
+          ? [id, changed]
+          : [id, takeoff];
+      },
+    ),
+  );
+  return rest;
+}
+/** An edit of an accepted project repeats only the checks it could affect. */
 export function validateProject(
   input: unknown,
   view = false,
+  accepted?: Project,
 ): asserts input is Project {
   if (
     input &&
@@ -1237,7 +1274,11 @@ export function validateProject(
     throw new Error(
       'Unsupported project format. Create a new takeoff with this version of Bluewing.',
     );
-  validatePayload(projectSchema, input, 'project');
+  validatePayload(
+    projectSchema,
+    accepted ? unaccepted(input as Project, accepted) : input,
+    'project',
+  );
   const project = input as Project;
   checkSizes(project.standardSizes);
   if (project.takeoffId !== undefined && !view)
@@ -1249,6 +1290,7 @@ export function validateProject(
     throw new Error('Exactly one Main takeoff is required');
   if (project.takeoffId === undefined) {
     const takeoffs = Object.entries(project.takeoffs);
+    const changed = accepted && changedTakeoffs(project, accepted);
     for (const [id, takeoff] of takeoffs) {
       if (
         takeoff.id !== id ||
@@ -1262,10 +1304,12 @@ export function validateProject(
         takeoff.mainTakeoffId !== mainId(project)
       )
         throw new Error('Change order must reference Main');
+      if (changed && !changed.has(id)) continue;
       validateTakeoffView(
         takeoffs.length === 1
           ? { ...project, takeoffId: id }
           : takeoffProject(project, id),
+        changed && accepted,
       );
     }
     for (const collection of ownedCollections) {
@@ -1285,8 +1329,11 @@ export function validateProject(
   validateTakeoffView(project);
 }
 
+const takeoffContextLevels = (project: Project, id = mainId(project)) =>
+  (id === mainId(project) ? project : project.takeoffs[id])?.construction
+    ?.levels;
 // Projection selects records and extensions whose shapes the project schema checked.
-function validateTakeoffView(project: Project): void {
+function validateTakeoffView(project: Project, accepted?: Project): void {
   // Category names match without regard to capitalization.
   const categories = new Set<string>();
   for (const [name, color] of Object.entries(project.categoryColors ?? {})) {
@@ -1331,8 +1378,22 @@ function validateTakeoffView(project: Project): void {
     );
   }
   for (const entry of Object.values(project.recipes))
-    validateAssemblyDefinition(entry);
+    if (accepted?.recipes[entry.id] !== entry)
+      validateAssemblyDefinition(entry);
+  const sameLevels =
+    accepted &&
+    sameValue(
+      project.construction?.levels,
+      takeoffContextLevels(accepted, project.takeoffId),
+    );
   for (const entry of Object.values(project.assignments)) {
+    if (
+      sameLevels &&
+      accepted.assignments[entry.id] === entry &&
+      accepted.recipes[entry.recipeId] === project.recipes[entry.recipeId] &&
+      accepted.groups[entry.groupId] === project.groups[entry.groupId]
+    )
+      continue;
     requireEntity(project.groups, entry.groupId, 'Group');
     if (
       entry.direction === 'deduct' &&
@@ -1466,17 +1527,21 @@ export function executeCommandOnDraft(
     origin = 'ui',
     deletedGeometryIds,
     shareMainMaps = false,
+    accepted,
   }: {
     origin?: string;
     deletedGeometryIds?: Set<string>;
     shareMainMaps?: boolean;
+    /** The valid, frozen project this draft was made from. */
+    accepted?: Project | undefined;
   } = {},
 ): { project: Project; data: unknown; changed: boolean } {
   const definition = validateCommand(call);
   if (!next.takeoffId) {
     if (call.name.startsWith('takeoff.') && call.name !== 'takeoff.inspect') {
       const data = manageTakeoff(next, call);
-      if (definition.mutates && validateResult) validateProject(next);
+      if (definition.mutates && validateResult)
+        validateProject(next, false, accepted);
       return {
         project: next,
         data: structuredClone(data),
@@ -1502,7 +1567,7 @@ export function executeCommandOnDraft(
       if (result.changed) {
         try {
           mergeTakeoff(next, view);
-          if (validateResult) validateProject(next);
+          if (validateResult) validateProject(next, false, accepted);
         } catch (error) {
           // An invalid edit in this view takes precedence over an ownership conflict.
           if (validateResult) validateProject(view, true);
@@ -1903,7 +1968,11 @@ export function executeCommandOnDraft(
             (id) => next[collection][id],
           );
   if (definition.mutates && validateResult)
-    validateProject(next, next.takeoffId !== undefined);
+    validateProject(
+      next,
+      next.takeoffId !== undefined,
+      next.takeoffId === undefined ? accepted : undefined,
+    );
   // Capture results now, before another batch command edits the same draft.
   return {
     project: next,

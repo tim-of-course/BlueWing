@@ -20,14 +20,14 @@ import {
   diagnostic,
   Problem,
   requireThat,
-  room,
   type Actor,
-  type Env,
 } from './common';
+import { room, type Env } from './env';
 import { attempt, unwrap, type Outcome } from './ledger';
 
 import { directoryKey, pagesKey } from './pdf-index';
 import { reserve } from './allowance';
+import { engine } from './remote';
 const engineVersion = 'pdfium-3';
 // Page text saved by earlier renderers does not say if a search can use it.
 const textVersion = engineVersion + '-searchable';
@@ -231,6 +231,58 @@ export async function tryReference(
   const reply = await host.reuse(actor.orgId, job).catch(() => undefined);
   return reply?.ok ? reply.value : undefined;
 }
+/** Calculate from a project that stays on the project server. A device that
+ * already has the exact revision goes first. Nothing is returned if the server
+ * no longer holds it, and the caller prepares the job again. */
+export async function computeReference(
+  env: Env,
+  actor: Actor,
+  { model, ...job }: ModelReference,
+  placement: unknown,
+): Promise<Computed | undefined> {
+  if (placement !== 'cloud') {
+    const team = placement === 'team';
+    const fingerprint = await hash(
+      ['model', engineVersion, actor.orgId, model, JSON.stringify(job)].join(),
+    );
+    const reply = await room(env, actor, job.projectId)
+      .device(actor, job, fingerprint, {
+        deviceOnly: placement === 'device' || team || actor.noCloudJobs === 1,
+        team,
+        small: true,
+      })
+      .catch(() => null);
+    if (reply && valid(reply.bytes, job.task)) return reply;
+    requireAny(placement);
+  }
+  requireCloud(actor);
+  // The recursive RPC type drops a failure with unknown details.
+  const reply = (await engine(env, actor.orgId).reuse(actor.orgId, {
+    ...job,
+    model,
+  })) as unknown as Outcome<Computed>;
+  return !reply.ok && reply.status === 404 ? undefined : unwrap(reply);
+}
+function requireAny(placement: unknown) {
+  requireThat(
+    placement !== 'team',
+    503,
+    'No team helper accepted this job. Ask the owner to connect it, or select auto.',
+  );
+  requireThat(
+    placement !== 'device',
+    503,
+    'No ready device accepted this job. Open Bluewing with device compute enabled or start the helper.',
+  );
+}
+function requireCloud(actor: Actor) {
+  requireThat(
+    actor.noCloudJobs === 0,
+    403,
+    'This connection permits devices and cached results only. Connect a helper or use an eligible browser tab.',
+    { code: 'DEVICE_REQUIRED' },
+  );
+}
 /** Resolve only server-selected sources. These locations are never returned
  * to MCP clients or included in a helper's job. */
 export async function sourceProjects(env: Env, projectId: string, jobs: Job[]) {
@@ -313,16 +365,7 @@ export async function compute(
       })
       .catch(() => null);
     if (reply && valid(reply.bytes, task)) return reply;
-    requireThat(
-      !team,
-      503,
-      'No team helper accepted this job. Ask the owner to connect it, or select auto.',
-    );
-    requireThat(
-      placement !== 'device',
-      503,
-      'No ready device accepted this job. Open Bluewing with device compute enabled or start the helper.',
-    );
+    requireAny(placement);
   }
   // A restricted key can reuse an authorized cached result. It must not
   // start paid work, including explicit cloud requests and helper retries.
@@ -333,12 +376,7 @@ export async function compute(
     const hot = await host.cached(key).catch(() => undefined);
     if (hot) return hot;
   }
-  requireThat(
-    actor.noCloudJobs === 0,
-    403,
-    'This connection permits devices and cached results only. Connect a helper or use an eligible browser tab.',
-    { code: 'DEVICE_REQUIRED' },
-  );
+  requireCloud(actor);
   // Meter only misses that would use a container. A busy organization can
   // still read, edit and run private device jobs during a cloud burst.
   requireThat(
@@ -408,10 +446,14 @@ export class RenderHost extends DurableObject<Env> {
         this.sizes.delete(source);
     }
   }
-  private async openRenderer() {
+  /** Also holds an organization's large projects, and stays open between
+   * edits, because opening one again takes several seconds. */
+  private get isEngine() {
+    return this.ctx.id.name?.startsWith('engine-') ?? false;
+  }
+  private async start() {
     const container = this.ctx.container;
-    const local = this.env.LOCAL_RENDERER;
-    if (!local) {
+    if (!this.env.LOCAL_RENDERER) {
       requireThat(container, 503, 'Cloud renderer is not configured');
       if (!container.running) {
         const image = container.images.renderer;
@@ -420,19 +462,31 @@ export class RenderHost extends DurableObject<Env> {
           image,
           // A two-thread run with paired near-limit models, previews and
           // 4096-pixel crops peaked at 1,643 MiB. Keep room for PDFium.
-          instance: { vcpu: 1, memoryMib: 2560, diskMb: 2000 },
+          instance: this.isEngine
+            ? { vcpu: 2, memoryMib: 4096, diskMb: 2000 }
+            : { vcpu: 1, memoryMib: 2560, diskMb: 2000 },
+          ...(this.isEngine
+            ? { env: { NODE_OPTIONS: '--max-old-space-size=3072' } }
+            : {}),
           enableInternet: false,
         });
       }
-      await container.setInactivityTimeout(60000);
+      await container.setInactivityTimeout(this.isEngine ? 600_000 : 60_000);
     }
-    const port = local ? null : container?.getTcpPort(8080);
+  }
+  private send(path: string, request: RequestInit) {
+    const local = this.env.LOCAL_RENDERER;
+    if (local) return fetch(local + path, request);
+    const { container } = this.ctx;
+    requireThat(container, 503, 'Cloud renderer is not configured');
+    return container.getTcpPort(8080).fetch('http://renderer' + path, request);
+  }
+  private async openRenderer() {
+    await this.start();
     const request = { headers: { upgrade: 'websocket' } };
     for (let i = 0; i < 35; i++) {
       try {
-        const result = port
-          ? await port.fetch('http://renderer/compute', request)
-          : await fetch(String(local) + '/compute', request);
+        const result = await this.send('/compute', request);
         if (result.webSocket) return result.webSocket;
         await result.body?.cancel();
       } catch (error) {
@@ -593,39 +647,85 @@ export class RenderHost extends DurableObject<Env> {
     this.recent.delete(key);
     this.recentBytes -= hot.bytes.byteLength;
   }
-  private async ask(orgId: string, { task, model }: ModelReference) {
+  private opening: Promise<void> | undefined;
+  /** Relay to the project server. The room asking has checked access. */
+  override async fetch(request: Request) {
+    const running = this.ctx.container?.running;
+    await this.start();
+    if (!running) this.opening = undefined;
+    // Only a request without a body can be repeated until the server is up.
+    this.opening ??= this.waitUntilReady();
+    try {
+      await this.opening;
+    } catch (error) {
+      this.opening = undefined;
+      throw error;
+    }
+    return this.send(new URL(request.url).pathname, {
+      method: 'POST',
+      body: request.body,
+      signal: request.signal,
+    });
+  }
+  private async waitUntilReady() {
+    for (let i = 0; i < 60; i++) {
+      try {
+        const reply = await this.send('/', {});
+        await reply.body?.cancel();
+        if (reply.ok) return;
+      } catch (error) {
+        if (i === 59) console.warn('Project server', diagnostic(error));
+      }
+      await new Promise((resolve) => setTimeout(resolve, 500));
+    }
+    throw new Problem(503, 'The project server is starting. Retry shortly.');
+  }
+  private async ask(orgId: string, { task, model, large }: ModelReference) {
     const container = this.ctx.container;
     const local = this.env.LOCAL_RENDERER;
-    requireThat(local || container?.running, 503, 'Renderer is not running');
+    requireThat(
+      local || container?.running,
+      large ? 404 : 503,
+      'Renderer is not running',
+    );
     const request = {
       method: 'POST',
       body: JSON.stringify({ ...task, model }),
       // A hit takes milliseconds, or up to about two seconds behind another
       // calculation. Giving up sooner repeats work on a busy renderer.
-      signal: AbortSignal.timeout(2000),
+      // A large project always calculates here, however long that takes.
+      signal: AbortSignal.timeout(large ? 60_000 : 2000),
     };
-    if (!local) await container?.setInactivityTimeout(60000);
-    const response = local
-      ? await fetch(local + '/model', request)
-      : await container
-          ?.getTcpPort(8080)
-          .fetch('http://renderer/model', request);
-    const bytes = await response?.arrayBuffer();
+    await this.start();
+    if (large) await this.meter(orgId);
+    const response = await this.send('/model', request);
+    const bytes = await response.arrayBuffer();
+    requireThat(
+      response.status !== 422,
+      422,
+      'This estimate could not be calculated. Check the revision, name and filters.',
+    );
+    requireThat(
+      response.status !== 429,
+      429,
+      'Renderer is busy. Retry shortly.',
+    );
     // An older renderer answers any request, without this header.
     requireThat(
-      bytes &&
-        response?.headers.get('x-bluewing-model') === model &&
-        valid(bytes, task),
+      response.headers.get('x-bluewing-model') === model && valid(bytes, task),
       404,
       'Calculation is not available',
     );
+    if (!large) await this.meter(orgId);
+    return { source: 'cloud' as const, bytes };
+  }
+  private async meter(orgId: string) {
     requireThat(
       (await this.env.CLOUD_LIMIT.limit({ key: orgId })).success,
       429,
       'Organization cloud render limit reached.',
     );
     await reserve(this.env, orgId);
-    return { source: 'cloud' as const, bytes };
   }
   reuse(orgId: string, job: ModelReference): Promise<Outcome<Computed>> {
     return attempt(() => {

@@ -25,6 +25,12 @@ import {
   type SerializedRequest,
 } from './browser-compute';
 import { Conversation } from './conversation';
+import {
+  catchUpHeader,
+  complete,
+  openProject,
+  syncProject,
+} from './open-project';
 import { expandOwnership } from './ownership-delta';
 import type { DeviceRequest, ReuseRequest } from './jobs';
 import type {
@@ -108,7 +114,7 @@ class HostedSession extends ProjectSession {
   }
   private latest() {
     const { projectId, expectedRevision } = this.observation;
-    return api<ProjectSync>(
+    return syncProject(
       `projects/${projectId}?after=${String(this.stale ? -1 : expectedRevision)}`,
     );
   }
@@ -185,9 +191,14 @@ class HostedSession extends ProjectSession {
         }
         try {
           const reply = await retry(() =>
-            api<Commit>('projects/' + projectId + '/edit', 'POST', edit),
+            api<Commit>(
+              'projects/' + projectId + '/edit',
+              'POST',
+              edit,
+              catchUpHeader,
+            ),
           );
-          this.apply(reply.sync);
+          this.apply(complete(reply.sync));
           return reply.result;
         } catch (error) {
           if (!(error instanceof CloudError) || error.status !== 409)
@@ -309,8 +320,7 @@ export class CloudStorage implements ProjectStorage {
     return Promise.resolve();
   }
   async load() {
-    const sync = await api<ProjectSync>(this.path());
-    if (!sync.snapshot) throw new Error('Project is unavailable');
+    const sync = await openProject(this.path());
     this.initial = sync;
     return sync.snapshot;
   }

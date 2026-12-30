@@ -1,12 +1,13 @@
 import { indexChanges } from '../../src/cloud/change-index';
 import {
-  addLine,
+  joinLines,
   projectLength,
   projectLimit,
   projectLines,
   textLimit,
 } from '../../src/cloud/project-stream';
 import {
+  journalEntry,
   packOwnership,
   type DeltaVersion,
   type WireChange,
@@ -27,6 +28,7 @@ import {
   type RevisionChange,
 } from '../../src/core/session';
 import type { Project, CommandCall } from '../../src/core/types';
+import type { ModelReference, ModelUpdate } from '../../src/cloud/jobs';
 import type { Edit, EditResult, ProjectSync } from '../../src/cloud/protocol';
 import {
   fields,
@@ -102,12 +104,23 @@ const chunk = 400_000;
 const checkpointInterval = 64;
 const historyLength = 50;
 const historyBudget = 4_000_000;
-function write(
-  kv: SyncKvStorage,
-  key: string,
-  text: string,
-  limit = textLimit,
-) {
+/** The project server has room for one far larger edit, such as a merge. */
+const largeOperation = 24_000_000;
+/** The parts of Durable Object storage a ledger uses. The project server gives
+ * it an outbox instead, so this module loads without the Worker's types. */
+export interface KeyValues {
+  // Cloudflare's own signature: the caller names what it saved.
+  // eslint-disable-next-line @typescript-eslint/no-unnecessary-type-parameters
+  get<T = unknown>(key: string): T | undefined;
+  put(key: string, value: unknown): void;
+  delete(key: string): boolean;
+  list<T = unknown>(options: { prefix: string }): Iterable<[string, T]>;
+}
+interface Storage {
+  readonly kv: KeyValues;
+  transactionSync(action: () => void): void;
+}
+function write(kv: KeyValues, key: string, text: string, limit = textLimit) {
   requireThat(
     text.length <= limit,
     413,
@@ -122,15 +135,10 @@ function write(
   for (let i = 0; i < count; i++)
     kv.put(key + ':' + String(i), text.slice(i * chunk, (i + 1) * chunk));
 }
-function save(
-  kv: SyncKvStorage,
-  key: string,
-  value: unknown,
-  limit = textLimit,
-) {
+function save(kv: KeyValues, key: string, value: unknown, limit = textLimit) {
   write(kv, key, JSON.stringify(value), limit);
 }
-function raw(kv: SyncKvStorage, key: string) {
+function raw(kv: KeyValues, key: string) {
   const value = kv.get<number | string>(key);
   requireThat(value !== undefined, 500, 'Project journal is incomplete');
   let text = '';
@@ -147,26 +155,18 @@ interface Lines {
   lines: number;
   length: number;
 }
-function storedLength(kv: SyncKvStorage, key: string) {
+function storedLength(kv: KeyValues, key: string) {
   const value = kv.get<number | string | Lines>(key);
   if (typeof value === 'object') return value.length;
   if (typeof value !== 'number') return value?.length ?? 0;
   const last = kv.get<string>(key + ':' + String(value - 1));
   return (value - 1) * chunk + (last?.length ?? 0);
 }
-function read(kv: SyncKvStorage, key: string): unknown {
+function read(kv: KeyValues, key: string): unknown {
   return JSON.parse(raw(kv, key)) as unknown;
 }
 const lineKey = (key: string, index: number) => `${key}:line:${String(index)}`;
-function readSnapshot(kv: SyncKvStorage, revision: number) {
-  const key = 'snapshot:' + String(revision);
-  const value = kv.get<number | string | Lines>(key);
-  if (typeof value !== 'object') return read(kv, key);
-  const project: Record<string, unknown> = {};
-  for (let i = 0; i < value.lines; i++)
-    addLine(project, read(kv, lineKey(key, i)) as object);
-  return project;
-}
+const snapshotKey = (revision: number) => 'snapshot:' + String(revision);
 
 interface Receipt {
   digest: string;
@@ -238,8 +238,22 @@ export function verifyEdit(edit: Edit, agent: boolean) {
 const own = (project: Project) =>
   new ProjectSession(project, undefined, undefined, ownedProject);
 
+/** Rows the project server produced for one accepted edit. */
+export type Rows = [key: string, value: unknown][];
+export interface Accepted {
+  /** Absent when nothing changed. */
+  rows?: Rows;
+  projectName: string;
+  /** This revision is due a saved copy. */
+  checkpoint?: number;
+}
+/** Keeps an exact project open for an estimate, in place of sending it. */
+export interface ModelPins {
+  pin(job: Omit<ModelUpdate, 'from' | 'changes'>): ModelReference;
+}
+
 export class Ledger {
-  readonly kv: SyncKvStorage;
+  readonly kv: KeyValues;
   private active: ProjectSession | undefined;
   // Only a draft may borrow revision zero. Its parent journal is immutable.
   // Retain the base as text between reads, without a second live object graph.
@@ -248,13 +262,19 @@ export class Ledger {
     | { revision: number; text: string }
     | { revision: number; project: Project }
     | undefined;
+  private draftBase: { project: Project; revision: number } | undefined;
+  private linked: number | undefined;
   private viewed: Readonly<Project> | undefined;
   private sizes: number[] = [];
   private sizeBound = 0;
+  /** The name at the latest commit, without loading the project to read it. */
+  projectName = '';
   private tail = Promise.resolve();
   constructor(
-    readonly storage: DurableObjectStorage,
+    readonly storage: Storage,
     private readonly compact: boolean,
+    /** Runs on the project server, which returns its rows to be saved. */
+    readonly server?: ModelPins,
   ) {
     this.kv = storage.kv;
   }
@@ -271,7 +291,10 @@ export class Ledger {
     return pending;
   }
   get revision() {
-    return this.kv.get<number>('revision') ?? (this.pinned ? 0 : undefined);
+    return (
+      this.kv.get<number>('revision') ??
+      (this.pinned || this.linked !== undefined ? 0 : undefined)
+    );
   }
   /** The accepted revision, without loading the project to read it. */
   get head() {
@@ -283,6 +306,7 @@ export class Ledger {
     return (
       !this.active &&
       !this.pinned &&
+      this.linked === undefined &&
       (this.revision === undefined || this.kv.get('baseRevision') !== undefined)
     );
   }
@@ -374,7 +398,6 @@ export class Ledger {
   }
   /** Check the exact size, and save it as a checkpoint if one is due. */
   private store(session: ProjectSession, checkpoint?: number) {
-    const key = 'snapshot:' + String(checkpoint);
     const project = session.accepted;
     const length = projectLength(project);
     requireThat(
@@ -382,34 +405,116 @@ export class Ledger {
       413,
       'Project exceeds the online size limit. Split this project before adding more content.',
     );
-    if (checkpoint === undefined) return length;
-    // Lines repeat a few characters of the text they replace.
-    if (length <= textLimit) write(this.kv, key, session.serializeProject());
+    if (this.server || checkpoint === undefined) return length;
+    if (length <= textLimit)
+      write(this.kv, snapshotKey(checkpoint), session.serializeProject());
     else {
-      let lines = 0;
+      let index = 0;
       for (const line of projectLines(project))
-        write(this.kv, lineKey(key, lines++), line);
-      this.kv.put(key, { lines, length } satisfies Lines);
+        this.saveLine(checkpoint, index++, line);
+      this.saveLines(checkpoint, index, length);
     }
     return length;
   }
-  /** Too large to hold a second copy, or to pass to another object whole. */
+  saveLine(revision: number, index: number, line: string) {
+    write(this.kv, lineKey(snapshotKey(revision), index), line);
+  }
+  /** Written last, so an interrupted checkpoint is never read. */
+  saveLines(revision: number, lines: number, length: number) {
+    this.kv.put(snapshotKey(revision), { lines, length } satisfies Lines);
+    this.kv.put('large', true);
+  }
+  /** The newest complete checkpoint at or before a revision. The project
+   * server's checkpoints are saved after the edit, so one may be missing. */
+  private checkpoint(revision: number) {
+    let start = revision - (revision % checkpointInterval);
+    while (start > 0 && this.kv.get(snapshotKey(start)) === undefined)
+      start -= checkpointInterval;
+    return start;
+  }
+  /** Too large for this isolate. Only the project server may parse it. */
   isLarge(revision = this.head) {
-    const start = revision - (revision % checkpointInterval);
-    return storedLength(this.kv, 'snapshot:' + String(start)) > textLimit;
+    // Most projects never were. Do not read their saved copy to find out.
+    return (
+      this.kv.get('large') === true &&
+      typeof this.kv.get(snapshotKey(this.checkpoint(revision))) === 'object'
+    );
+  }
+  *checkpointLines(revision: number): Generator<string> {
+    const key = snapshotKey(revision);
+    const value = this.kv.get<number | string | Lines>(key);
+    if (typeof value !== 'object') yield raw(this.kv, key);
+    else
+      for (let i = 0; i < value.lines; i++) yield raw(this.kv, lineKey(key, i));
+  }
+  *editLines(after: number, revision: number) {
+    for (let i = after + 1; i <= revision; i++)
+      yield raw(this.kv, 'edit:' + String(i));
+  }
+  /** Everything the project server needs to hold a revision, with enough
+   * earlier edits to undo. Each edit is its own array, to tell it from rows. */
+  *modelLines(revision: number, history = historyLength): Generator<string> {
+    const start = this.checkpoint(Math.max(0, revision - history));
+    yield* this.checkpointLines(start);
+    for (const text of this.editLines(start, revision)) yield `[${text}]`;
+  }
+  /** A draft has only edits. Its first revision belongs to the project. */
+  *draftLines(revision: number): Generator<string> {
+    for (const text of this.editLines(0, revision)) yield `[${text}]`;
+  }
+  /** Fields of a sync reply which opens a large project without parsing it. */
+  *catchUpText(revision: number): Generator<string> {
+    const start = this.checkpoint(revision);
+    yield '"snapshot":';
+    yield* joinLines(this.checkpointLines(start));
+    let mark = ',"changes":[';
+    for (const text of this.editLines(start, revision)) {
+      yield mark + text;
+      mark = ',';
+    }
+    yield start === revision ? '' : ']';
+  }
+  /** Hand over a session that was loaded elsewhere, with its history. */
+  adopt(
+    session: ProjectSession,
+    sizes: number[],
+    base?: { project: Project; revision: number },
+  ) {
+    this.active = session;
+    this.sizes = sizes;
+    session.retainHistory(sizes.length);
+    this.sizeBound = projectLength(session.accepted);
+    if (base) this.draftBase = base;
+    this.kv.put('revision', session.accepted.revision);
+  }
+  /** A draft whose project only the project server loads. */
+  linkBase(revision: number) {
+    this.linked = revision;
+  }
+  get baseRevision() {
+    return this.linked ?? this.kv.get<number>('baseRevision');
+  }
+  /** Reads and edits go to the project server. */
+  get remote() {
+    return (
+      this.linked !== undefined ||
+      (this.revision !== undefined && this.isLarge())
+    );
   }
   private changes(after: number, compact: DeltaVersion): WireChange[] {
     const updates = this.session.changesSince(after);
     return this.pack(updates, compact);
   }
-  private pack(updates: JournalChange[], compact: DeltaVersion): WireChange[] {
+  private pack(updates: WireChange[], compact: DeltaVersion): WireChange[] {
     if (!compact) return updates;
-    const packed = updates.map((entry) =>
-      'format' in entry ? entry : packRevision(entry),
-    );
-    return compact === 2 ? packed.map(packOwnership) : packed;
+    return updates.map((entry) => {
+      if ('format' in entry && entry.format === 'members/2') return entry;
+      const packed = 'format' in entry ? entry : packRevision(entry);
+      return compact === 2 ? packOwnership(packed) : packed;
+    });
   }
   get canShareView() {
+    if (this.server) return true;
     if (this.pinned) return false;
     if (!this.active) {
       // One load here replaces a load in every untouched draft. Check the
@@ -457,12 +562,13 @@ export class Ledger {
   snapshot(revision: number) {
     if (revision === this.active?.observation.expectedRevision)
       return this.active.accepted as Project;
-    // Two large projects would not fit in memory. The head can be reloaded.
-    if (this.isLarge(revision)) this.active = undefined;
+    if (revision === 0 && this.draftBase) return this.draftBase.project;
     const start = revision - (revision % checkpointInterval);
     const base = start === 0 ? this.pinned : undefined;
     const project = (
-      base ? (JSON.parse(base.text) as unknown) : readSnapshot(this.kv, start)
+      base
+        ? (JSON.parse(base.text) as unknown)
+        : read(this.kv, snapshotKey(start))
     ) as Project;
     if (base) {
       requireThat(
@@ -487,6 +593,11 @@ export class Ledger {
   }
   private load(history = this.retained(this.head)) {
     const revision = this.head;
+    requireThat(
+      this.linked === undefined && !this.isLarge(revision),
+      500,
+      'This project needs the project server',
+    );
     const current =
       this.exported?.revision === revision && 'project' in this.exported
         ? this.exported.project
@@ -501,7 +612,7 @@ export class Ledger {
     session.restoreHistory(
       history.entries
         .reverse()
-        .map((stored) => previousRevision(stored, groups))
+        .map((stored) => previousRevision(stored as JournalChange, groups))
         .reverse(),
     );
     if (this.exported && 'project' in this.exported) this.exported = undefined;
@@ -510,14 +621,17 @@ export class Ledger {
   }
   /** The stored suffix of the journal which undo and stale edits can use. */
   private retained(revision: number) {
-    const entries: JournalChange[] = [];
+    const entries: WireChange[] = [];
     const sizes: number[] = [];
     let budget = historyBudget;
     for (let i = revision; i > 0 && entries.length < historyLength; i--) {
       const text = raw(this.kv, 'edit:' + String(i));
       if (text.length > budget) break;
-      const stored = JSON.parse(text) as JournalChange;
-      const size = 'format' in stored ? stored.expandedLength : text.length;
+      const stored = JSON.parse(text) as WireChange;
+      const size =
+        'format' in stored && stored.format === 'members/1'
+          ? stored.expandedLength
+          : text.length;
       if (size > budget) break;
       entries.unshift(stored);
       sizes.unshift(size);
@@ -543,15 +657,18 @@ export class Ledger {
     if (stored && count <= stored.entries.length) {
       const recent = stored.entries.slice(stored.entries.length - count);
       // Only the project can expand a compact entry for an older client.
-      if (compact || !recent.some((entry) => 'format' in entry))
+      const formats = recent.map((e) => ('format' in e ? e.format : undefined));
+      if (
+        compact === 2 ||
+        !formats.some((f) => f === 'members/2' || (f && !compact))
+      )
         return {
           revision,
           changes: this.pack(recent, compact),
           history: own(
             historyStacks(
               stored.entries.map((stored) => {
-                const { action, changes } =
-                  'format' in stored ? stored.entry : stored;
+                const { action, changes } = journalEntry(stored);
                 const { label, origin } = changes;
                 return { action, changes: { label, origin } };
               }),
@@ -559,6 +676,19 @@ export class Ledger {
           ),
         };
     }
+    if (this.isLarge())
+      return {
+        revision,
+        history: own(
+          historyStacks(
+            this.retained(revision).entries.map((entry) => {
+              const { action, changes } = journalEntry(entry);
+              const { label, origin } = changes;
+              return { action, changes: { label, origin } };
+            }),
+          ),
+        ),
+      };
     const session = this.active ?? this.load(stored);
     const history = own(session.history);
     return after < 0 || after > revision || revision - after > this.sizes.length
@@ -588,12 +718,8 @@ export class Ledger {
       const text = raw(this.kv, 'edit:' + String(i));
       readBudget -= text.length;
       // The index needs record IDs and presence, not the full ID lists.
-      const entry = JSON.parse(text) as JournalChange;
-      const {
-        changes: edit,
-        direction,
-        action,
-      } = 'format' in entry ? entry.entry : entry;
+      const entry = journalEntry(JSON.parse(text) as WireChange);
+      const { changes: edit, direction, action } = entry;
       const start = i === after + 1 ? offset : 0;
       const { total, records } = indexChanges(
         edit,
@@ -633,12 +759,28 @@ export class Ledger {
     );
     return receipt.value;
   }
-  commit<T>(actor: Actor, op: Operation, value: T, extra?: () => void): T {
+  commit<T>(
+    actor: Actor,
+    op: Operation,
+    value: T,
+    extra?: () => void,
+    accepted?: Accepted,
+  ): T {
+    if (accepted) {
+      this.projectName = accepted.projectName;
+      this.storage.transactionSync(() => {
+        for (const [key, row] of accepted.rows ?? []) this.kv.put(key, row);
+        save(this.kv, op.key, { digest: op.digest, value }, 1_500_000);
+        extra?.();
+      });
+      return value;
+    }
     const revision = this.head;
     const saved = this.revision;
     this.storage.transactionSync(() => {
       if (saved !== revision) {
         const session = this.session;
+        this.projectName = session.projectName;
         this.viewed = undefined;
         const entry = session.lastChange;
         requireThat(
@@ -654,24 +796,26 @@ export class Ledger {
           400,
           'Use up to 250 characters for the project name.',
         );
+        const budget = this.server ? largeOperation : historyBudget;
         requireThat(
-          change.length <= historyBudget,
+          change.length <= budget,
           413,
-          'Operation exceeds the pilot history limit.',
+          'This change is too large to save at once. Make it in smaller steps.',
         );
-        const record = this.compact
+        const packed = this.compact
           ? packRevision(entry, change.length)
           : entry;
+        const record = this.server ? packOwnership(packed) : packed;
         const persisted = record === entry ? change : JSON.stringify(record);
-        write(this.kv, 'edit:' + String(revision), persisted, historyBudget);
-        this.sizes.push(change.length);
+        write(this.kv, 'edit:' + String(revision), persisted, budget);
+        this.sizes.push(this.server ? persisted.length : change.length);
         let length = this.sizes.reduce((a, b) => a + b, 0);
-        while (this.sizes.length > historyLength || length > historyBudget)
+        while (this.sizes.length > historyLength || length > budget)
           length -= this.sizes.shift() ?? 0;
         session.retainHistory(this.sizes.length);
         // Only the live room has an activity feed. Draft changes already
         // record their command and actor in the reversible journal.
-        if (!this.pinned)
+        if (!this.pinned && !this.draftBase)
           this.kv.put('audit:' + String(revision), {
             revision,
             actorId: actor.id,
@@ -694,9 +838,11 @@ export class Ledger {
             session,
             revision % checkpointInterval === 0 ? revision : undefined,
           );
+          // It just outgrew this isolate. The project server takes over.
+          if (!this.server && this.isLarge(revision)) this.active = undefined;
         }
-        if (saved === 0 && this.pinned)
-          this.kv.put('baseRevision', this.pinned.revision);
+        const from = this.pinned ?? this.draftBase;
+        if (saved === 0 && from) this.kv.put('baseRevision', from.revision);
         this.kv.put('revision', revision);
       }
       save(this.kv, op.key, { digest: op.digest, value }, 1_500_000);

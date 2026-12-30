@@ -31,6 +31,7 @@ import {
   canDeferMerge,
   mainId,
   mergeTakeoff,
+  takeoffDraft,
   takeoffProject,
 } from './takeoffs';
 import type {
@@ -441,39 +442,55 @@ function geometryDraft(
         return undefined;
     }
   }
-  const geometries = { ...project.geometries };
+  const id = request.takeoffId ?? mainId(project);
+  const takeoff = Object.hasOwn(project.takeoffs, id) && project.takeoffs[id];
+  if (!takeoff) return undefined;
   // Membership changes can prune openings, review evidence and per-object
-  // overrides. Give those operations all other records as private data.
-  if (memberships)
-    return { ...structuredClone({ ...project, geometries: {} }), geometries };
+  // overrides. Give those operations the takeoff's records as private data.
+  if (memberships) return takeoffDraft(project, id, true);
   // mergeTakeoff replaces ownership lists (or removes Main's) and writes
   // non-Main extensions back to the takeoff. It never edits lists in place.
-  const takeoffs = { ...project.takeoffs };
-  for (const takeoff of Object.values(project.takeoffs))
-    takeoffs[takeoff.id] = { ...takeoff, owned: { ...takeoff.owned } };
-  return { ...project, geometries, takeoffs };
+  const takeoffs = {
+    ...project.takeoffs,
+    [id]: { ...takeoff, owned: { ...takeoff.owned } },
+  };
+  return { ...project, geometries: { ...project.geometries }, takeoffs };
 }
 
-function restore(
+/** A private draft for a command, or for every command of a batch. */
+function commandDraft(project: Project, request: CommandRequest): Project {
+  const calls =
+    request.name === 'batch' || request.name === 'preview'
+      ? (request.payload as { commands: CommandCall[] }).commands
+      : [request];
+  const id = request.takeoffId ?? mainId(project);
+  return calls.every(usesTakeoffView) && Object.hasOwn(project.takeoffs, id)
+    ? takeoffDraft(project, id)
+    : structuredClone(project);
+}
+
+/** The project one edit away. It shares every untouched record, so freeze
+ * both sides or keep the result private. */
+export function stepProject(
   project: Project,
   changes: Changes,
   direction: 'before' | 'after',
-  share = false,
 ): Project {
-  // Nested restoration writes through the extension maps.
-  const simple =
-    share &&
-    !changes.construction &&
-    !changes.review &&
-    changes.records.every(
-      (row) =>
-        !row.nested &&
-        (row.collection !== 'takeoffs' || (row.before && row.after)),
-    );
-  const next = simple ? { ...project } : structuredClone(project);
-  if (simple)
-    for (const key of new Set(changes.records.map((row) => row.collection)))
-      Object.assign(next, { [key]: { ...project[key] } });
+  const next = { ...project };
+  for (const key of new Set(changes.records.map((row) => row.collection)))
+    Object.assign(next, { [key]: { ...project[key] } });
+  // Nested changes write through the extension maps.
+  const detach = (target: Project | Takeoff, nested: NestedExtensions) => {
+    if (nested.construction && target.construction)
+      target.construction = structuredClone(target.construction);
+    if (nested.review && target.review)
+      target.review = structuredClone(target.review);
+  };
+  detach(next, changes);
+  for (const { id, nested } of changes.records) {
+    const takeoff = nested && next.takeoffs[id];
+    if (takeoff) detach((next.takeoffs[id] = { ...takeoff }), nested);
+  }
   applyChanges(next, changes, direction);
   return next;
 }
@@ -512,6 +529,8 @@ const unsavedBranchLimit = 8;
 const branchHead = Symbol('branch head');
 /** The caller hands over its only reference, so the session needs no copy. */
 export const ownedProject = Symbol('owned project');
+/** An owned project that a session already validated and saved. */
+export const trustedProject = Symbol('trusted project');
 const branchLimit = 50;
 const checkpointEdits = 10;
 const checkpointMs = 60_000;
@@ -609,9 +628,9 @@ function restoreCheckpoint(
   side: 'before' | 'after',
 ) {
   if (checkpoint.version === 2)
-    return restore(project, checkpoint.changes, side);
+    return stepProject(project, checkpoint.changes, side);
   const { construction, review, ...changes } = checkpoint.changes;
-  const next = restore(project, changes, side);
+  const next = stepProject(project, changes, side);
   if (construction) {
     const value = construction[side];
     if (value) next.construction = structuredClone(value);
@@ -848,21 +867,25 @@ export class ProjectSession {
   #changeListeners = new Set<() => void>();
   readonly #persistence: PersistencePort;
   readonly #historyLimit: number;
-  readonly #isBranch: boolean;
+  readonly #sharesRecords: boolean;
+  /** A branch can hold a project that does not pass until it is edited. */
+  #checked: boolean;
 
   constructor(
     project: Project,
     persistence: PersistencePort = memory,
     historyLimit = 50,
-    validation: boolean | typeof branchHead | typeof ownedProject = true,
+    validation:
+      | boolean
+      | typeof branchHead
+      | typeof ownedProject
+      | typeof trustedProject = true,
   ) {
     const validate = validation === true || validation === ownedProject;
     try {
       // Branch heads are private drafts over deeply frozen session records.
       this.#project =
-        validation === branchHead || validation === ownedProject
-          ? project
-          : structuredClone(project);
+        typeof validation === 'symbol' ? project : structuredClone(project);
       freeze(this.#project);
     } catch (error) {
       // Preserve schema errors for malformed inputs we cannot clone or freeze.
@@ -872,10 +895,18 @@ export class ProjectSession {
     if (validate) validateProject(this.#project);
     if (!Number.isInteger(historyLimit) || historyLimit < 0)
       throw new Error('History limit must be a nonnegative integer');
-    if (validate) rememberGeometry(this.#project);
+    if (validate || validation === trustedProject)
+      rememberGeometry(this.#project);
     this.#persistence = persistence;
     this.#historyLimit = historyLimit;
-    this.#isBranch = validation === branchHead;
+    this.#sharesRecords = typeof validation === 'symbol';
+    this.#checked = validate || validation === trustedProject;
+  }
+  /** The accepted project, if edits can rely on its earlier checks. */
+  get #valid(): Project | undefined {
+    return this.#checked && this.#project.takeoffId === undefined
+      ? this.#project
+      : undefined;
   }
 
   /** Internal UI snapshot. Public readers receive detached projects. */
@@ -953,14 +984,12 @@ export class ProjectSession {
         invalidate ||= !Object.is(change.changes.calculationChanged, false);
         // Share untouched records on a single commit. For longer catch-ups,
         // make one private copy rather than copying each map for every step.
-        if (next === this.#project)
-          next = restore(
-            next,
-            change.changes,
-            change.direction,
-            index === update.length - 1,
-          );
-        else applyChanges(next, change.changes, change.direction);
+        if (next === this.#project && index === update.length - 1)
+          next = stepProject(next, change.changes, change.direction);
+        else {
+          if (next === this.#project) next = structuredClone(next);
+          applyChanges(next, change.changes, change.direction);
+        }
         next.revision = change.revision;
       }
     } else {
@@ -1010,12 +1039,12 @@ export class ProjectSession {
       for (const key of new Set(patch.records.map((r) => r.collection)))
         Object.assign(next, { [key]: { ...live[key] } });
       applyChanges(next, patch, 'after');
-      validateProject(next);
+      validateProject(next, false, this.#valid);
       return next;
     }
-    const base = restore(live, patch, 'before');
-    const head = restore(live, patch, 'after');
-    const { project, conflicts } = mergeProjects(base, head, live);
+    const base = stepProject(live, patch, 'before');
+    const head = stepProject(live, patch, 'after');
+    const { project, conflicts } = mergeProjects(base, head, live, false, true);
     if (conflicts.length)
       throw new ProjectConflictError(
         live.id,
@@ -1023,7 +1052,7 @@ export class ProjectSession {
         `Work conflicts with later edits to ${describeConflicts(conflicts)}`,
         conflicts,
       );
-    validateProject(project);
+    validateProject(project, false, this.#valid);
     return sameValue(project, live) ? null : project;
   }
   /** Validate a server-produced diff without changing the accepted project. */
@@ -1308,6 +1337,7 @@ export class ProjectSession {
       (calculation ??= calculateSnapshot(
         view ?? takeoffProject(next, request.takeoffId),
       ));
+    const accepted = base ? undefined : this.#valid;
     const draft = base ? undefined : geometryDraft(next, request);
     const execute = (
       call: CommandCall,
@@ -1347,6 +1377,7 @@ export class ProjectSession {
           origin: request.origin ?? 'ui',
           ...(deferDelete && { deletedGeometryIds: deleted }),
           shareMainMaps: true,
+          accepted,
         },
       );
       if (result.changed && view) {
@@ -1359,7 +1390,8 @@ export class ProjectSession {
       // Rename writes only the root. Other commands need a private draft.
       if (draft) next = draft;
       else if (request.name === 'project.rename') next = { ...next };
-      else if (definition.mutates || preview) next = structuredClone(next);
+      else if (definition.mutates || preview)
+        next = commandDraft(next, request);
       if (request.name === 'batch' || preview) {
         const payload = request.payload as { commands: CommandCall[] };
         let changed = false;
@@ -1410,7 +1442,7 @@ export class ProjectSession {
           }
         }
         flush();
-        validateProject(next);
+        validateProject(next, false, accepted);
         return { changed, data: results };
       }
       const result = execute(request, true);
@@ -1538,13 +1570,8 @@ export class ProjectSession {
     const destination = undo ? this.#redo : this.#undo;
     const entry = source.at(-1);
     if (!entry) throw new Error(undo ? 'Nothing to undo' : 'Nothing to redo');
-    const next = restore(
-      this.#project,
-      entry,
-      undo ? 'before' : 'after',
-      Object.keys(this.#project.takeoffs).length === 1,
-    );
-    validateProject(next);
+    const next = stepProject(this.#project, entry, undo ? 'before' : 'after');
+    validateProject(next, false, this.#valid);
     const kept = this.#kept;
     const reused =
       entry.calculationChanged &&
@@ -1576,7 +1603,8 @@ export class ProjectSession {
     branches?: BranchWrite[],
   ): Promise<void> {
     next.revision = this.#project.revision + 1;
-    if (this.#isBranch && changes) shareRecords(next, this.#project, changes);
+    if (this.#sharesRecords && changes)
+      shareRecords(next, this.#project, changes);
     freeze(next);
     if (this.#persistence !== memory) {
       // Keep accepted state and history isolated from the adapter.
@@ -1614,6 +1642,7 @@ export class ProjectSession {
       this.#takeoffCalculations = new Map();
     }
     this.#project = next;
+    this.#checked = true;
     this.#calculation = calculationChanged
       ? calculation
       : (this.#calculation ?? calculation);

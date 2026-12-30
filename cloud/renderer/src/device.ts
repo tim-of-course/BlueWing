@@ -2,10 +2,14 @@ import process from 'node:process';
 import { readFileSync } from 'node:fs';
 import { WebSocket } from 'ws';
 import { cacheable, renderIdentity } from '../../../src/cloud/pdf-task';
+import { addLine, readLines } from '../../../src/cloud/project-stream';
+import { catchUp, type WireChange } from '../../../src/cloud/ownership-delta';
+import type { Project } from '../../../src/core/types';
 import { heartbeat } from '../../../src/cloud/heartbeat';
 import {
   reuseModel,
   type DeviceRequest,
+  type PullRequest,
   type ReuseRequest,
   type UpdateRequest,
 } from '../../../src/cloud/jobs';
@@ -210,6 +214,26 @@ function advertise() {
     currentSocket.send('bases:' + models.bases());
 }
 const models = new LocalModels(projectId, advertise);
+/** Hold a large project here, so later estimates do not need the server. */
+const pulling = new Set<string>();
+async function pull(workId: string) {
+  const response = await fetch(
+    base + '/model' + (workId ? '?work=' + encodeURIComponent(workId) : ''),
+    { headers, redirect: 'error', signal: AbortSignal.timeout(120_000) },
+  );
+  if (!response.ok || !response.body) throw new Error('Project unavailable');
+  const project: Record<string, unknown> = {};
+  const edits: WireChange[] = [];
+  for await (const line of readLines(response.body)) {
+    const value = JSON.parse(line) as object;
+    if (Array.isArray(value)) edits.push(...(value as WireChange[]));
+    else addLine(project, value);
+  }
+  const model = project as unknown as Project;
+  catchUp(model, edits);
+  models.remember(workId, model);
+  console.log('Project ready at revision', model.revision);
+}
 function connect() {
   const socket = new WebSocket(base.replace(/^http/, 'ws') + '/device', {
     headers,
@@ -233,6 +257,7 @@ function connect() {
     advertise();
     socket.send('batch:text');
     socket.send('survey:1');
+    socket.send('pull:1');
     socket.send('members:1');
     socket.send('members:2');
     socket.send('ready:' + String(concurrency));
@@ -260,7 +285,24 @@ function connect() {
     monitor?.received();
     if (!Buffer.isBuffer(raw) || raw.toString('utf8', 0, 4) === 'pong') return;
     let message = JSON.parse(raw.toString('utf8')) as
-      DeviceRequest | ReuseRequest | UpdateRequest | { kind: 'notice' };
+      | DeviceRequest
+      | ReuseRequest
+      | UpdateRequest
+      | PullRequest
+      | { kind: 'notice' };
+    if (message.kind === 'pull') {
+      const { workId } = message;
+      if (pulling.has(workId)) return;
+      pulling.add(workId);
+      void pull(workId)
+        .catch(() => {
+          console.warn('Could not download the project for local estimates');
+        })
+        .finally(() => {
+          pulling.delete(workId);
+        });
+      return;
+    }
     if (message.kind === 'notice' || message.jobId.length !== 36) return;
     const workId = message.job.workId ?? '';
     try {

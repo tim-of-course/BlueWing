@@ -21,8 +21,8 @@ import {
   str,
   uid,
   type Actor,
-  type Env,
 } from './common';
+import type { Env } from './env';
 
 const cookieName = '__Host-bluewing';
 const month = 30 * 86400;

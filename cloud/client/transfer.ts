@@ -4,12 +4,12 @@ import init, {
   type Sqlite3Static,
 } from '@sqlite.org/sqlite-wasm';
 import { api, bindMember, request, retry } from '../../src/cloud/api';
+import { openProject } from '../../src/cloud/open-project';
 import { uploadSource } from '../../src/cloud/upload';
 import { createPdfRuntime } from '@embedpdf/engine-runtime';
 import wasmUrl from '@embedpdf/engine-runtime-wasm32/embedpdf.wasm?url';
 import { customFile } from '../../src/pdf/file-access';
 import { observeDirectory, smallFile } from '../../src/pdf/seek-index';
-import type { ProjectSync } from '../../src/cloud/protocol';
 import { projectLimit, projectLines } from '../../src/cloud/project-stream';
 import { validateProject } from '../../src/core/commands';
 import {
@@ -311,10 +311,9 @@ async function exportFile(
 ) {
   progress('Reading saved estimate…');
   const path = 'projects/' + encodeURIComponent(id);
-  const { snapshot } = await api<ProjectSync>(
+  const { snapshot } = await openProject(
     revision === undefined ? path : path + '/versions/' + String(revision),
   );
-  if (!snapshot) throw new Error('Could not open this project');
   if (revision !== undefined && snapshot.revision !== revision)
     throw new Error('Wrong revision returned');
   validateProject(snapshot);

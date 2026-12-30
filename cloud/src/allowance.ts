@@ -1,11 +1,6 @@
 import type { Allowance } from '../../src/cloud/protocol';
-import {
-  integer,
-  requireThat,
-  type Actor,
-  type Env,
-  type Fields,
-} from './common';
+import { integer, requireThat, type Actor, type Fields } from './common';
+import type { Env } from './env';
 
 export async function allowance(env: Env, actor: Actor): Promise<Allowance> {
   const data = await env.DIRECTORY.prepare(

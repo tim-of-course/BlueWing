@@ -8,8 +8,8 @@ import {
   requireThat,
   str,
   type Actor,
-  type Env,
 } from './common';
+import type { Env } from './env';
 
 function named(value: unknown) {
   const name = str(value, 'skill name', skillLimits.name);

@@ -1,11 +1,10 @@
 import type { Project } from '../core/types';
 import { collections } from '../platform/storage-model';
 
-/** Largest saved takeoff, in serialized characters without its PDFs. The
- * server holds one parsed copy, at about twice this size in memory. */
-export const projectLimit = 32_000_000;
-/** Above this, a project is stored and sent in lines, never as one string or
- * one RPC value. Smaller projects keep the original journal format. */
+/** Largest saved takeoff, in serialized characters without its PDFs. */
+export const projectLimit = 64_000_000;
+/** Above this, a project is stored and sent in lines, and only the project
+ * server ever parses it. Smaller projects keep the original journal format. */
 export const textLimit = 8_000_000;
 
 const tables = new Set<string>(collections);
@@ -51,6 +50,23 @@ export function* projectJson(project: Readonly<Project>) {
     last = part;
   }
   yield last?.rows ? '}}' : '}';
+}
+/** Join saved lines into one JSON text without parsing them. */
+export function* joinLines(lines: Iterable<string>) {
+  let last: string | undefined;
+  let open = false;
+  for (const line of lines) {
+    const colon = line.indexOf('":') + 1;
+    const key = line.slice(2, colon - 1);
+    const rows = tables.has(key);
+    const text = line.slice(colon + 1, rows ? -2 : -1);
+    if (key === last) yield ',' + text.slice(1);
+    else
+      yield (last === undefined ? '{' : open ? '},' : ',') + `"${key}":${text}`;
+    last = key;
+    open = rows;
+  }
+  yield open ? '}}' : '}';
 }
 export function projectLength(project: Readonly<Project>) {
   let length = 0;
