@@ -74,7 +74,6 @@ import {
   type Submitted,
   type Work,
 } from './work';
-import { WriteChecks } from './write-checks';
 
 /** Run one read or check. A large project runs it on the project server. */
 async function call<N extends Exclude<OperationName, 'edit' | 'merge'>>(
@@ -152,7 +151,6 @@ export class ProjectRoom extends DurableObject<Env> {
       ? project
       : this.ledger.session.observation.projectId;
   }
-  private writes = new WriteChecks(this.env, this.ledger, () => this.projectId);
   private devices = new Devices(this.ctx, this.env);
   private lastContact = new Map<string, number>();
   private watchers = new Set<{
@@ -303,8 +301,10 @@ export class ProjectRoom extends DurableObject<Env> {
     });
   }
   send(actor: Actor, operationId: string, input: Fields) {
-    const save = async () => {
+    return this.ledger.run(async () => {
       const projectId = this.projectId;
+      if (actor.kind !== 'session')
+        await checkWriter(this.env, actor, projectId, 'draft');
       const message = await append(
         this.ledger,
         actor,
@@ -315,13 +315,7 @@ export class ProjectRoom extends DurableObject<Env> {
       );
       this.privateNotice(actor, 'message', 'messages.send');
       return message;
-    };
-    return actor.kind === 'session'
-      ? this.ledger.run(save)
-      : this.writes.run(actor, async (check) => {
-          await check('draft');
-          return save();
-        });
+    });
   }
 
   private checkPause(actor: Actor) {
@@ -678,10 +672,10 @@ export class ProjectRoom extends DurableObject<Env> {
     );
   }
   edit(actor: Actor, edit: Edit) {
-    return this.writes.run(actor, async (check) => {
+    return this.ledger.run(async () => {
       this.checkPause(actor);
       const projectId = this.projectId;
-      await check();
+      await checkWriter(this.env, actor, projectId);
       const reply = this.ledger.remote
         ? await this.editRemote(actor, projectId, edit)
         : await this.ledger.edit(actor, edit, (entry) =>
@@ -726,9 +720,10 @@ export class ProjectRoom extends DurableObject<Env> {
     queue?: string,
     expectedRevision?: number,
   ) {
-    return this.writes.run(actor, async (check) => {
+    return this.ledger.run(async () => {
       this.checkPause(actor);
-      await check('draft');
+      const projectId = this.projectId;
+      await checkWriter(this.env, actor, projectId, 'draft');
       const op = await operation(actor, operationId, {
         start: plan,
         queue,
@@ -777,6 +772,51 @@ export class ProjectRoom extends DurableObject<Env> {
       return active(this.ledger).filter((item) => item.owner === actor.id);
     });
   }
+  private claims?: {
+    key: string;
+    turn: number;
+    size: number;
+    started: boolean;
+    check?: Promise<void> | undefined;
+  };
+  /** Claims queued back to back with one credential share a write check. As for
+   * any other write, it starts when the first of them reaches the front of the
+   * queue. The rest then commit without waiting on the network, and nothing
+   * else in the queue comes between. A claim that arrives later needs another check.
+   * After a failed check, the next claim makes its own. */
+  private claimCheck(actor: Actor) {
+    const key = JSON.stringify([
+      actor.orgId,
+      actor.id,
+      actor.key,
+      actor.role,
+      actor.writable,
+      actor.draftOnly,
+    ]);
+    const turn = this.ledger.turns;
+    let claims = this.claims;
+    if (
+      !claims ||
+      claims.started ||
+      claims.key !== key ||
+      claims.turn !== turn ||
+      claims.size >= 32
+    )
+      claims = this.claims = { key, turn, size: 0, started: false };
+    const shared = claims;
+    shared.size++;
+    shared.turn = turn + 1;
+    return async () => {
+      shared.started = true;
+      shared.check ??= checkWriter(this.env, actor, this.projectId, 'draft');
+      try {
+        await shared.check;
+      } catch (error) {
+        shared.check = undefined;
+        throw error;
+      }
+    };
+  }
   next(
     actor: Actor,
     operationId: string,
@@ -785,9 +825,10 @@ export class ProjectRoom extends DurableObject<Env> {
     handoff?: string,
     finish?: { op: Operation; saved: Finished },
   ) {
-    return this.writes.run(actor, async (check) => {
+    const check = this.claimCheck(actor);
+    return this.ledger.run(async () => {
       this.checkPause(actor);
-      await check('draft');
+      await check();
       const op =
         finish?.op ?? (await operation(actor, operationId, { next: input }));
       const { value, changed } = pull(
@@ -862,10 +903,10 @@ export class ProjectRoom extends DurableObject<Env> {
     });
   }
   merge(actor: Actor, proposal: Submission, assignment?: number) {
-    return this.writes.run(actor, async (check) => {
+    return this.ledger.run(async () => {
       this.checkPause(actor);
-      const { workId } = proposal.address;
-      await check();
+      const { projectId, workId } = proposal.address;
+      await checkWriter(this.env, actor, projectId);
       const op = await operation(actor, proposal.operationId, {
         submit: workId,
         revision: proposal.revision,
@@ -911,9 +952,10 @@ export class ProjectRoom extends DurableObject<Env> {
     expectedRevision?: number,
     assignment?: number,
   ) {
-    return this.writes.run(actor, async (check) => {
+    return this.ledger.run(async () => {
       this.checkPause(actor);
-      await check();
+      const projectId = this.projectId;
+      await checkWriter(this.env, actor, projectId);
       const op = await operation(actor, operationId, {
         discard: workId,
         expectedRevision,
