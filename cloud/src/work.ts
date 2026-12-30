@@ -9,7 +9,8 @@ import type { Project, Geometry, Sheet } from '../../src/core/types';
 import type { Box, Job, ModelTask } from '../../src/cloud/jobs';
 import { indexChanges } from '../../src/cloud/change-index';
 import { sheetBounds } from './queries';
-import { takeoffProject } from '../../src/core/takeoffs';
+import { pickRecords } from '../../src/core/affected';
+import { ownership } from '../../src/core/takeoffs';
 import {
   fields,
   id as identifier,
@@ -512,18 +513,18 @@ export async function submission(
         assignedGroups.add(row.groupId);
     }
   }
-  for (const project of [base, head]) {
-    for (const group of Object.values(project.groups)) {
+  // The patch above has every record that differs in the head.
+  if (changedTraces.size)
+    for (const group of Object.values(base.groups))
       if (group.geometryIds.some((g) => changedTraces.has(g)))
         changedGroups.add(group.id);
-    }
-    for (const assignment of Object.values(project.assignments)) {
+  if (changedGroups.size || changedRecipes.size)
+    for (const assignment of Object.values(base.assignments)) {
       if (changedGroups.has(assignment.groupId))
         recipes.add(assignment.recipeId);
       if (changedRecipes.has(assignment.recipeId))
         assignedGroups.add(assignment.groupId);
     }
-  }
   // Applying an assembly to an existing group depends on its current traces
   // even if this agent never directly modified those traces.
   for (const project of [base, head]) {
@@ -580,23 +581,27 @@ export async function submission(
         membershipGroups,
       ),
     },
-    groups: Object.fromEntries(
-      Object.entries(base.groups).filter(([id]) => assignedGroups.has(id)),
-    ),
-    traces: Object.fromEntries(
-      Object.entries(base.geometries).filter(
-        ([id]) => relatedTraces.has(id) && !changedTraces.has(id),
-      ),
+    groups: pickRecords(base.groups, (id) => assignedGroups.has(id)),
+    traces: pickRecords(
+      base.geometries,
+      (id) => relatedTraces.has(id) && !changedTraces.has(id),
     ),
     sources: Object.fromEntries(
       Object.values(base.sheets)
         .filter((s) => sheets.has(s.id))
         .map((s) => [s.id, source(s)]),
     ),
-    recipes: Object.fromEntries(
-      Object.entries(base.recipes).filter(([id]) => recipes.has(id)),
-    ),
+    recipes: pickRecords(base.recipes, (id) => recipes.has(id)),
   };
+}
+/** Only traces of this takeoff on the proposed sheets can overlap. */
+function sheetTraces(live: Project, takeoffId: string, proposed: Geometry[]) {
+  const sheets = new Set(proposed.map((g) => g.sheetId));
+  const owns = ownership(live, 'geometries', takeoffId);
+  return pickRecords(
+    live.geometries,
+    (id) => sheets.has(live.geometries[id]?.sheetId ?? '') && owns(id),
+  );
 }
 export async function reviewPatch(
   live: Project,
@@ -675,7 +680,7 @@ export async function reviewPatch(
   }
   const warnings = proposed.length
     ? traceOverlaps(
-        takeoffProject(live, work.takeoffId).geometries,
+        sheetTraces(live, work.takeoffId, proposed),
         proposed,
         replaced,
         21,

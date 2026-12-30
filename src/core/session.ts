@@ -10,6 +10,7 @@ import {
 import { emptyConstructionContext } from './applied-assemblies';
 import { rememberGeometry } from './accepted-geometry';
 import {
+  keepsOrder,
   narrowPatch,
   sliceProject,
   touchedByCalls,
@@ -246,11 +247,11 @@ export function changesBetween(before: Project, after: Project): Changes {
     const previous = before[collection];
     const next = after[collection];
     if (previous === next) continue;
-    for (const id of new Set([
-      ...Object.keys(previous),
-      ...Object.keys(next),
-    ])) {
-      if (previous[id] === next[id]) continue;
+    // Revisions share most records, so do not list every ID.
+    const ids: string[] = [];
+    for (const id in previous) if (previous[id] !== next[id]) ids.push(id);
+    for (const id in next) if (!Object.hasOwn(previous, id)) ids.push(id);
+    for (const id of ids) {
       const oldValue = Object.hasOwn(previous, id) ? previous[id] : undefined;
       const newValue = Object.hasOwn(next, id) ? next[id] : undefined;
       const change =
@@ -502,6 +503,12 @@ function commandDraft(project: Project, request: CommandRequest): Project {
     : structuredClone(project);
 }
 
+/** Faster than a spread for the maps of a large project. */
+function copyRecords<T>(records: Record<string, T>): Record<string, T> {
+  const copy: Record<string, T> = {};
+  for (const id in records) copy[id] = records[id] as T;
+  return copy;
+}
 /** The project one edit away. It shares every untouched record, so freeze
  * both sides or keep the result private. */
 export function stepProject(
@@ -511,7 +518,7 @@ export function stepProject(
 ): Project {
   const next = { ...project };
   for (const key of new Set(changes.records.map((row) => row.collection)))
-    Object.assign(next, { [key]: { ...project[key] } });
+    Object.assign(next, { [key]: copyRecords<Entity>(project[key]) });
   // Nested changes write through the extension maps.
   const detach = (target: Project | Takeoff, nested: NestedExtensions) => {
     if (nested.construction && target.construction)
@@ -1200,6 +1207,7 @@ export class ProjectSession {
     later?: ReadonlySet<string>,
   ): Promise<void> {
     const next = stepSlice(this.#project, slice, result, entry, later);
+    if (!later) keepsOrder(next, entry);
     await this.#save(
       next,
       entry,
@@ -1783,6 +1791,13 @@ export class ProjectSession {
     next.revision = this.#project.revision + 1;
     if (this.#sharesRecords && changes && !stepped)
       shareRecords(next, this.#project, changes);
+    // Only these can be new. Do not look at every record to find them.
+    if (stepped)
+      for (const { collection, id } of changes?.records ?? []) {
+        const records: Record<string, Entity> = next[collection];
+        if (Object.hasOwn(records, id)) freeze(records[id]);
+        Object.freeze(records);
+      }
     freeze(next);
     if (this.#persistence !== memory) {
       // Keep accepted state and history isolated from the adapter.

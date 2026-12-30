@@ -225,6 +225,16 @@ function listChange(before: string[], after: string[]) {
   return { removed: old.filter((id) => !now.has(id)), added: appended };
 }
 
+/** Frozen ownership lists that follow the order of their records. A record can
+ * only move by leaving its takeoff, which replaces the list. */
+const ordered = new WeakSet<string[]>();
+/** An edit appends to the records and to these lists alike. */
+export function keepsOrder(project: Project, { records }: Changes) {
+  for (const { collection, id } of records)
+    if (collection === 'takeoffs')
+      for (const list of Object.values(project.takeoffs[id]?.owned ?? {}))
+        ordered.add(list);
+}
 export interface Slice {
   project: Project;
   ids: Ids;
@@ -337,20 +347,30 @@ export function sliceProject(
   const records = each((key) => {
     const some: Record<string, unknown> = {};
     const all: Record<string, unknown> = project[key];
-    const lists = rewritten
+    const own = rewritten
       .filter((id) => id !== main.id)
-      .map((id) => ({ list: takeoffs[id]?.owned[key] ?? [], at: 0 }));
+      .map((id) => takeoffs[id]?.owned[key] ?? []);
+    const lists = own
+      .filter((list) => !ordered.has(list))
+      .map((list) => ({ list, at: 0 }));
     const present = [...ids[key]].filter((id) => Object.hasOwn(all, id));
-    if (present.length < 2 && !lists.some(({ list }) => list.length)) {
-      for (const id of present) some[id] = all[id];
-      return some;
+    if (!lists.some(({ list }) => list.length)) {
+      // One takeoff's list is shorter than the project.
+      const short =
+        present.length < 2 ? present : own[0]?.filter((id) => ids[key].has(id));
+      if (short?.length === present.length) {
+        for (const id of short) some[id] = all[id];
+        return some;
+      }
     }
     for (const id in all) {
       for (const order of lists) if (order.list[order.at] === id) order.at++;
       if (ids[key].has(id)) some[id] = all[id];
     }
     // The whole path would also sort this list.
-    return lists.every(({ list, at }) => at === list.length) ? some : undefined;
+    if (lists.some(({ list, at }) => at < list.length)) return;
+    for (const { list } of lists) ordered.add(list);
+    return some;
   });
   if (ownedCollections.some((key) => !records[key])) return;
   const slice = {
@@ -448,6 +468,68 @@ function narrowContext(slice: Project, id: string, target: Project | Takeoff) {
       ),
     };
   return true;
+}
+
+/** Only the records that the review dependencies of these targets read. A
+ * target of another kind can reach any record, so it gets the project. */
+export function dependencyProject(
+  project: Project,
+  takeoffId: string,
+  targets: SourceReference[],
+): Project {
+  const openings = contextOf(project, takeoffId)?.construction?.openings;
+  const traces = new Set<string>();
+  let walls = new Set<string>();
+  for (const { kind, id } of targets) {
+    if (kind === 'geometry') traces.add(id);
+    else if (kind === 'wall') walls.add(id);
+    else if (kind === 'opening') {
+      const wallId = read(openings, id)?.wallId;
+      if (wallId !== undefined) walls.add(wallId);
+    } else if (kind !== 'header') return project;
+  }
+  const groups = new Set<string>();
+  const picked = new Set<string>();
+  for (let round = 0; ; round++) {
+    // A long chain of walls is as quick to read whole.
+    if (round === 8) return project;
+    for (const id of findApplied(project, walls)) {
+      const entry = project.assignments[id];
+      for (const trace of read(project.groups, entry?.groupId ?? '')
+        ?.geometryIds ?? [])
+        if (walls.has(entry?.geometryDetails?.[trace]?.id ?? `${id}/${trace}`))
+          traces.add(trace);
+    }
+    const before = picked.size;
+    for (const { id, geometryIds } of Object.values(project.groups))
+      if (geometryIds.some((one) => traces.has(one))) groups.add(id);
+    walls = new Set();
+    for (const entry of Object.values(project.assignments))
+      if (groups.has(entry.groupId) && !picked.has(entry.id)) {
+        picked.add(entry.id);
+        for (const owner of owners(entry)) walls.add(owner);
+      }
+    if (!walls.size || picked.size === before) break;
+  }
+  const recipes = new Set(
+    [...picked].map((id) => project.assignments[id]?.recipeId ?? ''),
+  );
+  return {
+    ...project,
+    geometries: pickRecords(project.geometries, (id) => traces.has(id)),
+    groups: pickRecords(project.groups, (id) => groups.has(id)),
+    recipes: pickRecords(project.recipes, (id) => recipes.has(id)),
+    assignments: pickRecords(project.assignments, (id) => picked.has(id)),
+  };
+}
+/** Some records, in the order of the project. */
+export function pickRecords<T>(
+  records: Record<string, T>,
+  keep: (id: string) => boolean,
+): Record<string, T> {
+  const some: Record<string, T> = {};
+  for (const id in records) if (keep(id)) some[id] = records[id] as T;
+  return some;
 }
 
 /** The same proposal for a slice, with only the slice's IDs in its lists. */
@@ -555,7 +637,8 @@ function sharesApplied(project: Project, slice: Slice, result: Project) {
     !Object.hasOwn(slice.project.assignments, id);
   // The default form is the assignment ID, a slash and the trace ID.
   if ([...ids, ...owners].some((id) => prefixes(id).some(outside))) return true;
-  const inside = (id: string) => prefixes(id).some((one) => owners.has(one));
+  const inside = (id: string) =>
+    id.includes('/') && prefixes(id).some((one) => owners.has(one));
   for (const entry of Object.values(project.assignments)) {
     if (Object.hasOwn(slice.project.assignments, entry.id)) continue;
     if (inside(entry.id)) return true;

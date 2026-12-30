@@ -1,3 +1,4 @@
+import { dependencyProject } from '../../src/core/affected';
 import { resolveConstruction } from '../../src/core/applied-assemblies';
 import {
   reviewDependencies,
@@ -29,9 +30,22 @@ export function referencedTargets(
           (row) => row.collection === 'takeoffs' && row.id === takeoffId,
         )?.nested;
   if (nested?.construction || nested?.review) {
+    // An opening leads only to its own wall. The rest can lead anywhere.
+    const openings = nested.construction?.records ?? [];
+    const narrow =
+      !nested.review && openings.every((r) => r.collection === 'openings');
     for (const project of [base, head]) {
       if (!project.takeoffs[takeoffId]) continue;
-      const view = takeoffProject(project, takeoffId);
+      const view = takeoffProject(
+        narrow
+          ? dependencyProject(
+              project,
+              takeoffId,
+              openings.map(({ id }) => ({ kind: 'opening', id })),
+            )
+          : project,
+        takeoffId,
+      );
       const model = resolveConstruction(view);
       const include = (ref: SourceReference) => {
         add(ref);
@@ -120,7 +134,9 @@ export async function dependencySignature(
     buffer = await hash(JSON.stringify([groups, assignments]));
   }
   if (!refs.length) return buffer;
-  const read = reviewDependencies(takeoffProject(project, takeoffId));
+  const read = reviewDependencies(
+    takeoffProject(dependencyProject(project, takeoffId, refs), takeoffId),
+  );
   for (const ref of refs) {
     const value = read(ref) ?? '';
     buffer += String(value.length) + ':' + value;
