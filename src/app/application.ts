@@ -178,6 +178,13 @@ export class Application {
     context: ConstructionSceneContext;
     prepared: ReturnType<typeof prepareConstructionScene>;
   } | null = null;
+  /** Views an agent shared of revisions this tab has yet to load. */
+  private sharedViews: {
+    visual: WingmanVisual;
+    command: string;
+    startedAt: number;
+    afterMessageId: number;
+  }[] = [];
   private projectPath: string | null = null;
   private recentBrowserPath: string | null = null;
 
@@ -192,29 +199,26 @@ export class Application {
       cloud.subscribe((event) => {
         if (event.type !== 'notice' || event.notice.kind !== 'agent') return;
         this.recordCliContact();
-        const { visual } = event.notice;
+        const { visual, command } = event.notice;
+        const head = this.session?.observation;
         if (
           !visual ||
-          !this.session ||
-          visual.projectId !== this.session.observation.projectId ||
-          visual.revision !== this.session.observation.expectedRevision
+          visual.projectId !== head?.projectId ||
+          visual.revision < head.expectedRevision
         )
           return;
-        const takeoffName = this.session.takeoffName(visual.takeoffId);
-        if (!takeoffName) return;
-        this.presentation?.publish(visual);
-        this.messaging.startActivity({
-          id: crypto.randomUUID(),
-          startedAt: Date.now(),
-          afterMessageId: this.messaging.lastMessageId,
-          command: event.notice.command,
-          category: 'Rendered',
-          outcome: 'succeeded',
-          description: visual.caption ?? 'Shared a plan view',
-          takeoffId: visual.takeoffId,
-          takeoffName,
-          visual,
-        });
+        // A view can arrive before the edits it shows, above all in a hidden
+        // tab. Keep as many as the activity log does until they are here.
+        this.sharedViews = [
+          ...this.sharedViews.slice(-499),
+          {
+            visual,
+            command,
+            startedAt: Date.now(),
+            afterMessageId: this.messaging.lastMessageId,
+          },
+        ];
+        this.showSharedViews();
       });
     }
     this.storage = cloud ?? createStorage(native);
@@ -343,8 +347,35 @@ export class Application {
         this.publish();
     });
   }
+  private showSharedViews() {
+    const { session } = this;
+    if (!session) return;
+    const revision = session.observation.expectedRevision;
+    const ready = this.sharedViews.filter((v) => v.visual.revision <= revision);
+    if (!ready.length) return;
+    this.sharedViews = this.sharedViews.filter((v) => !ready.includes(v));
+    const shown = ready.flatMap(({ visual, ...entry }) => {
+      const takeoffName = session.takeoffName(visual.takeoffId);
+      return takeoffName ? [{ visual, takeoffName, ...entry }] : [];
+    });
+    // Only the latest one can stay on screen.
+    [...shown]
+      .reverse()
+      .some(({ visual }) => this.presentation?.publish(visual));
+    for (const { visual, ...entry } of shown)
+      this.messaging.startActivity({
+        ...entry,
+        id: crypto.randomUUID(),
+        category: 'Rendered',
+        outcome: 'succeeded',
+        description: visual.caption ?? 'Shared a plan view',
+        takeoffId: visual.takeoffId,
+        visual,
+      });
+  }
   private attach(project: Project, branches: readonly unknown[] = []) {
     this.constructionScene = null;
+    this.sharedViews = [];
     this.textPrefetch.clear();
     this.annotationsVisible = true;
     this.activeTakeoffId = mainId(project);
@@ -363,6 +394,7 @@ export class Application {
       if (!this.cliTakeoffId || !session.hasTakeoff(this.cliTakeoffId))
         this.cliTakeoffId = session.mainTakeoffId;
       this.publish();
+      this.showSharedViews();
     });
     this.publish();
   }

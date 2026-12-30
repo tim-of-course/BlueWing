@@ -55,6 +55,12 @@ export type Signal =
   | { type: 'panel'; panel: Panel }
   | { type: 'notice'; notice: LiveNotice };
 
+/** A hidden tab may fall this many edits behind before it catches up. The
+ * server merges an edit made up to 50 behind, so one made just after showing
+ * the tab still saves. */
+const hiddenLag = 25;
+const hidden = () => document.visibilityState === 'hidden';
+
 class HostedSession extends ProjectSession {
   private timeline: ProjectSync['history'];
   private tail = Promise.resolve();
@@ -123,7 +129,9 @@ class HostedSession extends ProjectSession {
       `projects/${projectId}?after=${String(this.stale ? -1 : expectedRevision)}`,
     );
   }
-  refresh(onlyPending = false) {
+  /** `shown` also applies under a draft begun while the reply was on its way,
+   * so an edit started just after showing the tab has the latest revision. */
+  refresh(onlyPending = false, shown = false) {
     if (onlyPending && !this.pending) return;
     this.pending = true;
     if (this.loading || this.closed || this.store.drafting()) return;
@@ -133,7 +141,7 @@ class HostedSession extends ProjectSession {
         while (this.pending && !this.closed && !this.store.drafting()) {
           this.pending = false;
           const data = await this.latest();
-          if (!this.store.drafting()) this.apply(data);
+          if (shown || !this.store.drafting()) this.apply(data);
           else this.pending = true;
         }
       } catch (reason) {
@@ -400,7 +408,8 @@ export class CloudStorage implements ProjectStorage {
       );
     if (document.visibilityState === 'visible') {
       this.offerModel();
-      this.online();
+      if (this.ready) this.current?.refresh(false, true);
+      else this.connect();
     }
   };
   private disconnect() {
@@ -522,7 +531,8 @@ export class CloudStorage implements ProjectStorage {
         void this.chat.refresh();
       if (
         this.current &&
-        message.revision > this.current.observation.expectedRevision
+        message.revision >
+          this.current.observation.expectedRevision + (hidden() ? hiddenLag : 0)
       )
         this.refresh();
     };
