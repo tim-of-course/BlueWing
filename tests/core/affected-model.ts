@@ -66,6 +66,7 @@ export function sample({ chance, int }: Random): Project {
     };
   const main = Object.keys(project.takeoffs)[0] as string;
   const legacy = chance(0.2);
+  const empty = chance(0.3);
   if (chance(0.3)) project.notes = 'Notes';
   if (chance(0.3)) project.categoryColors = { Walls: '#112233' };
   for (const id of chance(0.3) ? [main] : [main, 'p1', 'p2', 'co']) {
@@ -202,6 +203,10 @@ export function sample({ chance, int }: Random): Project {
     if (id === main) {
       Object.assign(project, extensions);
       if (legacy) Object.assign(project.takeoffs[main] as Takeoff, { owned });
+      else if (empty)
+        Object.assign(project.takeoffs[main] as Takeoff, {
+          owned: { geometries: [], groups: [], recipes: [], assignments: [] },
+        });
       continue;
     }
     project.takeoffs[id] = {
@@ -247,8 +252,13 @@ export function command(
   const some = (key: Collection, count: number) => [
     ...new Set(Array.from({ length: count }, () => mine(key))),
   ];
-  const id = (prefix: string) =>
-    chance(0.03) ? String(int(40)) : prefix + fresh();
+  const id = (prefix: string) => {
+    if (chance(0.03)) return String(int(40));
+    // A slash also separates the parts of a default application ID.
+    if (chance(0.05))
+      return `${mine('assignments')}/${prefix}${String(int(3))}`;
+    return prefix + fresh();
+  };
   const applied = Object.values(project.assignments).flatMap((entry) =>
     (project.groups[entry.groupId]?.geometryIds ?? []).map(
       (one) => entry.geometryDetails?.[one]?.id ?? `${entry.id}/${one}`,

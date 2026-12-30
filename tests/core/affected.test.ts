@@ -15,6 +15,7 @@ import type {
   CommandCall,
   CommandRequest,
   Project,
+  Takeoff,
 } from '../../src/core/types';
 import { command, random, sample } from './affected-model';
 
@@ -177,6 +178,128 @@ for (let seed = first; seed < first + seeds; seed++)
     // Everything saved must also pass every check from the start.
     new ProjectSession(live.slices.project);
   });
+
+/** A main takeoff with one wall on each trace, and the given IDs. */
+function walls(
+  uses: { id: string; trace: string; applied?: string; kind?: 'area' }[],
+) {
+  const model = sample(random(5));
+  const recipe = Object.values(model.recipes).find((r) => r.wallTemplate);
+  assert.ok(recipe);
+  const project: Project = {
+    ...model,
+    geometries: {},
+    groups: {},
+    recipes: { [recipe.id]: recipe },
+    assignments: {},
+    takeoffs: { main: { id: 'main', name: 'Main', kind: 'main', owned: {} } },
+  };
+  delete project.construction;
+  delete project.review;
+  for (const { id, trace, applied, kind = 'path' } of uses) {
+    project.geometries[trace] = shape(trace, kind);
+    project.groups[`g-${trace}`] = {
+      id: `g-${trace}`,
+      name: 'G',
+      geometryIds: [trace],
+    };
+    project.assignments[id] = {
+      id,
+      groupId: `g-${trace}`,
+      recipeId: recipe.id,
+      inputs: {},
+      allowances: {},
+      ...(applied ? { geometryDetails: { [trace]: { id: applied } } } : {}),
+    };
+  }
+  return { project, recipeId: recipe.id };
+}
+const shape = (id: string, kind: 'path' | 'area') => ({
+  id,
+  name: 'T',
+  sheetId: 's0',
+  kind,
+  points: [
+    { x: 1, y: 1 },
+    { x: 90, y: 1 },
+    { x: 90, y: 90 },
+  ],
+});
+const send = (name: string, payload: unknown) => (session: ProjectSession) =>
+  session.dispatchWithoutProject({ ...session.observation, name, payload });
+
+void test('a new trace kind cannot reuse the wall ID of another assignment', async () => {
+  // The area leaves its wall ID unused until it becomes a path.
+  const { project } = walls([
+    { id: 'u1', trace: 't1', applied: 'same' },
+    { id: 'u2', trace: 't2', applied: 'same', kind: 'area' },
+  ]);
+  const reply = await same(
+    pair(project),
+    send('geometry.put', shape('t2', 'path')),
+    'kind',
+  );
+  assert.match(reply, /Duplicate applied wall id: same/);
+  // In a draft this is one record, and the merge must find it too.
+  const base = { ...project, revision: 0 };
+  const head = structuredClone(base);
+  head.geometries.t2 = shape('t2', 'path');
+  const merged = await same(
+    pair(project),
+    (session) => session.mergeChanges(changesBetween(base, head), 'agent'),
+    'merged kind',
+  );
+  assert.match(merged, /Duplicate applied wall id: same/);
+});
+
+void test('default wall IDs cannot collide through a slash', async () => {
+  for (const [existing, added] of [
+    [
+      { id: 'a', trace: 'b/c' },
+      { id: 'a/b', trace: 'c' },
+    ],
+    [
+      { id: 'a/b', trace: 'c' },
+      { id: 'a', trace: 'b/c' },
+    ],
+    [
+      { id: 'a', trace: 'b', applied: 'x/y' },
+      { id: 'x', trace: 'y' },
+    ],
+    [
+      { id: 'x', trace: 'y' },
+      { id: 'a', trace: 'b', applied: 'x/y' },
+    ],
+  ] as const) {
+    const { project } = walls([existing, added]);
+    const assignment = project.assignments[added.id];
+    Reflect.deleteProperty(project.assignments, added.id);
+    const reply = await same(
+      pair(project),
+      send('assignment.put', assignment),
+      `${existing.id} ${added.id}`,
+    );
+    assert.match(reply, /Duplicate applied wall id/);
+  }
+});
+
+void test('the first edit of Main removes and records its empty lists', async () => {
+  const { project } = walls([{ id: 'u', trace: 't' }]);
+  const main = project.takeoffs.main as Takeoff;
+  main.owned = { geometries: [], groups: [], recipes: [], assignments: [] };
+  for (const others of [{}, { p: { ...main, id: 'p', kind: 'phase' } }]) {
+    Object.assign(project.takeoffs, others);
+    const target = pair(project);
+    await same(
+      target,
+      send('group.put', { id: 'g', name: 'G', geometryIds: ['t'] }),
+      'empty lists',
+    );
+    assert.deepEqual(target.slices.accepted.takeoffs.main?.owned, {});
+    const [row] = target.slices.lastChange?.changes.records ?? [];
+    assert.deepEqual((row?.before as Takeoff).owned, main.owned);
+  }
+});
 
 void test('an edit reads the contents of only the records it can affect', async () => {
   const project = structuredClone(sample(random(5)));
