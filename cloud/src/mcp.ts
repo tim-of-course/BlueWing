@@ -307,9 +307,13 @@ function createServer(
           const known = error instanceof Problem;
           if (!known)
             console.error('MCP tool failure', name, diagnostic(error));
+          // A full queue moves sooner than a limit per minute.
+          const { retryAfterSeconds = 60 } = (
+            known ? (error.details ?? {}) : {}
+          ) as { retryAfterSeconds?: number };
           const failure = {
             status: known ? error.status : 500,
-            ...(known && error.status === 429 ? { retryAfterSeconds: 60 } : {}),
+            ...(known && error.status === 429 ? { retryAfterSeconds } : {}),
             error: known
               ? error.message
               : 'Unable to finish. Retry with the same operation ID.',
@@ -551,6 +555,7 @@ function createServer(
             workId && !review ? { ...job, workId } : job,
             args.compute,
             sources,
+            started,
           );
           routes.push(result.source);
           const key = wholePage(job.task) && keys.get(job);

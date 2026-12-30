@@ -5,9 +5,10 @@ import { Models } from '../renderer/src/models.ts';
 import { createProject } from '../../src/core/geometry.ts';
 import { createLibrary } from '../../src/core/assemblies.ts';
 import { populate } from './wall-model.mjs';
-import { agent } from './rooms.mjs';
+import { agent, rooms } from './rooms.mjs';
 
 const { compute, RenderHost } = await import('../src/compute.ts');
+const { mcp } = await import('../src/mcp.ts');
 
 test('renderer saturation and queue expiry are retryable without starting another thread', async () => {
   // Zero slots make the queue deterministic. No PDF, worker or real wait.
@@ -256,4 +257,173 @@ test('a job sent to the other host is counted once', async () => {
   assert.equal(await drain(cloud), 20);
   for (const reply of await Promise.all(jobs)) assert.ok(reply.ok);
   assert.deepEqual(cloud.used, { tokens: 20, jobs: 20 });
+});
+
+const patience = 20_000;
+/** Fill every place on host 0: 16 of its own and 16 on the other host. */
+async function fill(cloud, more) {
+  const jobs = Array.from({ length: 32 }, (_, i) =>
+    cloud.host.render(input('first ' + i, more), 1),
+  );
+  await settle();
+  assert.equal(cloud.open.length, 32);
+  return jobs;
+}
+const finish = async ({ open }, count = 1) => {
+  for (const job of open.splice(0, count)) job.finish();
+  await settle();
+};
+const started = ({ open }) => open.map(({ task }) => task.key);
+
+test('a burst waits in order for a place, and repeats join a waiting job', async () => {
+  const cloud = hosts();
+  const jobs = await fill(cloud);
+  const names = Array.from({ length: 68 }, (_, i) => String(i));
+  for (const key of [...names, ...names])
+    jobs.push(cloud.host.render(input(key, { patience }), 1));
+  await settle();
+  assert.equal(cloud.open.length, 32);
+  assert.deepEqual(cloud.used, { tokens: 32, jobs: 32 });
+  await finish(cloud, 3);
+  assert.deepEqual(started(cloud).slice(-3), ['0', '1', '2']);
+  assert.equal(await drain(cloud), 97);
+  for (const reply of await Promise.all(jobs)) assert.ok(reply.ok);
+  assert.deepEqual(cloud.used, { tokens: 100, jobs: 100 });
+  assert.equal(cloud.host.queuedCharacters, 0);
+});
+
+test('waiting ends on time, and a job that never started costs nothing', async () => {
+  const cloud = hosts();
+  const jobs = await fill(cloud);
+  // A Worker from before this change does not say how long it can wait.
+  for (const more of [{}, { patience: 20 }, { patience, waited: patience }]) {
+    const reply = await cloud.host.render(input('late', more), 1);
+    assert.equal(reply.status, 429);
+    assert.equal(reply.details.retryAfterSeconds, 10);
+  }
+  assert.deepEqual(cloud.used, { tokens: 32, jobs: 32 });
+  assert.equal(cloud.host.queuedCharacters, 32);
+  await drain(cloud);
+  await Promise.all(jobs);
+});
+
+test('one organization cannot fill the line or hold up another', async () => {
+  const cloud = hosts();
+  const jobs = await fill(cloud);
+  const ask = (key, more) =>
+    cloud.host.render(input(key, { patience, ...more }), 1);
+  for (let i = 0; i < 128; i++) jobs.push(ask(String(i)));
+  assert.equal((await ask('over')).status, 429);
+  jobs.push(ask('other', { orgId: 'other' }));
+  await settle();
+  await finish(cloud);
+  assert.equal(started(cloud).at(-1), 'other');
+  await drain(cloud);
+  for (const reply of await Promise.all(jobs)) assert.ok(reply.ok);
+});
+
+test('waiting models stay within the memory limit of running ones', async () => {
+  const cloud = hosts();
+  const million = 1_000_000;
+  const jobs = await fill(cloud, { characters: 300_000 });
+  const ask = (key, orgId) =>
+    cloud.host.render(input(key, { patience, orgId, characters: million }), 1);
+  jobs.push(ask('a0', 'a'), ask('a1', 'a'));
+  assert.equal((await ask('a2', 'a')).status, 429);
+  // This line has room for another model, but the host's memory does not.
+  assert.equal((await ask('b', 'b')).status, 429);
+  assert.equal(cloud.host.queuedCharacters, 11.6 * million);
+  await drain(cloud);
+  for (const reply of await Promise.all(jobs)) assert.ok(reply.ok);
+  assert.equal(cloud.host.queuedCharacters, 0);
+});
+
+test('a job waits on a full second host, and a reset there frees its place', async () => {
+  const cloud = hosts();
+  const other = cloud.env.RENDER.getByName('render-1');
+  const jobs = Array.from({ length: 24 }, (_, i) =>
+    other.render(input('other ' + i, { orgId: 'other' })),
+  );
+  for (let i = 0; i < 40; i++)
+    jobs.push(cloud.host.render(input(String(i), { patience }), 1));
+  await settle();
+  assert.equal(cloud.open.length, 40);
+  assert.equal(await drain(cloud), 64);
+  for (const reply of await Promise.all(jobs)) assert.ok(reply.ok);
+  assert.deepEqual(cloud.used, { tokens: 64, jobs: 64 });
+
+  const { render } = other;
+  other.render = () => Promise.reject(new Error('reset because of a deploy'));
+  const again = Array.from({ length: 40 }, (_, i) =>
+    cloud.host.render(input('again ' + i, { patience }), 1),
+  );
+  await drain(cloud);
+  other.render = render;
+  const lost = (await Promise.all(again)).filter((reply) => !reply.ok);
+  assert.ok(lost.length > 0 && lost.length < 40);
+  assert.equal(cloud.host.inflight.size, 0);
+  assert.equal(cloud.host.forwarded, 0);
+  assert.equal(cloud.used.jobs, 64 + 40 - lost.length);
+});
+
+test('a finished estimate lookup also makes room', async () => {
+  const cloud = hosts();
+  let answer;
+  cloud.host.ask = () => new Promise((resolve) => (answer = resolve));
+  const lookup = cloud.host.reuse('org', { model: 'kept', task: {} });
+  await settle();
+  const jobs = Array.from({ length: 32 }, (_, i) =>
+    cloud.host.render(input(String(i), { patience }), 1),
+  );
+  await settle();
+  assert.equal(cloud.open.length, 31);
+  answer({ source: 'cloud' });
+  await lookup;
+  await settle();
+  assert.equal(cloud.open.length, 32);
+  await drain(cloud);
+  await Promise.all(jobs);
+});
+
+test('agents hear a short retry time for a full queue, and a minute at the limit', async () => {
+  const { env } = rooms();
+  const cloud = hosts(0);
+  const { DIRECTORY, PROJECTS } = env;
+  Object.assign(env, cloud.env, { DIRECTORY, PROJECTS });
+  const project = createProject('Queue', 'job');
+  await env.PROJECTS.getByName('org:job').initialize(project);
+  const ask = async () => {
+    const message = {
+      jsonrpc: '2.0',
+      id: 1,
+      method: 'tools/call',
+      params: {
+        name: 'estimate',
+        arguments: { projectId: 'job', name: 'pieces', compute: 'cloud' },
+      },
+    };
+    const reply = await mcp(
+      env,
+      agent,
+      new Request('http://bluewing/mcp', {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          accept: 'application/json, text/event-stream',
+        },
+        body: JSON.stringify(message),
+      }),
+      { waitUntil() {} },
+    );
+    const text = (await reply.text()).replace(/^[^]*?data: (?={)/, '');
+    return JSON.parse(JSON.parse(text).result.content[0].text);
+  };
+  const limited = await ask();
+  assert.equal(limited.status, 429, JSON.stringify(limited));
+  assert.equal(limited.retryAfterSeconds, 60);
+  for (const name of ['render-0', 'render-1'])
+    env.RENDER.getByName(name).queuedCharacters = 12_000_000;
+  const full = await ask();
+  assert.equal(full.status, 429);
+  assert.equal(full.retryAfterSeconds, 10);
 });

@@ -82,6 +82,28 @@ interface RenderInput {
   key: string;
   source: string | null;
   task: ComputeTask;
+  /** Milliseconds this job may wait for a place, and has waited so far. */
+  patience?: number;
+  waited?: number;
+}
+interface Waiting extends RenderInput {
+  spare: number | undefined;
+  result: Promise<Computed>;
+  start: () => void;
+}
+// All running and waiting jobs on a host share this memory bound.
+const maxCharacters = 12_000_000;
+// One organization can fill at most half of the line.
+const line = { jobs: 256, characters: 4_000_000 };
+const maxWait = 20_000;
+// The queue moves within seconds. Only the limit per minute needs a minute.
+const busy = { code: 'RENDERER_BUSY', retryAfterSeconds: 10 };
+const queueFull = 'Renderer queue is full. Retry shortly.';
+function notBusy(
+  condition: unknown,
+  message = 'Renderer is busy. Retry shortly.',
+): asserts condition {
+  requireThat(condition, 429, message, busy);
 }
 function valid(bytes: ArrayBuffer, task: ComputeTask | ModelUpdate['task']) {
   if (bytes.byteLength > 8_000_000) return false;
@@ -318,6 +340,7 @@ export async function compute(
   job: Job,
   placement: unknown,
   sources?: Map<string, { project: string; asset: string }>,
+  began = Date.now(),
 ): Promise<Computed> {
   requireThat(
     placement === undefined ||
@@ -388,6 +411,9 @@ export async function compute(
         task,
         orgId: actor.orgId,
         characters: serialized.length,
+        // One call can need many jobs in turn. Clients often stop listening
+        // after a minute, so the whole call shares one wait.
+        patience: Math.max(0, began + maxWait - Date.now()),
       },
       spare,
     ),
@@ -398,6 +424,9 @@ export async function compute(
  * renders, streams only requested PDF ranges, and sleeps between bursts. */
 export class RenderHost extends DurableObject<Env> {
   private inflight = new Map<string, Promise<Computed>>();
+  private waiting = new Map<string, Waiting>();
+  // Organizations of the renders that have a place.
+  private placed: string[] = [];
   private forwarded = 0;
   private queuedCharacters = 0;
   // Bridge the brief gap between replying and R2 publishing a trusted result.
@@ -496,6 +525,7 @@ export class RenderHost extends DurableObject<Env> {
     source,
     task,
     orgId,
+    waited = 0,
   }: RenderInput): Promise<Computed> {
     const [size, assetKey] = await Promise.all([
       source ? this.sizeOf(source) : 0,
@@ -526,7 +556,7 @@ export class RenderHost extends DurableObject<Env> {
       };
       const timer = setTimeout(() => {
         finish();
-      }, 90000);
+      }, 90000 - waited);
       socket.addEventListener('message', (event) => {
         if (ended) return;
         if (event.data instanceof ArrayBuffer) {
@@ -698,11 +728,7 @@ export class RenderHost extends DurableObject<Env> {
       422,
       'This estimate could not be calculated. Check the revision, name and filters.',
     );
-    requireThat(
-      response.status !== 429,
-      429,
-      'Renderer is busy. Retry shortly.',
-    );
+    notBusy(response.status !== 429);
     // An older renderer answers any request, without this header.
     requireThat(
       response.headers.get('x-bluewing-model') === model && valid(bytes, task),
@@ -727,9 +753,10 @@ export class RenderHost extends DurableObject<Env> {
       const key = job.model + JSON.stringify(job.task);
       const prior = this.inflight.get(key);
       if (prior) return prior;
-      requireThat(this.inflight.size < 16, 429, 'Renderer is busy');
+      notBusy(this.inflight.size < 16);
       const result = this.ask(orgId, job).finally(() => {
         this.inflight.delete(key);
+        this.advance();
       });
       this.inflight.set(key, result);
       return result;
@@ -737,30 +764,99 @@ export class RenderHost extends DurableObject<Env> {
   }
   render(input: RenderInput, spare?: number): Promise<Outcome<Computed>> {
     return attempt(() => {
-      const prior = this.inflight.get(input.key);
+      const { key, characters } = input;
+      const prior = this.inflight.get(key) ?? this.waiting.get(key)?.result;
       if (prior) return prior;
-      const hot = this.cached(input.key);
+      const hot = this.cached(key);
       if (hot) return hot;
-      const local = this.inflight.size - this.forwarded;
-      const spill = spare !== undefined && local >= 16;
-      requireThat(
-        this.inflight.size < 32 &&
-          (spill ? this.forwarded < 16 : local < 24) &&
-          this.queuedCharacters + input.characters <= 12_000_000,
-        429,
-        'Renderer queue is full. Retry shortly.',
-      );
-      this.queuedCharacters += input.characters;
-      if (spill) this.forwarded++;
-      const result = (
-        spill ? this.spill(input, spare) : this.run(input)
-      ).finally(() => {
-        if (spill) this.forwarded--;
-        this.queuedCharacters -= input.characters;
-        this.inflight.delete(input.key);
-      });
-      this.inflight.set(input.key, result);
-      return result;
+      notBusy(this.queuedCharacters + characters <= maxCharacters, queueFull);
+      const ready = this.hasPlace(spare);
+      if (!ready) this.checkLine(input);
+      this.queuedCharacters += characters;
+      return ready ? this.begin(input, spare) : this.wait(input, spare);
     });
+  }
+  private spills(spare?: number) {
+    return spare !== undefined && this.inflight.size - this.forwarded >= 16;
+  }
+  private hasPlace(spare?: number) {
+    return (
+      this.inflight.size < 32 &&
+      (this.spills(spare)
+        ? this.forwarded < 16
+        : this.inflight.size - this.forwarded < 24)
+    );
+  }
+  private begin(input: RenderInput, spare?: number) {
+    const spill = this.spills(spare);
+    if (spill) this.forwarded++;
+    this.placed.push(input.orgId);
+    const result = (
+      spill && spare !== undefined ? this.spill(input, spare) : this.run(input)
+    ).finally(() => {
+      if (spill) this.forwarded--;
+      this.placed.splice(this.placed.indexOf(input.orgId), 1);
+      this.queuedCharacters -= input.characters;
+      this.inflight.delete(input.key);
+      this.advance();
+    });
+    this.inflight.set(input.key, result);
+    return result;
+  }
+  private checkLine({
+    orgId,
+    characters,
+    patience = 0,
+    waited = 0,
+  }: RenderInput) {
+    const all = [...this.waiting.values()];
+    const own = all.filter((job) => job.orgId === orgId);
+    const held = (jobs: RenderInput[]) =>
+      jobs.reduce((total, job) => total + job.characters, characters);
+    notBusy(
+      patience > waited &&
+        all.length < line.jobs &&
+        own.length < line.jobs / 2 &&
+        held(all) <= line.characters &&
+        held(own) <= line.characters / 2,
+      queueFull,
+    );
+  }
+  private wait(input: RenderInput, spare?: number) {
+    const { key, characters, patience = 0, waited = 0 } = input;
+    const since = Date.now();
+    let start = () => {};
+    const result = new Promise<Computed>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        this.waiting.delete(key);
+        this.queuedCharacters -= characters;
+        reject(new Problem(429, queueFull, busy));
+      }, patience - waited);
+      start = () => {
+        clearTimeout(timer);
+        this.waiting.delete(key);
+        const total = waited + Date.now() - since;
+        resolve(this.begin({ ...input, waited: total }, spare));
+      };
+    });
+    this.waiting.set(key, { ...input, spare, result, start });
+    return result;
+  }
+  /** Fill free places. The organization with the fewest renders goes first,
+   * then the oldest job, so one large burst cannot hold up everyone else. */
+  private advance() {
+    for (;;) {
+      let next: Waiting | undefined;
+      let fewest = Infinity;
+      for (const job of this.waiting.values()) {
+        if (!this.hasPlace(job.spare)) continue;
+        const count = this.placed.filter((id) => id === job.orgId).length;
+        if (count >= fewest) continue;
+        next = job;
+        fewest = count;
+      }
+      if (!next) return;
+      next.start();
+    }
   }
 }
