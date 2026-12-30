@@ -75,7 +75,7 @@ bun run test:platform
 bun x --no-install tsc --noEmit -p cloud
 bun x --no-install tsc --noEmit -p cloud/client
 bun x --no-install tsc --noEmit -p cloud/renderer
-bun test cloud/tests/ledger.test.mjs cloud/tests/directory-plans.test.mjs cloud/tests/sign-in.test.mjs cloud/tests/identity.test.mjs cloud/tests/skills.test.mjs cloud/tests/trash.test.mjs cloud/tests/renderer-busy.test.mjs cloud/tests/pdf-index.test.mjs
+bun test cloud/tests/ledger.test.mjs cloud/tests/directory-plans.test.mjs cloud/tests/sign-in.test.mjs cloud/tests/identity.test.mjs cloud/tests/skills.test.mjs cloud/tests/trash.test.mjs cloud/tests/storage-totals.test.mjs cloud/tests/renderer-busy.test.mjs cloud/tests/pdf-index.test.mjs
 node --test cloud/renderer/test.mjs cloud/renderer/heartbeat.test.mjs cloud/scripts/rates.test.mjs
 bun run test:cloud
 ```
@@ -210,6 +210,8 @@ The checked-in bindings target the existing pilot. Use a Workers paid account wi
 ### Journal and source compatibility
 
 Before enabling compact group records on a deployment that still runs the original ledger, deploy this version with `--var MEMBERSHIP_JOURNAL:read --var SOURCE_REUSE:read --var WORKSPACE_STORAGE:read`. That release reads both formats, keeps writing full records and can serve both generations of client. Run `node cloud/tests/member-delta.mjs prepare`. Deploy normally to enable compact writes, then run `node cloud/tests/member-delta.mjs verify`. Repeat across another restart to exercise persisted deltas. A reader-only deployment remains safe for rollback. **Avoid any version that predates the decoder once compact writes begin.** Removing the variable or setting it to `read` stops new compact writes without rewriting history.
+
+Migration 0011 keeps a running storage total for each organization. Apply it before deploying this Worker. The previous Worker keeps exact totals with it too, so rolling back is safe.
 
 Migration 0010 adds the project trash. Apply it before deploying this Worker. An hourly trigger erases projects that were trashed 14 days ago. `ready` is 2 for a trashed project and 4 for an erased one. Its empty row keeps the ID from being used again and holds any original that another project links to. An older version hides trashed projects but cannot recover or erase them.
 

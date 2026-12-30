@@ -82,6 +82,14 @@ export async function imageApi(
     },
   });
 }
+/** Runs every hour. New images are added up live until they join the running
+ * total of their organization, so the total is exact even if this is late. */
+export async function countImages(env: Env) {
+  await env.DIRECTORY.prepare(
+    `UPDATE attachments SET counted=1 WHERE id IN (
+       SELECT id FROM attachments WHERE counted=0 LIMIT 10000)`,
+  ).run();
+}
 export async function readImage(
   env: Env,
   actor: Actor,

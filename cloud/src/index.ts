@@ -11,7 +11,7 @@ import {
   session,
 } from './access';
 import { assetApi } from './assets';
-import { imageApi } from './chat';
+import { countImages, imageApi } from './chat';
 import { callback, identityApi } from './identity';
 import { copyProject, importProject, storageReport } from './transfers';
 import {
@@ -374,7 +374,8 @@ export default {
       return failure(error);
     }
   },
-  scheduled(_event: ScheduledController, env: Env) {
-    return emptyTrash(env);
+  async scheduled(_event: ScheduledController, env: Env) {
+    await emptyTrash(env);
+    await countImages(env);
   },
 } satisfies ExportedHandler<Env>;

@@ -118,7 +118,7 @@ async function erase(env: Env, { id, orgId }: { id: string; orgId: string }) {
 
 /** Originals stay while a copy or a matching import in another project uses
  * them. An erased project cannot gain a new link, so an unused file is safe
- * to remove. */
+ * to remove. The + in +a.id lets SQLite use the index on that expression. */
 async function removeOriginals(env: Env) {
   const db = env.DIRECTORY;
   const { results } = await db
@@ -127,7 +127,7 @@ async function removeOriginals(env: Env) {
        FROM projects p JOIN assets a ON a.project_id=p.id
        WHERE p.ready=4 AND p.trashed IS NULL AND NOT EXISTS (
          SELECT 1 FROM assets r WHERE r.source_project_id=a.project_id
-         AND COALESCE(r.source_asset_id,r.id)=a.id)
+         AND COALESCE(r.source_asset_id,r.id)=+a.id)
        LIMIT 500`,
     )
     .all<{ projectId: string; id: string; orgId: string }>();
