@@ -147,10 +147,10 @@ try {
   );
   const live = await run('project_read');
   const after = await time('open', open);
-  assert.equal(
-    Object.keys(after.snapshot.geometries).length,
-    total + agents * rounds * 2,
-  );
+  let found = 0;
+  for (const takeoffId of Object.keys(project.takeoffs))
+    found += (await run('project_read', { takeoffId })).counts.geometries;
+  assert.equal(found, total + agents * rounds * 2);
   assert.equal(after.revision, live.revision);
   const picture = await time('3D', () =>
     run('construction_render', { takeoffId: 'phase-2', compute: 'cloud' }),

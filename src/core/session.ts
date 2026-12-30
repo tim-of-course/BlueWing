@@ -1292,17 +1292,18 @@ export class ProjectSession {
   #reconstruct(revision: number): Project | undefined {
     const oldest = this.#changes[0];
     if (!oldest || oldest.revision > revision + 1) return undefined;
-    const project = structuredClone(this.#project);
+    let project: Project = { ...this.#project };
     for (let index = this.#changes.length - 1; index >= 0; index--) {
       const change = this.#changes[index];
       if (!change || change.revision <= revision) break;
-      applyChanges(
+      project = stepProject(
         project,
         change.changes,
         change.direction === 'after' ? 'before' : 'after',
       );
     }
     project.revision = revision;
+    freeze(project);
     return project;
   }
   /** A stale mutation runs against the revision it observed, then merges. */
@@ -1362,8 +1363,8 @@ export class ProjectSession {
       (calculation ??= calculateSnapshot(
         view ?? takeoffProject(next, request.takeoffId),
       ));
-    const accepted = base ? undefined : this.#valid;
-    const draft = base ? undefined : geometryDraft(next, request);
+    const accepted = this.#valid && (base ?? this.#valid);
+    const draft = geometryDraft(next, request);
     const execute = (
       call: CommandCall,
       validateResult: boolean,
@@ -1507,6 +1508,8 @@ export class ProjectSession {
         base,
         next,
         this.#project,
+        false,
+        true,
       );
       if (conflicts.length)
         throw new ProjectConflictError(
@@ -1516,7 +1519,7 @@ export class ProjectSession {
           conflicts,
         );
       try {
-        validateProject(merged);
+        validateProject(merged, false, this.#valid);
       } catch (error) {
         throw new ProjectConflictError(
           this.#project.id,
