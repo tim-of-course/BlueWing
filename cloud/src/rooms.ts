@@ -674,7 +674,7 @@ export class ProjectRoom extends DurableObject<Env> {
       requireThat(
         !this.ledger.isLarge(),
         413,
-        'This project is too large for agent drafts online. Edit the live project instead.',
+        'This project is too large for agent edits online. Edit it in the editor, or use the desktop app for agent work.',
       );
       requireThat(
         expectedRevision === undefined || expectedRevision === revision,
