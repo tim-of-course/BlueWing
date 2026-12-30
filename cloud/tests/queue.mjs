@@ -293,11 +293,9 @@ try {
   // The same workers now wait for the next batch instead of asking again.
   const hold = (worker) => ({
     ...next(worker),
-    leaseSeconds: 600,
     waitSeconds: 30,
   });
   for (const wrong of [
-    { ...hold('Crew 0'), leaseSeconds: undefined },
     { ...hold('Crew 0'), waitSeconds: 51 },
     {
       ...hold('Crew 0'),
@@ -308,12 +306,15 @@ try {
     assert.equal(refused.isError, true);
   }
   let finished = 0;
-  const sleeping = workers.map((client, i) => {
+  const sleeping = workers.map(async (client, i) => {
     const input = hold('Crew ' + i);
-    return client('work_next', input).then((reply) => {
-      finished++;
-      return { ...reply.assignment, input, reply };
-    });
+    const wake = await client('work_next', input);
+    assert.equal(wake.waiting, true);
+    assert.equal(wake.assignment, null);
+    finished++;
+    // The identical call now claims what woke it.
+    const reply = await client('work_next', input);
+    return { ...reply.assignment, input, reply };
   });
   await delay(1000);
   assert.equal(finished, 0);
@@ -334,7 +335,7 @@ try {
   );
   for (const { input, reply } of claims)
     assert.deepEqual(await run('work_next', input), reply);
-  // A message ends the wait and is announced with the empty receipt.
+  // A message ends the wait and is announced after the reply.
   const listening = workers[0].raw('work_next', hold('Listener'));
   await delay(500);
   await owner.api(base + '/messages', 'POST', {
@@ -347,7 +348,7 @@ try {
   );
   assert.equal(heard.assignment, null);
   assert.equal(notice.wingman.latestUserMessageId, 1);
-  console.log('Six held pulls took six later tasks with one call each.');
+  console.log('Six waiting workers each woke once for six later tasks.');
 } finally {
   await Promise.all(clients.map((c) => c.close()));
   await owner.revoke(key.credential);

@@ -27,7 +27,7 @@ export type Next = {
     limit?: number;
   };
   leaseSeconds?: number;
-  /** Set while a held pull can keep waiting. An empty pull is then not final. */
+  /** An empty pull is then not final, and nothing is recorded. */
   waitSeconds?: number;
   report?: {
     workId: string;
@@ -66,41 +66,89 @@ function summary(items: Queued[]) {
 const lapsed = ({ ticket }: Queued, time: number) =>
   ticket.state === 'claimed' && (ticket.leaseUntil ?? Infinity) <= time;
 
-export interface Standby {
-  actor: Actor;
-  queue: string;
-  operationId: string;
-  /** Present while asleep. A worker already called keeps its place without it. */
-  call?: () => void;
-}
-/** Call one waiting worker per free task, first come first served. Returns
- * when the next lease that could free a task runs out. */
-export function callStandbys(ledger: Ledger, standbys: Iterable<Standby>) {
-  const items = active(ledger);
-  const time = now();
-  const taken = new Set<string>();
-  const rosters = new Map<string, Queued[]>();
-  let nextExpiry = Infinity;
-  for (const standby of standbys) {
-    const { actor, queue } = standby;
-    const key = [actor.id, actor.draftOnly, queue].join(':');
-    const own = rosters.get(key) ?? roster(items, actor, queue);
-    rosters.set(key, own);
-    const free = own.find(
-      (item) =>
-        !taken.has(item.id) &&
-        (item.ticket.state === 'pending' || lapsed(item, time)),
-    );
-    if (free) {
-      taken.add(free.id);
-      standby.call?.();
-    } else
-      for (const { ticket } of own)
-        if (ticket.leaseUntil && ticket.leaseUntil > time)
-          nextExpiry = Math.min(nextExpiry, ticket.leaseUntil);
+/** Workers asleep until there is a task for one more of them. Waking claims
+ * nothing. The client may be gone by then, so a worker has to ask again. */
+export class Standbys {
+  private readonly waiting = new Set<{
+    actor: Actor;
+    queue: string;
+    wake: () => void;
+  }>();
+  /** When a task offered to one worker may be offered to the next. */
+  private offers = new Map<string, number>();
+  private timer: ReturnType<typeof setTimeout> | null = null;
+  constructor(private readonly ledger: Ledger) {}
+  /** A project has at most 100 open workspaces to hand out. */
+  get full() {
+    return this.waiting.size >= 100;
   }
-  return nextExpiry;
+  wait(actor: Actor, queue: string, seconds: number) {
+    return new Promise<void>((resolve) => {
+      const standby = {
+        actor,
+        queue,
+        wake: () => {
+          clearTimeout(timer);
+          this.waiting.delete(standby);
+          resolve();
+        },
+      };
+      const timer = setTimeout(standby.wake, seconds * 1000);
+      this.waiting.add(standby);
+      // Work may have arrived since this worker's pull came back empty.
+      this.check();
+    });
+  }
+  end(member: string, message: boolean) {
+    for (const { actor, wake } of this.waiting)
+      // A terminal subagent has no messages of its own.
+      if (actor.id === member && !(message && actor.parentId)) wake();
+  }
+  /** Wake one worker per free task, first come first served. */
+  check() {
+    if (this.timer) clearTimeout(this.timer);
+    if (!this.waiting.size) return;
+    const time = Date.now();
+    let next = Infinity;
+    const offers = new Map<string, number>();
+    const free: { key: string; item: Work }[] = [];
+    for (const item of active(this.ledger)) {
+      const { ticket } = item;
+      if (!ticket) continue;
+      if (
+        ticket.state === 'pending' ||
+        lapsed({ ...item, ticket }, Math.floor(time / 1000))
+      ) {
+        const key = item.id + ':' + String(ticket.attempt);
+        const until = this.offers.get(key) ?? 0;
+        if (until > time) {
+          offers.set(key, until);
+          next = Math.min(next, until);
+        } else free.push({ key, item });
+      } else if (ticket.leaseUntil)
+        next = Math.min(next, ticket.leaseUntil * 1000);
+    }
+    for (const standby of this.waiting) {
+      const index = free.findIndex(
+        ({ item }) =>
+          item.ticket?.queue === standby.queue && visible(standby.actor, item),
+      );
+      const [offer] = index < 0 ? [] : free.splice(index, 1);
+      if (!offer) continue;
+      // If this worker is gone or slow, the next one gets a turn.
+      offers.set(offer.key, time + 15_000);
+      next = Math.min(next, time + 15_000);
+      standby.wake();
+    }
+    this.offers = offers;
+    // Every wait ends within a minute. Do not arm a timer for a longer lease.
+    if (this.waiting.size && next - time < 60_000)
+      this.timer = setTimeout(() => {
+        this.check();
+      }, next - time);
+  }
 }
+
 export function queueProgress(ledger: Ledger, actor: Actor, queue: string) {
   return summary(roster(active(ledger), actor, queue));
 }
@@ -198,7 +246,7 @@ export function pull(
 } {
   const prior = ledger.replay(op) as NextReceipt | undefined;
   if (prior) return { value: prior, changed: false };
-  const { queue, worker, takeNext, report, leaseSeconds, waitSeconds } = input;
+  const { queue, worker, takeNext, report, leaseSeconds } = input;
   requireThat(
     takeNext || report,
     400,
@@ -288,8 +336,6 @@ export function pull(
         // The first pass is just a hint. Go through this draft's queue before
         // advancing its attempt, checking eligibility again after any save.
         if (!handoff) return { value: { handoff: next.id }, changed: false };
-        if (waitSeconds && handoff !== next.id)
-          return { value: { waiting: true }, changed: false };
         requireThat(
           handoff === next.id && draftRevision !== undefined,
           409,
@@ -312,7 +358,7 @@ export function pull(
       changed.push(next);
     }
   }
-  if (waitSeconds && !assignment)
+  if (input.waitSeconds && !changed.length)
     return { value: { waiting: true }, changed: false };
   const value = {
     ...(saved ? { saved } : {}),

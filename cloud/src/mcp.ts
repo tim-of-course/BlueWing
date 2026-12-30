@@ -287,7 +287,7 @@ function createServer(
             }
           }
           const output = await action(args, offer);
-          // A message can be what ended a held pull.
+          // A message can be what ended a wait.
           if (name === 'work_next' && args.waitSeconds)
             unread = (
               await room(env, actor, id(args.projectId)).contact(actor, name)
@@ -1135,7 +1135,7 @@ function createServer(
   );
   tool(
     'work_next',
-    'Claim a draft with a unique worker name. Set inspect to {} for its first sheet inspection, adding maxDimension for a crop. The claim comes first, even on inspection failure. Pass workId, revision and attempt to work_edit. Report ready or blocked, optionally taking more work. Use status finish with report.commands to save and review a final batch at expectedRevision before taking the next job. Check saved.status. Warnings or conflicts block the saved draft. Release keeps edits. Optional leaseSeconds permits takeover after expiry. Renew with status renew, leaseSeconds and takeNext false. A null assignment means stop. If more work is coming, instead pull again without a report, passing waitSeconds (up to 50) and leaseSeconds to sleep until a task is free. Use a new operationId per pull, the same one on retry.',
+    'Claim a draft with a unique worker name. Set inspect to {} for its first sheet inspection, adding maxDimension for a crop. The claim comes first, even on inspection failure. Pass workId, revision and attempt to work_edit. Report ready or blocked, optionally taking more work. Use status finish with report.commands to save and review a final batch at expectedRevision before taking the next job. Check saved.status. Warnings or conflicts block the saved draft. Release keeps edits. Optional leaseSeconds permits takeover after expiry. Renew with status renew, leaseSeconds and takeNext false. A null assignment means stop, unless waiting is true: then repeat the identical call. Only if more work is coming, pull without a report and with waitSeconds, up to 50 and under your client timeout, to sleep until a task is free. Use a new operationId per pull, the same one on retry.',
     {
       ...project,
       operationId: key,
@@ -1202,12 +1202,15 @@ function createServer(
         ...args,
         workId: input.report?.workId,
       });
+      requireThat(
+        !report || !input.waitSeconds,
+        400,
+        'Report without waitSeconds. If no task comes back, pull again with it.',
+      );
       let receipt = unwrap(
-        input.waitSeconds
-          ? await live.hold(actor, op, input)
-          : report
-            ? await head.next(actor, projectId, op, input)
-            : await live.next(actor, op, input),
+        report
+          ? await head.next(actor, projectId, op, input)
+          : await live.next(actor, op, input),
       );
       if ('handoff' in receipt) {
         const { handoff } = receipt;
@@ -1216,6 +1219,12 @@ function createServer(
           await draft.next(actor, projectId, op, input, handoff),
         );
       }
+      if ('waiting' in receipt)
+        return result(
+          unwrap(
+            await live.standby(actor, input.queue, input.waitSeconds ?? 0),
+          ),
+        );
       // A claim is already durable. A declined device or unavailable crop
       // may never turn it into a failed claim or cause an automatic re-pull.
       const committed = result(receipt);

@@ -52,16 +52,15 @@ import { estimateReference, initialPlan, prepare } from './queries';
 import { operations, outline, type OperationName } from './project-server';
 import { Remote, type Arguments, type Result } from './remote';
 import {
-  callStandbys,
   pull,
   queuePage,
   queueProgress,
+  Standbys,
   type QueueView,
   workPage,
   type Next,
   type Finished,
   type NextReceipt,
-  type Standby,
 } from './queue';
 import {
   active,
@@ -158,117 +157,46 @@ export class ProjectRoom extends DurableObject<Env> {
   private watchers = new Set<{
     member: string;
     messages: boolean;
-    ignores?: string[];
+    messagesOnly?: boolean;
+    batch?: string | undefined;
     listening?: boolean;
     finish: (reason: string) => void;
   }>();
-  private wake(reason: string, member?: string) {
+  private wake(reason: string, member?: string, queue?: string) {
     for (const watcher of this.watchers)
       if (
         (!member || watcher.member === member) &&
         (!watcher.listening || reason === 'message' || reason === 'control') &&
         (reason !== 'message' || watcher.messages) &&
-        !watcher.ignores?.includes(reason)
+        !(watcher.messagesOnly && ['revision', 'work'].includes(reason)) &&
+        // Only an approval from its own queue matters to a batch wait.
+        !(
+          watcher.batch !== undefined &&
+          reason === 'revision' &&
+          watcher.batch !== queue
+        )
       )
         watcher.finish(reason);
-    if (reason === 'work') this.callStandbys();
-    else if (reason !== 'revision')
-      for (const standby of this.standbys)
-        if (standby.actor.id === member) standby.call?.();
+    if (reason === 'work') this.standbys.check();
+    else if (reason !== 'revision' && member)
+      this.standbys.end(member, reason === 'message');
   }
-  private seat() {
-    requireThat(
-      this.watchers.size + this.standbys.size < 128,
-      429,
-      'Too many watchers. Ask again without waiting.',
-    );
-  }
-  private standbys = new Set<Standby>();
-  private leaseTimer: ReturnType<typeof setTimeout> | null = null;
-  private callStandbys() {
-    clearTimeout(this.leaseTimer);
-    if (!this.standbys.size) return;
-    const expiry = callStandbys(this.ledger, this.standbys);
-    // A waiter leaves within a minute. Never arm a timer for a day-long lease.
-    const remaining = expiry * 1000 - Date.now();
-    if (remaining < 60_000)
-      this.leaseTimer = setTimeout(() => {
-        this.callStandbys();
-      }, remaining);
-  }
-  /** A pull that sleeps outside the ledger until there is a task for it. The
-   * claim itself is an ordinary pull, with the same checks and receipt. */
-  hold(actor: Actor, operationId: string, input: Next) {
+  private standbys = new Standbys(this.ledger);
+  /** Sleep after an empty pull until it is worth pulling again. */
+  standby(actor: Actor, queue: string, waitSeconds: number) {
     return attempt(async () => {
-      const { waitSeconds = 0, ...last } = input;
-      requireThat(
-        !input.report,
-        400,
-        'Report without waitSeconds. If no task comes back, pull again with it.',
-      );
-      // Nothing tells the server that a sleeping client has gone away. Only a
-      // lease returns the task it was given.
-      requireThat(
-        input.leaseSeconds,
-        400,
-        'Pass leaseSeconds with waitSeconds.',
-      );
-      const { queue } = input;
-      const deadline = Date.now() + waitSeconds * 1000;
-      const standby: Standby = { actor, queue, operationId };
-      try {
-        for (;;) {
-          const over =
-            Date.now() >= deadline ||
-            paused(this.ledger, actor) ||
-            unread(this.ledger, actor) > 0;
-          const request = over ? last : input;
-          let value = unwrap(await this.next(actor, operationId, request));
-          if ('handoff' in value)
-            value = unwrap(
-              await workspace(
-                this.env,
-                actor,
-                this.projectId,
-                value.handoff,
-              ).next(
-                actor,
-                this.projectId,
-                operationId,
-                request,
-                value.handoff,
-              ),
-            );
-          if (!('waiting' in value)) return value;
-          if (!this.standbys.has(standby)) {
-            this.seat();
-            this.standbys.add(standby);
-          }
-          await new Promise<void>((resolve) => {
-            const timer = setTimeout(() => {
-              standby.call?.();
-            }, deadline - Date.now());
-            standby.call = () => {
-              clearTimeout(timer);
-              delete standby.call;
-              resolve();
-            };
-            // Work may have arrived since the pull. Look again now that a
-            // later change is sure to find this worker.
-            if (paused(this.ledger, actor) || unread(this.ledger, actor))
-              standby.call();
-            else this.callStandbys();
-          });
-        }
-      } finally {
-        this.standbys.delete(standby);
-        // A retry of this same pull has its receipt now. Any other task it was
-        // called for goes to the next worker.
-        for (const other of this.standbys)
-          if (other.actor.id === actor.id && other.operationId === operationId)
-            other.call?.();
-        this.callStandbys();
-      }
+      // With no place left, answer as an ordinary empty pull does.
+      const waiting = !this.standbys.full;
+      if (waiting && !paused(this.ledger, actor) && !unread(this.ledger, actor))
+        await this.standbys.wait(actor, queue, waitSeconds);
+      await checkWriter(this.env, actor, this.projectId, 'draft');
+      this.checkPause(actor);
+      return {
+        assignment: null,
+        ...queueProgress(this.ledger, actor, queue),
+        workCursor: workCursor(this.ledger),
+        ...(waiting ? { waiting } : {}),
+      };
     });
   }
 
@@ -360,7 +288,7 @@ export class ProjectRoom extends DurableObject<Env> {
             400,
             'Wait with the last processed message ID.',
           );
-          this.seat();
+          requireThat(this.watchers.size < 128, 429, 'Too many watchers.');
           // Register before releasing the ledger, then wait outside its write queue.
           pending = new Promise<void>((resolve) => {
             const watcher = {
@@ -646,18 +574,18 @@ export class ProjectRoom extends DurableObject<Env> {
           reason = release;
           break;
         }
-        this.seat();
+        requireThat(
+          this.watchers.size < 128,
+          429,
+          'Too many watchers. Read activity without waiting.',
+        );
         waited = true;
         reason = await new Promise<string>((resolve) => {
           const watch = {
             member: actor.id,
             messages: !actor.parentId,
-            // Edits never settle a queue. Submission rechecks against live.
-            ignores: messagesOnly
-              ? ['revision', 'work']
-              : waitForBatch
-                ? ['revision']
-                : [],
+            messagesOnly,
+            batch: waitForBatch ? queue : undefined,
             finish: (event: string) => {
               clearTimeout(timeout);
               this.watchers.delete(watch);
@@ -749,8 +677,13 @@ export class ProjectRoom extends DurableObject<Env> {
       'Upload the PDF to this project before attaching its sheets',
     );
   }
-  private notify(actor: Actor, type: 'revision' | 'work', label: string) {
-    this.wake(type);
+  private notify(
+    actor: Actor,
+    type: 'revision' | 'work',
+    label: string,
+    queue?: string,
+  ) {
+    this.wake(type, undefined, queue);
     const revision = this.ledger.head;
     if (type === 'revision') {
       this.estimates.clear();
@@ -885,11 +818,8 @@ export class ProjectRoom extends DurableObject<Env> {
     return this.ledger.run(async () => {
       this.checkPause(actor);
       await checkWriter(this.env, actor, this.projectId, 'draft');
-      // How long a caller will wait is not part of what it asked for.
-      const request = { ...input };
-      delete request.waitSeconds;
       const op =
-        finish?.op ?? (await operation(actor, operationId, { next: request }));
+        finish?.op ?? (await operation(actor, operationId, { next: input }));
       const { value, changed } = pull(
         this.ledger,
         actor,
@@ -999,7 +929,12 @@ export class ProjectRoom extends DurableObject<Env> {
         'projectName' in accepted ? accepted : undefined,
       );
       if ('checkpoint' in accepted) this.checkpoint(accepted.checkpoint);
-      this.notify(actor, value.merged ? 'revision' : 'work', 'branch.merge');
+      this.notify(
+        actor,
+        value.merged ? 'revision' : 'work',
+        'branch.merge',
+        work.ticket?.queue,
+      );
       return value;
     });
   }
