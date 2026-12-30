@@ -12,6 +12,7 @@ import {
   type DeltaVersion,
   type WireChange,
 } from '../../src/cloud/ownership-delta';
+import { freeze } from '../../src/core/calculation-state';
 import { commandRegistry } from '../../src/core/commands';
 import {
   packRevision,
@@ -25,6 +26,8 @@ import {
   ownedProject,
   ProjectConflictError,
   ProjectSession,
+  stepProject,
+  trustedProject,
   type RevisionChange,
 } from '../../src/core/session';
 import type { Project, CommandCall } from '../../src/core/types';
@@ -256,8 +259,8 @@ export class Ledger {
   readonly kv: KeyValues;
   private active: ProjectSession | undefined;
   // Only a draft may borrow revision zero. Its parent journal is immutable.
-  // Retain the base as text between reads, without a second live object graph.
-  private pinned?: { revision: number; text: string };
+  // Its text is dropped once draftBase holds the parsed copy.
+  private pinned?: { revision: number; length: number; text?: string };
   private exported:
     | { revision: number; text: string }
     | { revision: number; project: Project }
@@ -376,10 +379,8 @@ export class Ledger {
     );
     // The parent already stored the immutable revision with the assignment.
     // A read-only draft needs no local rows, even across evictions.
-    this.pinned = {
-      revision,
-      text: typeof base === 'string' ? base : JSON.stringify(base),
-    };
+    const text = typeof base === 'string' ? base : JSON.stringify(base);
+    this.pinned = { revision, length: text.length, text };
   }
   initialize(project: Project) {
     if (this.revision !== undefined) return;
@@ -564,12 +565,13 @@ export class Ledger {
       return this.active.accepted as Project;
     if (revision === 0 && this.draftBase) return this.draftBase.project;
     const start = revision - (revision % checkpointInterval);
-    const base = start === 0 ? this.pinned : undefined;
-    const project = (
-      base
-        ? (JSON.parse(base.text) as unknown)
-        : read(this.kv, snapshotKey(start))
-    ) as Project;
+    const shared = start === 0 ? this.draftBase : undefined;
+    const base = start === 0 && !shared ? this.pinned : undefined;
+    let project =
+      shared?.project ??
+      ((base?.text === undefined
+        ? read(this.kv, snapshotKey(start))
+        : JSON.parse(base.text)) as Project);
     if (base) {
       requireThat(
         project.revision === base.revision,
@@ -583,10 +585,21 @@ export class Ledger {
         read(this.kv, 'edit:' + String(i)) as JournalChange,
         project.groups,
       );
-      applyChanges(project, edit.changes, edit.direction);
+      if (shared) project = stepProject(project, edit.changes, edit.direction);
+      else applyChanges(project, edit.changes, edit.direction);
       project.revision = i;
     }
     return project;
+  }
+  /** Parse a draft's base once and freeze it. The head steps from it, so both
+   * share every record that the draft did not change. */
+  private shareBase() {
+    const { pinned } = this;
+    if (!pinned || this.draftBase) return;
+    const project = this.snapshot(0);
+    freeze(project);
+    this.draftBase = { project, revision: pinned.revision };
+    delete pinned.text;
   }
   get session() {
     return this.active ?? this.load();
@@ -598,15 +611,24 @@ export class Ledger {
       500,
       'This project needs the project server',
     );
+    // A longer draft starts from its own saved copy instead.
+    if (revision < checkpointInterval) this.shareBase();
     const current =
       this.exported?.revision === revision && 'project' in this.exported
         ? this.exported.project
         : this.snapshot(revision);
-    const session = own(current);
+    // Projects are validated before their first row is saved, and so is every
+    // edit. A release that adds a check or changes the format must validate here.
+    const session = new ProjectSession(
+      current,
+      undefined,
+      undefined,
+      trustedProject,
+    );
     const groups = { ...current.groups };
     this.sizeBound =
       !revision && this.pinned
-        ? this.pinned.text.length
+        ? this.pinned.length
         : projectLength(session.accepted);
     this.sizes = history.sizes;
     session.restoreHistory(

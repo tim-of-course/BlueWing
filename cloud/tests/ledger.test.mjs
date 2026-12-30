@@ -1,5 +1,7 @@
 import { mock, test } from 'bun:test';
 import assert from 'node:assert/strict';
+import { starterAssemblies } from '../../src/core/assemblies.ts';
+import { validateProject } from '../../src/core/commands.ts';
 import { createProject } from '../../src/core/geometry.ts';
 import { Problem } from '../src/common.ts';
 import { Ledger, unwrap } from '../src/ledger.ts';
@@ -9,6 +11,7 @@ import {
   prepare,
   initialPlan,
 } from '../src/queries.ts';
+import { submission } from '../src/work.ts';
 import { Pool } from '../renderer/src/pool.ts';
 
 // Count the actual KV writes. The integration test in wake.mjs also checks
@@ -132,6 +135,244 @@ test('drafts retain legacy full snapshots independently of the new pin setting',
   const wrong = new Ledger(store(), true);
   wrong.seedWorkspace(JSON.stringify(project), 34, true);
   assert.throws(() => wrong.snapshot(0), /Incorrect parent revision/);
+});
+/** Main and a phase, each with a shared wall condition, an opening, a review
+ * mark and a plan snippet. */
+function detailedProject() {
+  const project = createProject('Detailed', 'detailed');
+  project.sheets.s = {
+    id: 's',
+    assetId: 'pdf',
+    name: 'A1',
+    pageIndex: 0,
+    width: 600,
+    height: 400,
+    calibration: { feetPerUnit: 0.1 },
+  };
+  const wall = Object.values(starterAssemblies()).find((r) => r.wallTemplate);
+  const main = Object.values(project.takeoffs)[0];
+  const phase = { id: 'p', name: 'Phase', kind: 'phase', owned: {} };
+  project.takeoffs.p = phase;
+  for (const [k, target] of [
+    ['m', project],
+    ['p', phase],
+  ]) {
+    const ids = [1, 2, 3, 4].map((n) => k + n);
+    for (const [n, id] of ids.entries())
+      project.geometries[id] = {
+        id,
+        name: id,
+        sheetId: 's',
+        kind: 'path',
+        points: [
+          { x: 10, y: 10 + 10 * n },
+          { x: 210, y: 10 + 10 * n },
+        ],
+      };
+    const [group, recipe, use] = [k + '-g', k + '-r', k + '-a'];
+    project.groups[group] = { id: group, name: group, geometryIds: ids };
+    project.recipes[recipe] = { ...wall, id: recipe };
+    const condition = {
+      id: 'c',
+      distance: 0,
+      kind: 'corner',
+      count: 1,
+      memberOffsets: [{ along: 0, face: 0 }],
+    };
+    project.assignments[use] = {
+      id: use,
+      groupId: group,
+      recipeId: recipe,
+      inputs: {},
+      allowances: {},
+      geometryDetails: {
+        [k + 1]: { wall: { conditions: [condition] } },
+        [k + 2]: {
+          wall: { conditions: [{ ...condition, ownerWallId: `${use}/${k}1` }] },
+        },
+      },
+    };
+    target.construction = {
+      openings: { [k + '-o']: opening(k, 2) },
+      headers: {},
+      levels: { [k + '-l']: { id: k + '-l', name: 'L', elevation: 0 } },
+      placements: {},
+    };
+    target.review = {
+      snippets: { [k + '-s']: snippet(k, 'Detail') },
+      marks: { [k + '-k']: mark(k, 4) },
+    };
+    if (target === phase)
+      phase.owned = {
+        geometries: ids,
+        groups: [group],
+        recipes: [recipe],
+        assignments: [use],
+      };
+  }
+  return { project, main: main.id };
+}
+const opening = (k, distance, wall = 3) => ({
+  id: k + '-o',
+  wallId: `${k}-a/${k}${wall}`,
+  distance,
+  width: 3,
+  sill: 0,
+  height: 7,
+  jambCount: 1,
+});
+const mark = (k, wall) => ({
+  id: k + '-k',
+  target: { kind: 'wall', id: `${k}-a/${k}${wall}` },
+  status: 'question',
+  note: '',
+});
+const snippet = (k, name) => ({
+  id: k + '-s',
+  name,
+  sheetId: 's',
+  bounds: { x: 0, y: 0, width: 300, height: 200 },
+  sources: [{ kind: 'geometry', id: k + 4 }],
+  geometryIds: [k + 4],
+  annotations: [],
+  note: '',
+});
+
+test('a cold draft reads its base once and shares unchanged records', async () => {
+  const { project, main } = detailedProject();
+  const parent = new Ledger(store(), true);
+  parent.initialize(project);
+  const base = parent.exportBase(0);
+  const rows = store();
+  const open = () => {
+    const draft = new Ledger(rows, true);
+    draft.seedWorkspace(base, 0, true);
+    return draft;
+  };
+  const move = { ids: ['m1'], dx: 1, dy: 0 };
+  await open().edit(actor, {
+    expectedRevision: 0,
+    operationId: 'operation-1',
+    takeoffId: main,
+    name: 'geometry.move',
+    payload: move,
+  });
+  const parse = JSON.parse;
+  let parsed = 0;
+  JSON.parse = (text, ...rest) => {
+    if (text === base) parsed++;
+    return parse(text, ...rest);
+  };
+  let draft, before;
+  try {
+    draft = open();
+    assert.equal(draft.session.accepted.revision, 1);
+    before = draft.snapshot(0);
+  } finally {
+    JSON.parse = parse;
+  }
+  assert.equal(parsed, 1);
+  const { accepted } = draft.session;
+  assert.equal(accepted.geometries.m1.points[0].x, 11);
+  assert.equal(before.geometries.m1.points[0].x, 10);
+  for (const key of ['geometries', 'groups', 'recipes', 'assignments'])
+    for (const id of Object.keys(before[key]))
+      if (id !== 'm1') assert.equal(accepted[key][id], before[key][id]);
+});
+
+test('a draft that shares its base matches one with its own copy', async () => {
+  const { project, main } = detailedProject();
+  const parent = new Ledger(store(), true);
+  parent.initialize(project);
+  const base = parent.exportBase(0);
+  const tally = {};
+  for (let seed = 1; seed <= 6; seed++) {
+    let state = seed * 7919;
+    const random = (n) => (state = (state * 48271) % 2147483647) % n;
+    const pick = (list) => list[random(list.length)];
+    const shared = { rows: store(), link: true };
+    const copied = { rows: store(), link: false };
+    const open = (draft) => {
+      draft.ledger = new Ledger(draft.rows, true);
+      if (draft.ledger.needsBase)
+        draft.ledger.seedWorkspace(base, 0, draft.link);
+    };
+    // The last seed goes past its own saved copy at revision 64.
+    for (let n = 0; n < (seed === 6 ? 90 : 30); n++) {
+      const k = pick(['m', 'p']);
+      const id = k + (1 + random(5));
+      const [name, payload] = pick([
+        ['geometry.move', { ids: [id], dx: random(9), dy: 1 }],
+        ['geometry.delete', { id }],
+        [
+          'geometry.put',
+          {
+            ...project.geometries.m1,
+            id,
+            sheetId: pick(['s', 's', 's', 'none']),
+          },
+        ],
+        ['group.updateMembers', { id: k + '-g', add: [id] }],
+        ['group.updateMembers', { id: k + '-g', remove: [id] }],
+        ['opening.put', opening(k, random(22), 1 + random(4))],
+        ['opening.delete', { id: k + '-o' }],
+        ['review.mark', mark(k, 1 + random(4))],
+        ['snippet.put', snippet(k, pick(['Detail', 'Other', ' ']))],
+        ['level.put', { id: k + '-l', name: 'L', elevation: random(20) }],
+        ['assignment.put', project.assignments[k + '-a']],
+        ['project.rename', { name: 'Name ' + n }],
+        ['history.undo', {}],
+        ['history.redo', {}],
+      ]);
+      const cold = random(2);
+      const results = [];
+      for (const draft of [shared, copied]) {
+        if (cold || !draft.ledger) open(draft);
+        const { ledger } = draft;
+        const scoped = !/^(history|project)/.test(name);
+        const reply = await ledger.run(() =>
+          ledger.edit(actor, {
+            expectedRevision: ledger.head,
+            operationId: 'operation-' + n,
+            ...(scoped && { takeoffId: k === 'm' ? main : 'p' }),
+            name,
+            payload,
+          }),
+        );
+        const { session } = ledger;
+        results.push(
+          JSON.stringify([reply, session.accepted, session.history]),
+        );
+        const key = name + (reply.ok ? '' : ' refused');
+        tally[key] = (tally[key] ?? 0) + 1;
+      }
+      assert.equal(results[0], results[1], `seed ${seed}, edit ${n}, ${name}`);
+    }
+    const [mine, own] = await Promise.all(
+      [shared, copied].map(async (draft) => {
+        open(draft);
+        const { ledger } = draft;
+        validateProject(structuredClone(ledger.session.accepted));
+        const work = { id: 'w', takeoffId: main, scope: 's' };
+        const proposal = await submission(
+          { projectId: 'detailed', workId: 'w' },
+          work,
+          'submit',
+          ledger.snapshot(0),
+          ledger.session.accepted,
+        );
+        // The copy also saves its first revision and an activity log.
+        const saved = [...draft.rows.rows]
+          .filter(([key]) => !/^(snapshot:0|baseRevision|audit:)/.test(key))
+          .sort(([a], [b]) => (a < b ? -1 : 1));
+        return JSON.stringify([proposal, saved]);
+      }),
+    );
+    assert.equal(mine, own);
+    assert.equal(JSON.stringify(shared.ledger.snapshot(0)), base);
+  }
+  for (const name of ['opening.put', 'review.mark', 'snippet.put'])
+    assert.ok(tally[name] && tally[name + ' refused'], JSON.stringify(tally));
 });
 test('one page of changes covers many small edits and stays short', async () => {
   const catchUp = async (count, name, limit) => {
