@@ -9,6 +9,14 @@ import {
 } from './commands';
 import { emptyConstructionContext } from './applied-assemblies';
 import { rememberGeometry } from './accepted-geometry';
+import {
+  narrowPatch,
+  sliceProject,
+  touchedByCalls,
+  touchedByPatch,
+  widenChanges,
+  type Slice,
+} from './affected';
 import { constructionSchema, reviewSchema } from './detailed-commands';
 import { emptyReview } from './review';
 import {
@@ -520,6 +528,41 @@ export function stepProject(
   return next;
 }
 
+/** The project after an edit that was checked on a slice of it. The order of
+ * fields is saved and hashed, so take it from the edited slice. */
+function stepSlice(
+  project: Project,
+  slice: Project,
+  result: Project,
+  changes: Changes,
+  later?: ReadonlySet<string>,
+): Project {
+  const next = stepProject(project, changes, 'after');
+  const inOrder = <T extends object>(value: T, ...like: object[]) =>
+    Object.fromEntries(
+      [...new Set(like.flatMap((one) => Object.keys(one)))]
+        .filter((key) => Object.hasOwn(value, key))
+        .map((key) => [key, Reflect.get(value, key) as unknown]),
+    ) as T;
+  for (const [id, takeoff] of Object.entries(result.takeoffs)) {
+    const [live, changed] = [project.takeoffs[id], next.takeoffs[id]];
+    if (takeoff === slice.takeoffs[id] || !live || !changed) continue;
+    // A merge into a later takeoff keeps that takeoff's order.
+    const first = later?.has(id) ? [live] : [];
+    if (next.takeoffs === project.takeoffs)
+      next.takeoffs = { ...project.takeoffs };
+    next.takeoffs[id] = {
+      ...inOrder(changed, ...first, takeoff),
+      owned: inOrder(
+        changed.owned,
+        ...first.map(({ owned }) => owned),
+        takeoff.owned,
+      ),
+    };
+  }
+  return inOrder(next, result);
+}
+
 /**
  * Many commands copy the whole project. Point the records a branch did not
  * change back at the frozen originals, so it keeps only its own edits.
@@ -556,6 +599,8 @@ const branchHead = Symbol('branch head');
 export const ownedProject = Symbol('owned project');
 /** An owned project that a session already validated and saved. */
 export const trustedProject = Symbol('trusted project');
+/** Records of a valid project, for checking one edit. */
+const validSlice = Symbol('valid slice');
 const branchLimit = 50;
 const checkpointEdits = 10;
 const checkpointMs = 60_000;
@@ -893,6 +938,9 @@ export class ProjectSession {
   readonly #persistence: PersistencePort;
   readonly #historyLimit: number;
   readonly #sharesRecords: boolean;
+  /** Edits first try the few records they can affect. Only for sessions that a
+   * host saves from their journal, which hold large projects for many agents. */
+  readonly #slices: boolean;
   /** A branch can hold a project that does not pass until it is edited. */
   #checked: boolean;
 
@@ -904,7 +952,8 @@ export class ProjectSession {
       | boolean
       | typeof branchHead
       | typeof ownedProject
-      | typeof trustedProject = true,
+      | typeof trustedProject
+      | typeof validSlice = true,
   ) {
     const validate = validation === true || validation === ownedProject;
     try {
@@ -925,7 +974,12 @@ export class ProjectSession {
     this.#persistence = persistence;
     this.#historyLimit = historyLimit;
     this.#sharesRecords = typeof validation === 'symbol';
-    this.#checked = validate || validation === trustedProject;
+    this.#slices =
+      (validation === ownedProject || validation === trustedProject) &&
+      persistence === memory &&
+      historyLimit > 0;
+    this.#checked =
+      validate || validation === trustedProject || validation === validSlice;
   }
   /** The accepted project, if edits can rely on its earlier checks. */
   get #valid(): Project | undefined {
@@ -1037,9 +1091,10 @@ export class ProjectSession {
   /** A record-only proposal whose touched rows still match its base needs
    * neither a reconstructed pair of projects nor a three-way traversal.
    * The candidate is private because unchanged records share live references. */
-  #candidate(patch: Changes): Project | null {
+  #candidate(patch: Changes, merge = false): Project | null {
     const live = this.#project;
     if (
+      !merge &&
       patch.beforeName === patch.afterName &&
       !patch.allowSpecialOrderStuds &&
       !patch.standardSizes &&
@@ -1080,8 +1135,85 @@ export class ProjectSession {
     validateProject(project, false, this.#valid);
     return sameValue(project, live) ? null : project;
   }
+  /** Merge a proposal on the records it can affect. Undefined asks for the
+   * whole project, which also words every refusal. */
+  #mergeSlice(patch: Changes, actor: string) {
+    const live = this.#slices && this.#valid;
+    const touched = live && touchedByPatch(live, patch);
+    const slice =
+      touched &&
+      sliceProject(
+        live,
+        touched,
+        patch.records.flatMap(({ collection, id }) =>
+          collection === 'takeoffs' ? [id] : [],
+        ),
+      );
+    if (!slice) return;
+    const narrow = narrowPatch(live, slice, patch);
+    const session = new ProjectSession(slice.project, memory, 1, validSlice);
+    try {
+      const result = session.#candidate(narrow.patch, narrow.later.size > 0);
+      if (!result) return { changed: false as const };
+      const entry = widenChanges(
+        live,
+        slice,
+        result,
+        difference(slice.project, result, 'branch.merge', actor, true),
+      );
+      if (!entry) return;
+      const { later } = narrow;
+      return { changed: true as const, slice, result, entry, later };
+    } catch {
+      return;
+    }
+  }
+  /** Run a request on the records it can affect, in the same way. */
+  async #executeSlice(request: CommandRequest) {
+    const live = this.#slices && this.#valid;
+    if (!live) return;
+    const calls =
+      request.name === 'batch'
+        ? (request.payload as { commands: CommandCall[] }).commands
+        : [request];
+    const takeoffId = request.takeoffId ?? mainId(live);
+    if (!Object.hasOwn(live.takeoffs, takeoffId)) return;
+    const touched = touchedByCalls(live, takeoffId, calls);
+    const slice = touched && sliceProject(live, touched, [takeoffId]);
+    if (!slice) return;
+    const session = new ProjectSession(slice.project, memory, 1, validSlice);
+    try {
+      const [, reply] = await session.#execute(request);
+      const change = session.#changes[0];
+      if (!change) return;
+      const result = session.#project;
+      const entry = widenChanges(live, slice, result, change.changes);
+      return entry && { slice, result, entry, reply };
+    } catch {
+      return;
+    }
+  }
+  async #saveSlice(
+    { project: slice }: Slice,
+    result: Project,
+    entry: HistoryEntry,
+    later?: ReadonlySet<string>,
+  ): Promise<void> {
+    const next = stepSlice(this.#project, slice, result, entry, later);
+    await this.#save(
+      next,
+      entry,
+      entry.calculationChanged,
+      undefined,
+      undefined,
+      true,
+    );
+    this.#accepted(entry);
+  }
   /** Validate a server-produced diff without changing the accepted project. */
   previewChanges(patch: Changes): boolean {
+    const small = this.#mergeSlice(patch, 'ui');
+    if (small) return small.changed;
     return !!this.#candidate(patch);
   }
   /** Read-only calculation on a compute device or renderer. The candidate
@@ -1103,6 +1235,17 @@ export class ProjectSession {
   /** Save an isolated workspace as one undoable edit. */
   mergeChanges(patch: Changes, actor: string): Promise<boolean> {
     return this.#enqueue(async () => {
+      const small = this.#mergeSlice(patch, actor);
+      if (small) {
+        if (small.changed)
+          await this.#saveSlice(
+            small.slice,
+            small.result,
+            small.entry,
+            small.later,
+          );
+        return small.changed;
+      }
       const live = this.#project;
       const project = this.#candidate(patch);
       if (!project) return false;
@@ -1330,6 +1473,11 @@ export class ProjectSession {
     const definition = validateCommand(request);
     if (request.name === 'history.undo' || request.name === 'history.redo')
       return this.#travel(request.name === 'history.undo');
+    const small = base ? undefined : await this.#executeSlice(request);
+    if (small) {
+      await this.#saveSlice(small.slice, small.result, small.entry);
+      return [this.#project, small.reply];
+    }
 
     let next = base ?? this.#project;
     const preview = request.name === 'preview';
@@ -1629,9 +1777,11 @@ export class ProjectSession {
     calculationChanged: boolean,
     calculation?: CalculationSnapshot,
     branches?: BranchWrite[],
+    /** It came from the accepted project and these changes alone. */
+    stepped = false,
   ): Promise<void> {
     next.revision = this.#project.revision + 1;
-    if (this.#sharesRecords && changes)
+    if (this.#sharesRecords && changes && !stepped)
       shareRecords(next, this.#project, changes);
     freeze(next);
     if (this.#persistence !== memory) {
@@ -1658,7 +1808,15 @@ export class ProjectSession {
         storageSaves.delete(copy);
       }
     }
-    if (next.geometries !== this.#project.geometries) rememberGeometry(next);
+    if (next.geometries !== this.#project.geometries)
+      rememberGeometry(
+        next,
+        stepped
+          ? changes?.records.flatMap(({ collection, id }) =>
+              collection === 'geometries' ? [id] : [],
+            )
+          : undefined,
+      );
     // A reader may have warmed the accepted cache while persistence was pending.
     if (calculationChanged) {
       const main = this.#calculation;
