@@ -248,7 +248,9 @@ export function command(
   /** Half of the commands come from the whole registry. */
   registry = false,
 ): CommandCall {
-  const takeoff = project.takeoffs[takeoffId] as Takeoff;
+  // The takeoff can be gone. The request still names it.
+  const takeoff = (project.takeoffs[takeoffId] ??
+    Object.values(project.takeoffs)[0]) as Takeoff;
   const context = takeoff.kind === 'main' ? project : takeoff;
   const mine = (key: Collection) => {
     const own = new Set(takeoff.owned[key]);
@@ -324,7 +326,6 @@ export function command(
         );
       }
       if (key === 'direction') return pick(['add', 'deduct']);
-      if (key === 'sourceTakeoffId' && chance(0.6)) return takeoffId;
       if (typeof value === 'number' && ['dx', 'dy', 'elevation'].includes(key))
         return int(9);
       if (key === 'id' && about === kind && add && chance(0.5)) return id('x');
@@ -334,13 +335,18 @@ export function command(
       return find(one.replace(/^(source|reference)/, '').toLowerCase());
     };
     const payload = aim(examples[0]?.payload, '', kind) as object;
-    return {
-      name,
-      payload:
-        name === 'geometry.move'
-          ? { ...payload, ids: some('geometries', 2) }
-          : payload,
-    };
+    if (name === 'geometry.move')
+      Object.assign(payload, { ids: some('geometries', 2) });
+    if (name === 'takeoff.copyItems') {
+      const source = pick(Object.values(project.takeoffs));
+      const [geometry = 'none'] = source.owned.geometries ?? [];
+      Object.assign(payload, {
+        sourceTakeoffId: source.id,
+        geometryIds: [geometry],
+        ...(takeoff.kind === 'change-order' ? {} : { direction: 'add' }),
+      });
+    }
+    return { name, payload };
   };
   switch (int(registry ? 42 : 21)) {
     case 0:
