@@ -222,6 +222,26 @@ export function changedTakeoffs(project: Project, accepted: Project) {
   }
   return changed;
 }
+/** Takeoffs that calculate exactly as in the earlier state this project was
+ * stepped from. Stepping shares every part it does not edit, so an equal copy
+ * counts as an edit. No calculation reads the revision or annotations. */
+export function untouchedTakeoffs(project: Project, earlier: Project) {
+  const { revision, annotations } = project;
+  const before = { ...earlier, revision, annotations };
+  const replaced = (key: string) =>
+    Reflect.get(project, key) !== Reflect.get(before, key);
+  const changed = changedTakeoffs(project, before);
+  if (
+    !changed ||
+    Object.keys({ ...before, ...project }).some(
+      (key) => !separate.has(key) && replaced(key),
+    )
+  )
+    return [];
+  if (replaced('construction') || replaced('review'))
+    changed.add(mainId(project));
+  return Object.keys(project.takeoffs).filter((id) => !changed.has(id));
+}
 /** A valid project with one takeoff's records beside the shared sheets. The
  * others keep only their names, so read it but never save it. */
 export function soloTakeoff(project: Project, id: string): Project {
