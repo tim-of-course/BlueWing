@@ -13,7 +13,7 @@ import {
   type WireChange,
 } from '../../src/cloud/ownership-delta';
 import { freeze } from '../../src/core/calculation-state';
-import { commandRegistry } from '../../src/core/commands';
+import { commandRegistry, validateProject } from '../../src/core/commands';
 import {
   packRevision,
   unpackRevision,
@@ -170,6 +170,13 @@ function read(kv: KeyValues, key: string): unknown {
 }
 const lineKey = (key: string, index: number) => `${key}:line:${String(index)}`;
 const snapshotKey = (revision: number) => 'snapshot:' + String(revision);
+/** Notices damaged rows. This is not protection against a chosen text. */
+function checksum(text: string) {
+  let sum = 0x811c9dc5;
+  for (let i = 0; i < text.length; i++)
+    sum = Math.imul(sum ^ text.charCodeAt(i), 0x01000193);
+  return `${String(text.length)}:${String(sum)}`;
+}
 
 interface Receipt {
   digest: string;
@@ -240,6 +247,11 @@ export function verifyEdit(edit: Edit, agent: boolean) {
 
 const own = (project: Project) =>
   new ProjectSession(project, undefined, undefined, ownedProject);
+/** The base was checked, so check only what the draft's saved edits changed. */
+function checkedDraft(project: Project, base: Project) {
+  validateProject(project, false, base);
+  return new ProjectSession(project, undefined, undefined, trustedProject);
+}
 
 /** Rows the project server produced for one accepted edit. */
 export type Rows = [key: string, value: unknown][];
@@ -260,7 +272,12 @@ export class Ledger {
   private active: ProjectSession | undefined;
   // Only a draft may borrow revision zero. Its parent journal is immutable.
   // Its text is dropped once draftBase holds the parsed copy.
-  private pinned?: { revision: number; length: number; text?: string };
+  private pinned?: {
+    revision: number;
+    length: number;
+    checked: boolean;
+    text?: string;
+  };
   private exported:
     | { revision: number; text: string }
     | { revision: number; project: Project }
@@ -335,6 +352,24 @@ export class Ledger {
         project && !this.active ? { revision, project } : undefined;
     return text;
   }
+  /** Whether this release has fully checked exactly this exported text. The
+   * saved mark survives sleep. Another release or any damage misses it, and
+   * the draft then checks the whole project itself. */
+  checkedBase(revision: number, text: string, release?: string) {
+    if (!release) return false;
+    const key = 'checked:' + String(revision);
+    const saved = this.kv.get<string>(key);
+    const open =
+      revision === this.active?.observation.expectedRevision
+        ? this.active
+        : undefined;
+    if (!open && !saved?.startsWith(release + ':')) return false;
+    const mark = release + ':' + checksum(text);
+    if (saved === mark) return true;
+    if (text !== open?.serializeProject()) return false;
+    this.kv.put(key, mark);
+    return true;
+  }
   // The last estimate sent whole to the renderer, on this open session.
   private sent?: {
     session: ProjectSession;
@@ -364,7 +399,12 @@ export class Ledger {
     }
     return sent.model;
   }
-  seedWorkspace(base: Project | string, revision: number, link: boolean) {
+  seedWorkspace(
+    base: Project | string,
+    revision: number,
+    link: boolean,
+    checked = false,
+  ) {
     const fresh = this.revision === undefined;
     if (!link && fresh) {
       const project =
@@ -380,7 +420,7 @@ export class Ledger {
     // The parent already stored the immutable revision with the assignment.
     // A read-only draft needs no local rows, even across evictions.
     const text = typeof base === 'string' ? base : JSON.stringify(base);
-    this.pinned = { revision, length: text.length, text };
+    this.pinned = { revision, length: text.length, checked, text };
   }
   initialize(project: Project) {
     if (this.revision !== undefined) return;
@@ -612,19 +652,16 @@ export class Ledger {
       'This project needs the project server',
     );
     // A longer draft starts from its own saved copy instead.
-    if (revision < checkpointInterval) this.shareBase();
+    const shared = revision < checkpointInterval;
+    if (shared) this.shareBase();
     const current =
       this.exported?.revision === revision && 'project' in this.exported
         ? this.exported.project
         : this.snapshot(revision);
-    // Projects are validated before their first row is saved, and so is every
-    // edit. A release that adds a check or changes the format must validate here.
-    const session = new ProjectSession(
-      current,
-      undefined,
-      undefined,
-      trustedProject,
-    );
+    const session =
+      shared && this.pinned?.checked && this.draftBase
+        ? checkedDraft(current, this.draftBase.project)
+        : own(current);
     const groups = { ...current.groups };
     this.sizeBound =
       !revision && this.pinned
