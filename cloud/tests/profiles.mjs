@@ -96,6 +96,19 @@ try {
   const tracer = await as(full, 'trace', helper.endpoint);
   const initial = await call(planner, 'estimate', { name: 'coverage' });
   assert.equal(initial.modelSync, 'snapshot');
+  // A deferred schema is one named call away, directly and through a helper.
+  for (const agent of [tracer, await as(full)]) {
+    const [guide] = await call(agent, 'command_guide', {
+      names: ['assignment.put'],
+    });
+    const { description } = guide.schema.properties.wallOverrides;
+    const [tree] = await call(
+      agent,
+      'command_guide',
+      JSON.parse(description.split('command_guide ')[1]),
+    );
+    assert.ok(tree.schema.properties.studSpacing);
+  }
   const queue = 'Bound project';
   const { work } = await call(planner, 'work_start', {
     operationId: uuid(),
