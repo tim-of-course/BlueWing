@@ -211,7 +211,19 @@ The checked-in bindings target the existing pilot. Use a Workers paid account wi
 
 Before enabling compact group records on a deployment that still runs the original ledger, deploy this version with `--var MEMBERSHIP_JOURNAL:read --var SOURCE_REUSE:read --var WORKSPACE_STORAGE:read`. That release reads both formats, keeps writing full records and can serve both generations of client. Run `node cloud/tests/member-delta.mjs prepare`. Deploy normally to enable compact writes, then run `node cloud/tests/member-delta.mjs verify`. Repeat across another restart to exercise persisted deltas. A reader-only deployment remains safe for rollback. **Avoid any version that predates the decoder once compact writes begin.** Removing the variable or setting it to `read` stops new compact writes without rewriting history.
 
-Migration 0011 keeps a running storage total for each organization. Apply it before deploying this Worker. The previous Worker keeps exact totals with it too, so rolling back is safe.
+Migration 0011 keeps a running storage total for each organization. It and the Worker can be deployed in either order, and the previous Worker keeps exact totals with it too, so rolling back is safe. The storage details in the editor still add up every file, so a different total there is the sign of an error. This statement recounts every organization, repairs wrong totals and returns the ones it changed. No rows means all were right. It reads every file once, so run it at a quiet time.
+
+```sql
+INSERT INTO org_storage
+  SELECT o.id,
+    (SELECT COALESCE(sum(a.bytes),0) FROM projects p JOIN assets a ON a.project_id=p.id
+      WHERE p.org_id=o.id AND +a.ready=1 AND a.source_project_id IS NULL)
+    +(SELECT COALESCE(sum(f.bytes),0) FROM projects p JOIN attachments f ON f.project_id=p.id
+      WHERE p.org_id=o.id AND f.counted=1)
+  FROM organizations o WHERE true
+  ON CONFLICT(org_id) DO UPDATE SET bytes=excluded.bytes WHERE bytes<>excluded.bytes
+  RETURNING org_id;
+```
 
 Migration 0010 adds the project trash. Apply it before deploying this Worker. An hourly trigger erases projects that were trashed 14 days ago. `ready` is 2 for a trashed project and 4 for an erased one. Its empty row keeps the ID from being used again and holds any original that another project links to. An older version hides trashed projects but cannot recover or erase them.
 

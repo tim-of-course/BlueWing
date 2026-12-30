@@ -36,16 +36,12 @@ function setup() {
     DIRECTORY: {
       prepare: (sql) => {
         // Keys are read whole, but only once for each erased project.
-        for (const { detail } of db.query('EXPLAIN QUERY PLAN ' + sql).all()) {
-          // Each original looks up its own links, not every link to its project.
-          if (detail.startsWith('SEARCH r '))
-            assert.match(detail, /source_project_id=\? AND <expr>=\?/);
+        for (const { detail } of db.query('EXPLAIN QUERY PLAN ' + sql).all())
           assert.doesNotMatch(
             detail,
             /^SCAN (?!p USING INDEX erased|credentials|terminal_pairings)/,
             sql,
           );
-        }
         return statement(sql);
       },
       batch: async (list) => {

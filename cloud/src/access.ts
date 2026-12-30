@@ -50,14 +50,12 @@ export async function authenticate(
   handle: string,
 ): Promise<Actor> {
   const digest = kind === 'grant' ? handle : await hash(handle);
-  // With statistics from PRAGMA optimize, SQLite could otherwise read every
-  // file in the project to learn that none is linked.
   const result = await env.DIRECTORY.prepare(
     `SELECT m.id, m.name, m.role, o.id AS orgId, o.name AS orgName,
     c.id AS key, c.kind, c.terminal, c.parent_id AS parentId, c.project_id AS projectId, c.writable,c.compute_only AS computeOnly,
     c.no_cloud_jobs AS noCloudJobs,
     CASE WHEN p.id IS NOT NULL THEN EXISTS (
-      SELECT 1 FROM assets INDEXED BY linked_assets WHERE project_id=p.id AND source_project_id IS NOT NULL
+      SELECT 1 FROM assets WHERE project_id=p.id AND source_project_id IS NOT NULL
     ) END AS scopedLinks
     FROM credentials c JOIN members m ON c.member_id=m.id JOIN organizations o ON m.org_id=o.id
     LEFT JOIN projects p ON p.id=c.project_id AND p.org_id=m.org_id AND p.ready=1
@@ -191,7 +189,7 @@ export async function checkProject(
   if (actor.projectId === projectId && actor.scopedLinks != null)
     return { linked: actor.scopedLinks };
   const result = await env.DIRECTORY.prepare(
-    `SELECT EXISTS (SELECT 1 FROM assets INDEXED BY linked_assets WHERE project_id=projects.id AND source_project_id IS NOT NULL) AS linked
+    `SELECT EXISTS (SELECT 1 FROM assets WHERE project_id=projects.id AND source_project_id IS NOT NULL) AS linked
      FROM projects WHERE id=? AND org_id=? AND (ready=1 OR (ready=0 AND revision=-1 AND creator=?))`,
   )
     .bind(

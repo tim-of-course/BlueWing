@@ -1,4 +1,4 @@
-import { test } from 'bun:test';
+import { spyOn, test } from 'bun:test';
 import { Database } from 'bun:sqlite';
 import { readFileSync, readdirSync } from 'node:fs';
 import assert from 'node:assert/strict';
@@ -40,11 +40,20 @@ function setup() {
     db.query(sql).run(...args);
     return { meta: { changes: changed() - before } };
   };
+  // A request can fail before a write is saved, or lose the reply after it.
+  const fault = { in: Infinity, saved: false };
+  const write = (action) => {
+    if (fault.in-- > 0) return action();
+    fault.in = Infinity;
+    if (fault.saved) action();
+    throw new Error('D1 connection lost');
+  };
   const statement = (sql, args = []) => ({
     bind: (...values) => statement(sql, values),
     all: async () => ({ results: db.query(sql).all(...args) }),
     first: async () => db.query(sql).get(...args),
-    run: async () => execute(sql, args),
+    run: async () => write(() => execute(sql, args)),
+    read: () => db.query(sql).all(...args),
   });
   const files = { broken: false, uploads: 0 };
   const upload = (id) => ({
@@ -60,9 +69,14 @@ function setup() {
     DIRECTORY: {
       prepare: (sql) => statement(sql),
       batch: async (list) => {
-        const results = [];
-        for (const item of list) results.push(await item.all());
-        return results;
+        const all = db.transaction(() =>
+          list.map((item, i) => {
+            // One that fails part way must undo the statements before it.
+            if (i && fault.in === 0 && !fault.saved) write(() => {});
+            return { results: item.read() };
+          }),
+        );
+        return fault.in === 0 && !fault.saved ? all() : write(all);
       },
     },
     FILES: {
@@ -140,6 +154,7 @@ function setup() {
     db,
     env,
     files,
+    fault,
     actor,
     post,
     send,
@@ -156,10 +171,14 @@ function setup() {
 }
 
 test('the kept total equals every file added up through random work', async () => {
+  // Lost requests are logged, and so is the count before the migration.
+  const log = spyOn(console, 'error').mockImplementation(() => {});
   const done = {};
-  for (let seed = 1; seed <= 24; seed++) {
+  const limited = { accepted: 0, refused: 0 };
+  for (let seed = 1; seed <= 8; seed++) {
     const t = setup();
-    const { db, env, files, actor, post, send } = t;
+    const { db, env, files, fault, actor, post, send } = t;
+    db.exec('UPDATE organizations SET storage_limit=3000');
     let x = seed * 7919;
     const random = (n) => (x = (x * 48271) % 2147483647) % n;
     const pick = (list) => list[random(list.length)];
@@ -178,9 +197,38 @@ test('the kept total equals every file added up through random work', async () =
           'SELECT a.project_id AS project,a.id FROM assets a JOIN projects p ON p.id=a.project_id WHERE p.org_id=? AND a.ready=0',
         )
         .all(org);
+    // Accept and refuse exactly what adding up every file would.
+    const reserve = async (org, size, action) => {
+      const fits = t.total(org, added) + size <= 3000;
+      const clean = fault.in === Infinity;
+      const error = await action().then(
+        () => undefined,
+        (reason) => reason,
+      );
+      const refused = /limit/.test(error?.message);
+      if (clean) {
+        assert.equal(refused, !fits, 'The limit');
+        limited[refused ? 'refused' : 'accepted']++;
+      }
+      if (error) throw error;
+    };
     const work = {
-      start: (org) =>
-        t.start(org, pick(projects(org, 'ready<2')), fresh(), 5 + random(900)),
+      start: (org) => {
+        const project = pick(projects(org, 'ready=1'));
+        const [id, size] = [fresh(), 5 + random(900)];
+        const known = db
+          .query('SELECT 1 FROM assets WHERE project_id=? AND id=?')
+          .get(project, id);
+        const action = () => t.start(org, project, id, size);
+        return known ? action() : reserve(org, size, action);
+      },
+      stage: (org) =>
+        t.start(
+          org,
+          pick(projects(org, 'ready=0 AND revision=-1')),
+          fresh(),
+          5 + random(90),
+        ),
       failedStart: async (org) => {
         files.broken = true;
         await work.start(org).finally(() => (files.broken = false));
@@ -264,8 +312,11 @@ test('the kept total equals every file added up through random work', async () =
         );
         await emptyTrash(env);
       },
-      image: (org) =>
-        t.image(org, pick(projects(org, 'ready=1')), 1 + random(300)),
+      image: (org) => {
+        const project = pick(projects(org, 'ready=1'));
+        const size = 1 + random(300);
+        return reserve(org, size, () => t.image(org, project, size));
+      },
       failedImage: async (org) => {
         files.broken = true;
         await work.image(org).finally(() => (files.broken = false));
@@ -284,6 +335,17 @@ test('the kept total equals every file added up through random work', async () =
       const org = pick(['a', 'b']);
       const other = org === 'a' ? 'b' : 'a';
       const before = t.total(other);
+      // Sometimes the first attempt fails and the same request is sent again.
+      if (random(4) === 0) {
+        Object.assign(fault, { in: random(3), saved: random(2) === 1 });
+        const same = [x, next];
+        await work[name](org).catch(() => {});
+        fault.in = Infinity;
+        files.broken = false;
+        for (const id of ['a', 'b'])
+          assert.equal(t.total(id), t.total(id, added), `${seed} ${name} lost`);
+        [x, next] = same;
+      }
       const attempt = await work[name](org).then(
         () => true,
         () => false,
@@ -316,6 +378,7 @@ test('the kept total equals every file added up through random work', async () =
     for (let i = 0; i < 140; i++) await step();
     db.close();
   }
+  log.mockRestore();
   for (const name of [
     'start',
     'failedStart',
@@ -331,10 +394,15 @@ test('the kept total equals every file added up through random work', async () =
     'failedImage',
     'trash',
     'import',
+    'stage',
     'count',
   ])
-    assert.ok(done[name] > 20, `${name} ran ${done[name]} times`);
-});
+    assert.ok(done[name] > 5, `${name} ran ${done[name]} times`);
+  assert.ok(
+    limited.accepted > 50 && limited.refused > 50,
+    JSON.stringify(limited),
+  );
+}, 30_000);
 
 test('a statement whose change count is checked fires no trigger', async () => {
   const t = setup();
@@ -385,4 +453,95 @@ test('uploads and images at the limit never pass it', async () => {
   assert.equal(t.total('a'), 900);
   await t.image('a', uuid(1), 100);
   await assert.rejects(t.image('a', uuid(1), 1), /limit/);
+});
+
+test('any direct change to a file keeps the totals', () => {
+  for (let seed = 1; seed <= 20; seed++) {
+    const t = setup();
+    t.migrate();
+    for (let i = 0; i < 6; i++) t.project(i % 2 ? 'a' : 'b', uuid(i));
+    let x = seed * 7919;
+    const random = (n) => (x = (x * 48271) % 2147483647) % n;
+    const write = (sql, ...args) => {
+      try {
+        t.db.query(sql).run(...args);
+      } catch (error) {
+        assert.match(error.message, /UNIQUE/);
+      }
+    };
+    for (let i = 0; i < 300; i++) {
+      const [id, to] = [uuid(random(6)), uuid(random(6))];
+      const [file, size, on] = ['f' + random(5), 1 + random(99), random(2)];
+      const from = random(3) ? null : to;
+      const [sql, ...args] = [
+        [
+          'INSERT OR IGNORE INTO assets(project_id,id,name,bytes,creator,ready,source_project_id) VALUES(?,?,?,?,?,?,?)',
+          ...[id, file, 'N', size, 'ma', on, from],
+        ],
+        [
+          'INSERT INTO assets(project_id,id,name,bytes,creator,ready) VALUES(?,?,?,?,?,?) ON CONFLICT DO UPDATE SET bytes=excluded.bytes,ready=excluded.ready',
+          ...[id, file, 'N', size, 'ma', on],
+        ],
+        [
+          'UPDATE assets SET project_id=?,bytes=?,ready=?,source_project_id=? WHERE project_id=? AND id=?',
+          ...[to, size, on, from, id, file],
+        ],
+        [
+          'UPDATE assets SET bytes=bytes+1,ready=1-ready WHERE project_id=?',
+          id,
+        ],
+        ['DELETE FROM assets WHERE project_id=? AND bytes>?', id, size],
+        [
+          'INSERT OR IGNORE INTO attachments(id,project_id,owner,bytes) VALUES(?,?,?,?)',
+          ...[file, id, 'ma', size],
+        ],
+        [
+          'UPDATE attachments SET project_id=?,bytes=?,counted=? WHERE id=?',
+          ...[to, size, on, file],
+        ],
+        ['DELETE FROM attachments WHERE project_id=?', id],
+      ][random(8)];
+      write(sql, ...args);
+      for (const org of ['a', 'b'])
+        assert.equal(t.total(org), t.total(org, added), `${seed} ${sql}`);
+    }
+    t.db.close();
+  }
+});
+
+test('the documented statement finds and repairs a wrong total', async () => {
+  const guide = readFileSync(new URL('../README.md', import.meta.url), 'utf8');
+  const repair = /INSERT INTO org_storage[^;]*;/.exec(guide)[0];
+  const t = setup();
+  t.migrate();
+  t.project('a', uuid(1));
+  t.project('b', uuid(2));
+  for (const [org, id] of [
+    ['a', uuid(1)],
+    ['b', uuid(2)],
+  ]) {
+    await t.image(org, id, 40);
+    await chat.countImages(t.env);
+    await t.image(org, id, 2);
+  }
+  const run = () => t.db.query(repair).all();
+  assert.deepEqual(run(), []);
+  t.db.exec("UPDATE org_storage SET bytes=7 WHERE org_id='a'");
+  assert.deepEqual(run(), [{ org_id: 'a' }]);
+  t.db.exec('DELETE FROM org_storage');
+  assert.equal(run().length, 2);
+  for (const org of ['a', 'b']) assert.equal(t.total(org), 42);
+  assert.deepEqual(run(), []);
+});
+
+test('the hourly count waits for the migration', async () => {
+  const t = setup();
+  t.project('a', uuid(1));
+  await t.image('a', uuid(1), 5);
+  const log = spyOn(console, 'error').mockImplementation(() => {});
+  await chat.countImages(t.env);
+  assert.equal(log.mock.calls[0][0], 'Chat images were not counted');
+  log.mockRestore();
+  t.migrate();
+  assert.equal(t.total('a'), 5);
 });

@@ -1,5 +1,6 @@
 import {
   bytes,
+  diagnostic,
   fields,
   id,
   integer,
@@ -83,12 +84,17 @@ export async function imageApi(
   });
 }
 /** Runs every hour. New images are added up live until they join the running
- * total of their organization, so the total is exact even if this is late. */
+ * total of their organization, so the total is exact even if this fails, as it
+ * does until migration 0011 is applied. */
 export async function countImages(env: Env) {
-  await env.DIRECTORY.prepare(
-    `UPDATE attachments SET counted=1 WHERE id IN (
-       SELECT id FROM attachments WHERE counted=0 LIMIT 10000)`,
-  ).run();
+  try {
+    await env.DIRECTORY.prepare(
+      `UPDATE attachments SET counted=1 WHERE id IN (
+         SELECT id FROM attachments WHERE counted=0 LIMIT 10000)`,
+    ).run();
+  } catch (error) {
+    console.error('Chat images were not counted', diagnostic(error));
+  }
 }
 export async function readImage(
   env: Env,
