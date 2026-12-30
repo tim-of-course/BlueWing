@@ -82,7 +82,47 @@ async function source() {
         id,
       );
   }
-  return session;
+  // Records that name each other: an opening, a shared condition and marks.
+  const linked = structuredClone(session.accepted) as Project;
+  for (const id of takeoffs) {
+    const wallId = (n: number) => `${id}-a/${id}-g${String(n)}`;
+    const condition = {
+      id: 'c',
+      distance: 0,
+      kind: 'corner' as const,
+      count: 1,
+      memberOffsets: [{ along: 0, face: 0 }],
+    };
+    (linked.assignments[id + '-a'] as Assignment).geometryDetails = {
+      [id + '-g1']: { wall: { conditions: [condition] } },
+      [id + '-g2']: {
+        wall: { conditions: [{ ...condition, ownerWallId: wallId(1) }] },
+      },
+    };
+    const target = id === 'main' ? linked : linked.takeoffs[id];
+    assert.ok(target?.construction);
+    target.construction.openings.o = {
+      id: 'o',
+      wallId: wallId(2),
+      distance: 2,
+      width: 3,
+      sill: 0,
+      height: 7,
+      jambCount: 1,
+    };
+    target.review = {
+      snippets: {},
+      marks: {
+        m: {
+          id: 'm',
+          target: { kind: 'wall', id: wallId(1) },
+          status: 'question',
+          note: '',
+        },
+      },
+    };
+  }
+  return new ProjectSession(linked);
 }
 const outcome = (check: () => void) => {
   try {
@@ -152,6 +192,44 @@ void test('checking only what changed agrees with checking everything', async ()
       } as never),
     'remove a takeoff but keep its records': (p, id) =>
       Reflect.deleteProperty(p.takeoffs, id),
+    'remove a shared condition': (p, id) =>
+      delete p.assignments[id + '-a']?.geometryDetails?.[id + '-g1'],
+    'rename a wall in use': (p, id) => {
+      const detail = p.assignments[id + '-a']?.geometryDetails?.[id + '-g2'];
+      if (detail) detail.id = 'renamed';
+    },
+    'repeat a wall ID': (p, id) => {
+      const details = p.assignments[id + '-a']?.geometryDetails;
+      for (const detail of Object.values(details ?? {})) detail.id = 'same';
+    },
+    'take a trace out of a group': (p, id) =>
+      p.groups[id + '-w']?.geometryIds.pop(),
+    'widen an opening': (p, id) => {
+      const target = id === 'main' ? p : p.takeoffs[id];
+      const opening = target?.construction?.openings.o;
+      if (opening) opening.width = -1;
+    },
+    'mark a missing wall': (p, id) => {
+      const target = id === 'main' ? p : p.takeoffs[id];
+      const mark = target?.review?.marks.m;
+      if (mark) mark.target.id = 'missing';
+    },
+    'move every record to another takeoff': (p, id) => {
+      const from = p.takeoffs[id];
+      const to = p.takeoffs[id === 'p1' ? 'p2' : 'p1'];
+      if (!from || !to) return;
+      for (const key of [
+        'geometries',
+        'groups',
+        'recipes',
+        'assignments',
+      ] as const)
+        to.owned[key] = [
+          ...(to.owned[key] ?? []),
+          ...Object.keys(p[key]).filter((one) => one.startsWith(id + '-')),
+        ];
+      from.owned = {};
+    },
     'negative revision': (p) => (p.revision = -1),
     'extra project field': (p) => Object.assign(p, { extra: 1 }),
   };
