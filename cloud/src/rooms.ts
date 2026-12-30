@@ -38,7 +38,7 @@ import {
   type Fields,
 } from './common';
 import { room, workspace, type Env } from './env';
-import { Devices, type DeviceRoute } from './devices';
+import { Devices, type DeviceRoute, type LiveEdit } from './devices';
 import type { ExtractedPage, PageLookup } from './compute';
 import { append, conversation, paused, unread, chatOnly } from './chat';
 import {
@@ -118,8 +118,8 @@ function estimateKey(args: Fields, revision: number | undefined) {
   ]);
 }
 
-/** Larger edits are fetched, so a slow connection is not sent every one. */
-const maxLiveEdit = 64_000;
+/** Larger edits are fetched, when each tab is ready for them. */
+const maxLiveEdit = 32_000;
 
 export class ProjectRoom extends DurableObject<Env> {
   private estimates = new Map<string, string>();
@@ -683,23 +683,28 @@ export class ProjectRoom extends DurableObject<Env> {
   }
   /** Put the edit just saved in its notice, so open tabs need not ask for it.
    * This runs before the next edit can move the head. */
-  private withEdit(notice: LiveNotice) {
+  private withEdit(notice: LiveNotice): LiveEdit | undefined {
     if (!this.devices.viewers().length) return;
     try {
       const { changes, history } = this.ledger.syncAll(notice.revision - 1, 2);
-      if (!changes || JSON.stringify(changes).length > maxLiveEdit) return;
+      if (!changes || JSON.stringify({ changes, history }).length > maxLiveEdit)
+        return;
       // Members differ only in whether they can undo or redo.
       const texts = new Map<string, string>();
-      return (member: string) => {
+      const text = (member: string) => {
         const own = ownHistory(history, member);
         const key = `${String(own.undo.length)}:${String(own.redo.length)}`;
-        let text = texts.get(key);
-        if (text === undefined) {
-          text = JSON.stringify({ ...notice, sync: { changes, history: own } });
-          texts.set(key, text);
+        let value = texts.get(key);
+        if (value === undefined) {
+          value = JSON.stringify({
+            ...notice,
+            sync: { changes, history: own },
+          });
+          texts.set(key, value);
         }
-        return text;
+        return value;
       };
+      return { projectId: this.projectId, text };
     } catch (error) {
       // The edit is saved. Tabs can still ask for it.
       console.warn('Notice sent without its edit', diagnostic(error));

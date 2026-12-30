@@ -74,6 +74,7 @@ export function rooms(send) {
         storage: saved.get(name),
         waitUntil: (task) => tasks.push(task),
         setWebSocketAutoResponse() {},
+        getWebSocketAutoResponseTimestamp: (socket) => socket.pinged ?? null,
         getWebSockets: (tag) =>
           Room === ProjectRoom
             ? sockets.filter((s) => !tag || s.tags.includes(tag))

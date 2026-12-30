@@ -59,6 +59,20 @@ export type Signal =
 const batchDelay = 50;
 const maxArrived = 50;
 
+/** Accept only what a fetch from the revision before would have returned. */
+function oneEdit(revision: number, sync: Partial<ProjectSync> | undefined) {
+  const { changes, history } = sync ?? {};
+  if (
+    !Array.isArray(changes) ||
+    changes.length !== 1 ||
+    changes[0]?.revision !== revision ||
+    !Array.isArray(history?.undo) ||
+    !Array.isArray(history.redo)
+  )
+    return;
+  return { revision, changes, history };
+}
+
 class HostedSession extends ProjectSession {
   private timeline: ProjectSync['history'];
   private tail = Promise.resolve();
@@ -138,13 +152,14 @@ class HostedSession extends ProjectSession {
     const { expectedRevision } = this.observation;
     if (revision <= expectedRevision) return;
     const last = this.arrived.at(-1)?.revision ?? expectedRevision;
+    const sync = oneEdit(revision, edit);
     // Without this edit, or one before it, only the server can fill the gap.
-    if (!edit?.changes || revision > last + 1) {
+    if (!sync || revision > last + 1) {
       this.refresh();
       return;
     }
     if (revision <= last) return;
-    this.arrived.push({ ...edit, revision });
+    this.arrived.push(sync);
     // A long draft or a sleeping tab asks once instead of keeping them all.
     if (this.arrived.length > maxArrived) {
       this.arrived = [];
@@ -180,7 +195,13 @@ class HostedSession extends ProjectSession {
           ) {
             const changes = this.arrived.flatMap((sync) => sync.changes ?? []);
             this.arrived = [];
-            this.apply({ ...last, changes });
+            try {
+              this.apply({ ...last, changes });
+            } catch {
+              // Do not build on a copy this edit may have left in doubt.
+              this.stale = true;
+              this.pending = true;
+            }
             continue;
           }
           // This reply includes every edit announced so far.
@@ -547,8 +568,14 @@ export class CloudStorage implements ProjectStorage {
       if (socket !== this.socket) return;
       this.monitor?.received();
       if (typeof event.data !== 'string' || event.data === 'pong') return;
-      let message = JSON.parse(event.data) as
+      let message:
         LiveNotice | DeviceRequest | ReuseRequest | SerializedRequest;
+      try {
+        message = JSON.parse(event.data) as typeof message;
+      } catch {
+        this.refresh();
+        return;
+      }
       if (message.kind === 'model') {
         const head = this.current?.observation;
         if (

@@ -23,6 +23,8 @@ interface Attachment {
   compact?: ModelBase['compact'];
   model?: ModelBase;
   bases?: ModelBase[];
+  /** Edit text sent since the last answered ping. */
+  unread?: { ping: number | null; length: number };
 }
 interface Lease {
   socket: WebSocket;
@@ -42,6 +44,18 @@ export interface DeviceRoute {
 }
 /** A job without its project names a revision that a device must already have. */
 type DeviceJob = DeviceRequest['job'] | ModelUpdate | ReuseRequest['job'];
+/** An edit to include in a notice, and the project a reader must have. */
+export interface LiveEdit {
+  projectId: string;
+  text(member: string): string;
+}
+/** A socket does not report its backlog. A phone that stops reading also stops
+ * pinging, so its queue in this object cannot grow past this many characters. */
+const maxUnread = 200_000;
+/** An edit goes only where a fetch from the editor would be answered now. */
+const canFetch = (project: string) => `(${project} IS NULL OR (c.kind='session'
+  AND EXISTS (SELECT 1 FROM projects p WHERE p.id=${project} AND p.org_id=m.org_id
+  AND p.ready=1 AND (c.project_id IS NULL OR c.project_id=p.id))))`;
 const attachment = (socket: WebSocket) =>
   socket.deserializeAttachment() as Attachment;
 const online = (socket: WebSocket) => socket.readyState === WebSocket.OPEN;
@@ -80,33 +94,36 @@ export class Devices {
     } satisfies Attachment);
     return new Response(null, { status: 101, webSocket: pair[0] });
   }
-  private async valid(socket: WebSocket) {
+  private async valid(socket: WebSocket, projectId: string | null = null) {
     const { key, member } = attachment(socket);
     const valid = await this.env.DIRECTORY.prepare(
       `SELECT 1 FROM credentials c JOIN members m ON m.id=c.member_id
-      WHERE c.id=? AND c.member_id=? AND c.expires>unixepoch() AND m.disabled=0`,
+      WHERE c.id=?1 AND c.member_id=?2 AND c.expires>unixepoch() AND m.disabled=0 AND ${canFetch('?3')}`,
     )
-      .bind(key, member)
+      .bind(key, member, projectId)
       .first();
     if (!valid) this.close(socket);
     return !!valid;
   }
   // One current access check for a group of sockets, with no grace period
   // after revocation. A live edit can have many open browser subscribers.
-  private async authorized(sockets: WebSocket[]) {
+  private async authorized(
+    sockets: WebSocket[],
+    projectId: string | null = null,
+  ) {
     const open = sockets.filter(online);
     const one = open[0];
     if (!one) return [];
     if (open.length === 1)
-      return (await this.valid(one)) && online(one) ? [one] : [];
+      return (await this.valid(one, projectId)) && online(one) ? [one] : [];
     const keys = Array.from(new Set(open.map((s) => attachment(s).key)));
     const valid = new Map<string, string>();
     for (let i = 0; i < keys.length; i += 500) {
       const found = await this.env.DIRECTORY.prepare(
         `SELECT c.id,c.member_id AS member FROM credentials c JOIN members m ON m.id=c.member_id
-         WHERE c.id IN (SELECT value FROM json_each(?)) AND c.expires>unixepoch() AND m.disabled=0`,
+         WHERE c.id IN (SELECT value FROM json_each(?1)) AND c.expires>unixepoch() AND m.disabled=0 AND ${canFetch('?2')}`,
       )
-        .bind(JSON.stringify(keys.slice(i, i + 500)))
+        .bind(JSON.stringify(keys.slice(i, i + 500)), projectId)
         .all<{ id: string; member: string }>();
       for (const row of found.results) valid.set(row.id, row.member);
     }
@@ -127,21 +144,33 @@ export class Devices {
       ['web', 'watch'].includes(attachment(s).device),
     );
   }
-  /** `texts` replaces the message with one written for each member. */
-  async broadcast(
-    message: LiveNotice,
-    member?: string,
-    texts?: (member: string) => string,
-  ) {
+  private hasRoom(socket: WebSocket, length: number) {
+    const current = attachment(socket);
+    const ping =
+      this.ctx.getWebSocketAutoResponseTimestamp(socket)?.getTime() ?? null;
+    const { unread } = current;
+    const total = (unread?.ping === ping ? unread.length : 0) + length;
+    if (total > maxUnread) return false;
+    socket.serializeAttachment({
+      ...current,
+      unread: { ping, length: total },
+    } satisfies Attachment);
+    return true;
+  }
+  /** Each editor receives the edit, or the message alone and fetches it. */
+  async broadcast(message: LiveNotice, member?: string, edit?: LiveEdit) {
     const text = JSON.stringify(message);
     const viewers = this.viewers(member);
-    const targets = await this.authorized(viewers).catch(() => {
-      for (const socket of viewers) this.close(socket);
-      return [];
-    });
+    const targets = await this.authorized(viewers, edit?.projectId).catch(
+      () => {
+        for (const socket of viewers) this.close(socket);
+        return [];
+      },
+    );
     for (const socket of targets) {
       try {
-        socket.send(texts?.(attachment(socket).member) ?? text);
+        const full = edit?.text(attachment(socket).member);
+        socket.send(full && this.hasRoom(socket, full.length) ? full : text);
       } catch {
         this.close(socket);
       }
