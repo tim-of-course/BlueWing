@@ -173,6 +173,9 @@ export interface LiveNotice {
   command: string;
   at: number;
   visual?: SharedPlan;
+  /** The edit itself, when it is small. It continues from the revision before,
+   * exactly as a sync from there would. Older tabs ignore it and ask. */
+  sync?: Pick<ProjectSync, 'changes' | 'history'>;
 }
 export const partSize = 8 * 1024 * 1024;
 export const apiVersion = '1';

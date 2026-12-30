@@ -55,6 +55,10 @@ export type Signal =
   | { type: 'panel'; panel: Panel }
   | { type: 'notice'; notice: LiveNotice };
 
+/** Update the screen at most this often, in milliseconds, while edits arrive. */
+const batchDelay = 50;
+const maxArrived = 50;
+
 class HostedSession extends ProjectSession {
   private timeline: ProjectSync['history'];
   private tail = Promise.resolve();
@@ -63,6 +67,9 @@ class HostedSession extends ProjectSession {
   private serialized: { revision: number; text: string } | undefined;
   /** An update did not fit this tab's copy. Replace it with a snapshot. */
   private stale = false;
+  /** Consecutive edits that came with their notices, not yet applied. */
+  private arrived: ProjectSync[] = [];
+  private batch: ReturnType<typeof setTimeout> | undefined;
   closed = false;
   constructor(
     project: Project,
@@ -98,6 +105,9 @@ class HostedSession extends ProjectSession {
     if (sync.snapshot) this.stale = false;
     this.timeline = sync.history;
     this.synchronize(update);
+    this.arrived = this.arrived.filter(
+      ({ revision }) => revision > this.observation.expectedRevision,
+    );
     this.store.synced(this);
     this.store.offerModel(this);
   }
@@ -123,20 +133,68 @@ class HostedSession extends ProjectSession {
       `projects/${projectId}?after=${String(this.stale ? -1 : expectedRevision)}`,
     );
   }
-  refresh(onlyPending = false) {
-    if (onlyPending && !this.pending) return;
+  /** A saved edit was announced, usually with the edit itself. */
+  announced(revision: number, edit: LiveNotice['sync']) {
+    const { expectedRevision } = this.observation;
+    if (revision <= expectedRevision) return;
+    const last = this.arrived.at(-1)?.revision ?? expectedRevision;
+    // Without this edit, or one before it, only the server can fill the gap.
+    if (!edit?.changes || revision > last + 1) {
+      this.refresh();
+      return;
+    }
+    if (revision <= last) return;
+    this.arrived.push({ ...edit, revision });
+    // A long draft or a sleeping tab asks once instead of keeping them all.
+    if (this.arrived.length > maxArrived) {
+      this.arrived = [];
+      this.refresh();
+      return;
+    }
+    // A burst of edits is one update on screen, as it is when fetched.
+    this.batch ??= setTimeout(() => {
+      this.batch = undefined;
+      this.catchUp();
+    }, batchDelay);
+  }
+  refresh() {
     this.pending = true;
-    if (this.loading || this.closed || this.store.drafting()) return;
+    this.catchUp();
+  }
+  /** Bring this copy up to date once no draft or request is in the way. */
+  catchUp() {
+    const behind = () => this.pending || this.arrived.length > 0;
+    if (!behind() || this.loading || this.closed || this.store.drafting())
+      return;
     this.loading = true;
     void this.queue(async () => {
       try {
-        while (this.pending && !this.closed && !this.store.drafting()) {
+        while (behind() && !this.closed && !this.store.drafting()) {
+          const last = this.arrived.at(-1);
+          const next = this.observation.expectedRevision + 1;
+          if (
+            last &&
+            !this.pending &&
+            !this.stale &&
+            this.arrived[0]?.revision === next
+          ) {
+            const changes = this.arrived.flatMap((sync) => sync.changes ?? []);
+            this.arrived = [];
+            this.apply({ ...last, changes });
+            continue;
+          }
+          // This reply includes every edit announced so far.
           this.pending = false;
+          this.arrived = [];
           const data = await this.latest();
           if (!this.store.drafting()) this.apply(data);
           else this.pending = true;
         }
       } catch (reason) {
+        // Reconnecting fetches whatever was announced in the meantime.
+        clearTimeout(this.batch);
+        this.batch = undefined;
+        this.arrived = [];
         if (!this.closed) this.store.lost(reason);
       } finally {
         this.loading = false;
@@ -357,7 +415,7 @@ export class CloudStorage implements ProjectStorage {
     return this.current;
   }
   catchUp() {
-    this.current?.refresh(true);
+    this.current?.catchUp();
   }
   draftContext(id: string, revision: number) {
     const active = this.current;
@@ -517,14 +575,11 @@ export class CloudStorage implements ProjectStorage {
         else socket.send(message.jobId);
         return;
       }
-      this.publish({ type: 'notice', notice: message });
+      const { sync, ...notice } = message;
+      this.publish({ type: 'notice', notice });
       if (message.kind === 'message' || message.kind === 'control')
         void this.chat.refresh();
-      if (
-        this.current &&
-        message.revision > this.current.observation.expectedRevision
-      )
-        this.refresh();
+      this.current?.announced(message.revision, sync);
     };
     socket.onclose = () => {
       if (this.socket !== socket) return;

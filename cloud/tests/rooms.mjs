@@ -62,7 +62,9 @@ export function rooms(send) {
   const saved = new Map();
   const tasks = [];
   const calls = [];
-  const state = { server: new ProjectServer(), send, calls };
+  /** Accepted sockets of the live project. They outlive an evicted object. */
+  const sockets = [];
+  const state = { server: new ProjectServer(), send, calls, sockets };
   const open = (Room, live) => (name) => {
     let room = live.get(name);
     if (!room) {
@@ -72,7 +74,10 @@ export function rooms(send) {
         storage: saved.get(name),
         waitUntil: (task) => tasks.push(task),
         setWebSocketAutoResponse() {},
-        getWebSockets: () => [],
+        getWebSockets: (tag) =>
+          Room === ProjectRoom
+            ? sockets.filter((s) => !tag || s.tags.includes(tag))
+            : [],
       };
       room = new Room(ctx, env);
       live.set(name, room);

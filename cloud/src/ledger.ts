@@ -235,6 +235,15 @@ export function verifyEdit(edit: Edit, agent: boolean) {
   }
 }
 
+/** Undo and redo belong to whoever made the change on top of each stack. */
+export const ownHistory = (
+  { undo, redo }: ProjectSync['history'],
+  member: string,
+): ProjectSync['history'] => ({
+  undo: undo.at(-1)?.origin === member ? undo : [],
+  redo: redo.at(-1)?.origin === member ? redo : [],
+});
+
 const own = (project: Project) =>
   new ProjectSession(project, undefined, undefined, ownedProject);
 
@@ -644,11 +653,12 @@ export class Ledger {
     after: number,
     compact: DeltaVersion = false,
   ): ProjectSync {
+    const { history, ...sync } = this.syncAll(after, compact);
+    return { ...sync, history: ownHistory(history, actor.id) };
+  }
+  /** One sync for several readers. Give each member only `ownHistory`. */
+  syncAll(after: number, compact: DeltaVersion = false): ProjectSync {
     const revision = this.head;
-    const own = ({ undo, redo }: ProjectSession['history']) => ({
-      undo: undo.at(-1)?.origin === actor.id ? undo : [],
-      redo: redo.at(-1)?.origin === actor.id ? redo : [],
-    });
     const count = revision - after;
     const stored =
       !this.active && after >= 0 && count >= 0 && count <= historyLength
@@ -665,32 +675,28 @@ export class Ledger {
         return {
           revision,
           changes: this.pack(recent, compact),
-          history: own(
-            historyStacks(
-              stored.entries.map((stored) => {
-                const { action, changes } = journalEntry(stored);
-                const { label, origin } = changes;
-                return { action, changes: { label, origin } };
-              }),
-            ),
+          history: historyStacks(
+            stored.entries.map((stored) => {
+              const { action, changes } = journalEntry(stored);
+              const { label, origin } = changes;
+              return { action, changes: { label, origin } };
+            }),
           ),
         };
     }
     if (this.isLarge())
       return {
         revision,
-        history: own(
-          historyStacks(
-            this.retained(revision).entries.map((entry) => {
-              const { action, changes } = journalEntry(entry);
-              const { label, origin } = changes;
-              return { action, changes: { label, origin } };
-            }),
-          ),
+        history: historyStacks(
+          this.retained(revision).entries.map((entry) => {
+            const { action, changes } = journalEntry(entry);
+            const { label, origin } = changes;
+            return { action, changes: { label, origin } };
+          }),
         ),
       };
     const session = this.active ?? this.load(stored);
-    const history = own(session.history);
+    const { history } = session;
     return after < 0 || after > revision || revision - after > this.sizes.length
       ? { revision, snapshot: session.accepted, history }
       : { revision, changes: this.changes(after, compact), history };

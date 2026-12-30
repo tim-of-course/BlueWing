@@ -118,21 +118,30 @@ export class Devices {
       return false;
     });
   }
-  async broadcast(message: LiveNotice, member?: string) {
-    const text = JSON.stringify(message);
+  /** Open editors, on any screen. Helpers have no project on view. */
+  viewers(member?: string) {
     const sockets = member
       ? this.ctx.getWebSockets('member:' + member)
       : this.ctx.getWebSockets();
-    const viewers = sockets.filter((s) =>
+    return sockets.filter((s) =>
       ['web', 'watch'].includes(attachment(s).device),
     );
+  }
+  /** `texts` replaces the message with one written for each member. */
+  async broadcast(
+    message: LiveNotice,
+    member?: string,
+    texts?: (member: string) => string,
+  ) {
+    const text = JSON.stringify(message);
+    const viewers = this.viewers(member);
     const targets = await this.authorized(viewers).catch(() => {
       for (const socket of viewers) this.close(socket);
       return [];
     });
     for (const socket of targets) {
       try {
-        socket.send(text);
+        socket.send(texts?.(attachment(socket).member) ?? text);
       } catch {
         this.close(socket);
       }
