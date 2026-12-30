@@ -75,10 +75,12 @@ bun run test:platform
 bun x --no-install tsc --noEmit -p cloud
 bun x --no-install tsc --noEmit -p cloud/client
 bun x --no-install tsc --noEmit -p cloud/renderer
-bun test cloud/tests/ledger.test.mjs cloud/tests/directory-plans.test.mjs cloud/tests/sign-in.test.mjs cloud/tests/identity.test.mjs cloud/tests/skills.test.mjs cloud/tests/trash.test.mjs cloud/tests/renderer-busy.test.mjs cloud/tests/pdf-index.test.mjs
+bun test cloud/tests/ledger.test.mjs cloud/tests/estimate-changes.test.mjs cloud/tests/directory-plans.test.mjs cloud/tests/sign-in.test.mjs cloud/tests/identity.test.mjs cloud/tests/skills.test.mjs cloud/tests/trash.test.mjs cloud/tests/renderer-busy.test.mjs cloud/tests/pdf-index.test.mjs
 node --test cloud/renderer/test.mjs cloud/renderer/heartbeat.test.mjs cloud/scripts/rates.test.mjs
 bun run test:cloud
 ```
+
+`estimate-changes` compares cloud estimates, previews and quantity reviews with a fresh calculation over random edits. For these, the project's object sends the renderer a random name for the saved revision and the edits since recent ones. The renderer steps from a revision it still holds. If it holds none, the render object loads that revision, or a draft's live base, once for everyone waiting. Names of the latest 16 revisions are saved in one `model-names` row, which adds one row write to each edit. An older renderer or Worker still exchanges whole projects.
 
 Run `bun test cloud/tests/previews.test.mjs` for shared page previews. These 640-pixel images sit under `.pdf.preview/` beside a PDF over 4 MiB, with the same access rules. Only the web editor reads them, and they can be deleted at any time.
 

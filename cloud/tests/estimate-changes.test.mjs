@@ -7,7 +7,6 @@ import { room, workspace } from '../src/env.ts';
 import { unwrap } from '../src/ledger.ts';
 import { createProject } from '../../src/core/geometry.ts';
 import { createLibrary } from '../../src/core/assemblies.ts';
-import { ProjectSession } from '../../src/core/session.ts';
 import { calculate } from '../../src/cloud/calculate.ts';
 import {
   projectLines,
