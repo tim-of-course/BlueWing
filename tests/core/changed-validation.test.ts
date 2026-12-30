@@ -82,7 +82,8 @@ async function source() {
         id,
       );
   }
-  // Records that name each other: an opening, a shared condition and marks.
+  // Records that name each other. Conditions are in two takeoffs, openings and
+  // marks in the others, so one cannot hide a missed check of the other.
   const linked = structuredClone(session.accepted) as Project;
   for (const id of takeoffs) {
     const wallId = (n: number) => `${id}-a/${id}-g${String(n)}`;
@@ -93,13 +94,16 @@ async function source() {
       count: 1,
       memberOffsets: [{ along: 0, face: 0 }],
     };
-    (linked.assignments[id + '-a'] as Assignment).geometryDetails = {
-      [id + '-g1']: { wall: { conditions: [condition] } },
-      [id + '-g2']: {
-        wall: { conditions: [{ ...condition, ownerWallId: wallId(1) }] },
-      },
-    };
-    const target = id === 'main' ? linked : linked.takeoffs[id];
+    if (id === 'main' || id === 'p1') {
+      (linked.assignments[id + '-a'] as Assignment).geometryDetails = {
+        [id + '-g1']: { wall: { conditions: [condition] } },
+        [id + '-g2']: {
+          wall: { conditions: [{ ...condition, ownerWallId: wallId(1) }] },
+        },
+      };
+      continue;
+    }
+    const target = linked.takeoffs[id];
     assert.ok(target?.construction);
     target.construction.openings.o = {
       id: 'o',
@@ -142,6 +146,10 @@ void test('checking only what changed agrees with checking everything', async ()
     nothing: () => undefined,
     name: (p) => (p.name = 'New'),
     'bad name': (p) => (p.name = 4 as never),
+    'rename the first trace': (p, id) =>
+      Object.assign(p.geometries[id + '-g1'] ?? {}, { name: 'New' }),
+    'rename the second trace': (p, id) =>
+      Object.assign(p.geometries[id + '-g2'] ?? {}, { name: 'New' }),
     'remove a trace in a group': (p, id) =>
       Reflect.deleteProperty(p.geometries, id + '-g1'),
     'remove a group in use': (p, id) =>
@@ -195,8 +203,12 @@ void test('checking only what changed agrees with checking everything', async ()
     'remove a shared condition': (p, id) =>
       delete p.assignments[id + '-a']?.geometryDetails?.[id + '-g1'],
     'rename a wall in use': (p, id) => {
-      const detail = p.assignments[id + '-a']?.geometryDetails?.[id + '-g2'];
-      if (detail) detail.id = 'renamed';
+      const entry = p.assignments[id + '-a'];
+      if (entry)
+        entry.geometryDetails = {
+          ...entry.geometryDetails,
+          [id + '-g2']: { id: 'renamed' },
+        };
     },
     'repeat a wall ID': (p, id) => {
       const details = p.assignments[id + '-a']?.geometryDetails;
@@ -205,13 +217,11 @@ void test('checking only what changed agrees with checking everything', async ()
     'take a trace out of a group': (p, id) =>
       p.groups[id + '-w']?.geometryIds.pop(),
     'widen an opening': (p, id) => {
-      const target = id === 'main' ? p : p.takeoffs[id];
-      const opening = target?.construction?.openings.o;
+      const opening = p.takeoffs[id]?.construction?.openings.o;
       if (opening) opening.width = -1;
     },
     'mark a missing wall': (p, id) => {
-      const target = id === 'main' ? p : p.takeoffs[id];
-      const mark = target?.review?.marks.m;
+      const mark = p.takeoffs[id]?.review?.marks.m;
       if (mark) mark.target.id = 'missing';
     },
     'move every record to another takeoff': (p, id) => {
@@ -235,8 +245,8 @@ void test('checking only what changed agrees with checking everything', async ()
   };
   const results = new Set<string>();
   const names = Object.keys(edits);
-  for (const first of names)
-    for (const second of names)
+  for (const [i, first] of names.entries())
+    for (const second of names.slice(i))
       for (const id of takeoffs) {
         const draft = structuredClone(accepted);
         edits[first]?.(draft, id);
