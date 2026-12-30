@@ -17,9 +17,9 @@ import {
 
 const plain = (value) => JSON.parse(JSON.stringify(value));
 /** Nine million characters, mostly in sheet names, to keep the test quick. */
-function source() {
+function source(sheets = 9000) {
   const project = createProject('Large', 'job');
-  for (let i = 0; i < 9000; i++) {
+  for (let i = 0; i < sheets; i++) {
     const id = 'sheet-' + i;
     project.sheets[id] = {
       id,
@@ -270,3 +270,71 @@ test('one takeoff alone gives the same estimate as the whole project', async () 
     );
   }
 }, 60_000);
+
+test('a project that outgrows the room moves to the server with its drafts', async () => {
+  const world = rooms();
+  const live = room(world.env, owner, 'job');
+  const lines = textStream(projectLines(source(6500)), '\n');
+  unwrap(
+    await live.receive(lines, { id: 'job', name: 'Large' }, ['asset'], false),
+  );
+  const begin = async (name) =>
+    unwrap(
+      await live.start(agent, 'start-' + name, [
+        { agent: name, takeoffId: 'main', scope: name },
+      ]),
+    )[0].id;
+  const early = await begin('early');
+  const at = (workId) => ({ projectId: 'job', workId });
+  const draft = (workId) => workspace(world.env, agent, 'job', workId);
+  unwrap(
+    await draft(early).edit(agent, at(early), change(0, ...move('g3', 5))),
+  );
+  const rows = world.saved.get('org:job').rows;
+  const edit = async (...call) =>
+    unwrap(
+      await room(world.env, owner, 'job').edit(
+        owner,
+        change(rows.get('revision') ?? 0, ...call),
+      ),
+    );
+  // Long traces take it from about seven to nine million characters.
+  const points = Array.from({ length: 5000 }, (_, i) => ({
+    x: 10 + (i % 500) + 0.123456789,
+    y: 10 + (i % 700) + 0.123456789,
+  }));
+  for (let i = 0; i < 10; i++)
+    await edit('geometry.put', {
+      id: 'long-' + i,
+      name: 'Long',
+      sheetId: 'sheet-0',
+      kind: 'path',
+      points,
+    });
+  assert.equal(world.calls.length, 0, 'a small project needs no server');
+  while (rows.get('revision') < 70) await edit(...move('g1', 1));
+  await world.settle();
+  assert.equal(rows.get('large'), true);
+  assert.ok(world.calls.length > 0);
+  await edit('history.undo', {});
+
+  // The early draft started before the move, and the late one after it.
+  const late = await begin('late');
+  unwrap(await draft(late).edit(agent, at(late), change(0, ...move('g4', 5))));
+  world.evict();
+  world.server = new ProjectServer();
+  unwrap(
+    await draft(early).edit(agent, at(early), change(1, ...move('g3', 5))),
+  );
+  for (const [workId, revision] of [
+    [early, 2],
+    [late, 1],
+  ])
+    unwrap(
+      await draft(workId).submit(agent, at(workId), 's-' + workId, revision),
+    );
+  const model = await read(unwrap(await room(world.env, owner, 'job').model()));
+  assert.equal(model.geometries.g3.points[0].x, 20);
+  assert.equal(model.geometries.g4.points[0].x, 15);
+  assert.equal(model.geometries.g1.points[0].x, 10 + 59);
+});
