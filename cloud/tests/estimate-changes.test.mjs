@@ -243,6 +243,17 @@ async function begin(count, id = 'job') {
       head,
       prepare,
       check: (args, what) => check(prepare, head(), args, what),
+      review: async (revision, cloud = true) => {
+        const page = { limit: 150, offset: 0, cloud };
+        const reply = await head().review(
+          agent,
+          address,
+          revision,
+          undefined,
+          page,
+        );
+        return plain(unwrap(reply)).jobs[0];
+      },
       edit: async (revision, ...call) =>
         unwrap(await head().edit(agent, address, edit(revision, ...call))),
     };
@@ -312,6 +323,26 @@ test('drafts step from their live base, also after the live project moves on', a
     (await refer()).model,
   );
   await untouched.check();
+});
+
+test('a review reuses the calculation of an estimate, on its usual path', async () => {
+  await publish();
+  const [draft] = await begin(1);
+  await draft.edit(0, ...move('g3'));
+  unwrap(await live().edit(owner, edit(0, ...move('g1'))));
+  await checkLive();
+  const { ids } = renderer.models;
+  const job = await draft.review(1);
+  const { bytes } = await compute(world.env, agent, job, 'cloud');
+  assert.deepEqual(renderer.models.ids, ids, 'nothing new to calculate');
+  assert.deepEqual([renderer.whole, reserved], [2, 2]);
+  same(
+    JSON.parse(new TextDecoder().decode(bytes)),
+    plain(await calculate({ ...job.task, project: accepted(live()) })),
+  );
+  // Devices get the same job as before.
+  const { task } = await draft.review(1, false);
+  assert.equal('model' in task || 'cloud' in task, false);
 });
 
 test('one name never stands for two states', async () => {
@@ -774,8 +805,19 @@ for (const seed of [1, 2, 3])
           pick(Object.keys(accepted(live()).takeoffs)),
           i % 40 === 0,
         );
-      if (draft && i % 9 === 0)
+      if (draft && i % 9 === 0) {
         await compare(draft.check, 'main', i % 45 === 0);
+        const job = await draft.review(draftHead).catch(() => undefined);
+        if (job) {
+          done.review = (done.review ?? 0) + 1;
+          const { bytes } = await compute(world.env, agent, job, 'cloud');
+          same(
+            JSON.parse(new TextDecoder().decode(bytes)),
+            plain(await calculate(job.task)),
+            'review',
+          );
+        }
+      }
       if (i % 37 === 0) world.evict();
       if (i % 71 === 0) {
         renderer.models = new Models();
@@ -795,6 +837,7 @@ for (const seed of [1, 2, 3])
       'takeoff.copyItems',
       'history.undo',
       'history.redo',
+      'review',
     ];
     for (const name of needed)
       assert.ok(

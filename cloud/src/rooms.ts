@@ -70,6 +70,7 @@ import {
   checkWorkArea,
   requireWork,
   type Address,
+  type Quantities,
   type Submission,
   type Submitted,
   type Work,
@@ -839,7 +840,7 @@ export class ProjectRoom extends DurableObject<Env> {
   review(
     actor: Actor,
     proposal: Submission,
-    quantities?: { limit: number; offset: number },
+    quantities?: Quantities,
     recordPage?: { limit: number; offset: number },
   ) {
     return this.ledger.run(async () => {
@@ -1315,7 +1316,7 @@ export class WorkRoom extends DurableObject<Env> {
     address: Address,
     expectedRevision: number,
     expectedLiveRevision?: number,
-    quantities?: { limit: number; offset: number },
+    quantities?: Quantities,
     recordPage?: { limit: number; offset: number },
   ) {
     return this.ledger.run(async () => {
