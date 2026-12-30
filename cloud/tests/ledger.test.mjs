@@ -361,9 +361,13 @@ test('a draft that shares its base matches one with its own copy', async () => {
           ledger.snapshot(0),
           ledger.session.accepted,
         );
-        // The copy also saves its first revision and an activity log.
+        // The copy also saves its first revision and an activity log. Model
+        // names are random IDs, so they differ between any two drafts.
         const saved = [...draft.rows.rows]
-          .filter(([key]) => !/^(snapshot:0|baseRevision|audit:)/.test(key))
+          .filter(
+            ([key]) =>
+              !/^(snapshot:0|baseRevision|model-names$|audit:)/.test(key),
+          )
           .sort(([a], [b]) => (a < b ? -1 : 1));
         return JSON.stringify([proposal, saved]);
       }),
