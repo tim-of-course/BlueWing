@@ -184,9 +184,21 @@ export interface PullRequest {
   workId: string;
   revision: number;
 }
-/** An estimate whose project the renderer already has. The model names the
- * exact takeoff and project content, so it can never match anything else. */
-export type ModelReference = ReuseRequest['job'] & { model: string };
+/** An estimate whose project the renderer already has, or can reach. The model
+ * names one exact saved state, so it can never match anything else. */
+export type ModelReference = ReuseRequest['job'] & {
+  model: string;
+  from?: ModelSteps;
+};
+/** How a renderer reaches a saved state from one it may still hold. */
+export interface ModelSteps {
+  /** Earlier states of this project or draft, newest first. */
+  held: { model: string; revision: number }[];
+  /** Saved edits after the oldest of them. */
+  changes: WireChange[];
+  /** The state to load when none is held: this one, or a draft's live base. */
+  load: { model: string; revision: number; workId?: string };
+}
 export function reuseModel(
   request: ReuseRequest,
   project: Project,

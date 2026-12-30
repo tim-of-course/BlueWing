@@ -9,7 +9,6 @@ import {
   prepare,
   initialPlan,
 } from '../src/queries.ts';
-import { Pool } from '../renderer/src/pool.ts';
 
 // Count the actual KV writes. The integration test in wake.mjs also checks
 // the same handoff through Wrangler, across restart and draft cleanup.
@@ -93,7 +92,7 @@ test('one immutable project export serves a burst, then supports a cold pinned d
   rows.interrupt = false;
   rows.writes = 0;
   assert.equal(unwrap(await rename(draft, 0, 'third')).revision, 1);
-  assert.equal(rows.writes, 4); // base, change, revision and receipt
+  assert.equal(rows.writes, 5); // base, change, revision, names and receipt
   assert.equal(rows.rows.get('baseRevision'), 1);
   assert.equal(rows.rows.has('snapshot:0'), false);
   const cold = new Ledger(rows, true);
@@ -107,7 +106,7 @@ test('one immutable project export serves a burst, then supports a cold pinned d
   assert.equal(cold.snapshot(0).name, 'first');
   assert.equal(cold.snapshot(0).revision, 0);
   assert.equal(unwrap(await rename(cold, 0, 'third')).replayed, true);
-  assert.equal(rows.writes, 4);
+  assert.equal(rows.writes, 5);
   assert.equal(parent.session.projectName, 'second');
   assert.equal(parent.recent(0).length, 2);
 });
@@ -295,47 +294,37 @@ test('live readers, regions and overlays stay on one takeoff and revision', asyn
   assert.equal(Object.isFrozen(draftView.geometries.wall.points), true);
 });
 
-test('later cloud pages name only the exact project the renderer was sent', async () => {
-  const project = createProject('Large');
-  project.sheets.sheet = {
-    id: 'sheet',
-    name: 'x'.repeat(200_000),
-    assetId: 'asset',
-    pageIndex: 0,
-    width: 100,
-    height: 100,
-  };
+test('a cloud estimate names its revision and the edits since earlier ones', async () => {
+  const ledger = new Ledger(store(), true);
+  ledger.initialize({ ...createProject('One'), notes: 'x'.repeat(200_000) });
   const args = { kind: 'calculate', name: 'pieces', compute: 'cloud' };
-  const open = (name) => {
-    const ledger = new Ledger(store(), true);
-    ledger.initialize({ ...project, name });
-    return ledger;
-  };
-  const send = (ledger) => {
-    const pool = new Pool(0);
-    const [job] = prepare(ledger, args);
-    void pool.run('model', 0, structuredClone(job.task));
-    return pool.queue[0].task.model;
-  };
-  const ledger = open('One');
-  assert.equal(await estimateReference(ledger, args), undefined);
-  const sent = send(ledger);
-  const next = await estimateReference(ledger, { ...args, offset: 50 });
-  assert.equal(next.model, sent);
-  assert.equal(next.task.offset, 50);
-  assert.equal('project' in next.task, false);
-  for (const other of [{ compute: undefined }, { name: 'preview' }])
-    assert.equal(
-      await estimateReference(ledger, { ...args, ...other }),
-      undefined,
-    );
-  // Another draft at the same revision, then an edit to this one.
-  const draft = open('Two');
-  send(draft);
-  assert.notEqual((await estimateReference(draft, args)).model, sent);
-  unwrap(await rename(ledger, 0, 'Changed'));
-  assert.equal(await estimateReference(ledger, args), undefined);
-  assert.notEqual(send(ledger), sent);
+  const first = estimateReference(ledger, args);
+  assert.deepEqual(first.from.held, []);
+  assert.equal(first.from.load.model, first.model);
+  const later = estimateReference(ledger, { ...args, offset: 50 });
+  assert.equal(later.model, first.model);
+  assert.equal(later.task.offset, 50);
+  assert.equal('project' in later.task, false);
+  assert.equal(
+    estimateReference(ledger, { ...args, compute: undefined }),
+    undefined,
+  );
+  for (let i = 0; i < 20; i++) unwrap(await rename(ledger, i, 'name-' + i));
+  const { model, from } = estimateReference(ledger, args);
+  // Sixteen names are kept, and the first of them is the furthest start.
+  assert.equal(from.held.at(-1).revision, 5);
+  assert.ok(from.changes.length <= 16);
+  assert.equal(from.held[0].revision, 19);
+  assert.equal(ledger.kv.get('model-names').length, 16);
+  assert.equal(new Ledger(ledger.storage, true).modelName(20), model);
+  // One large edit stays in the first estimate after it, not in later ones.
+  const large = 'y'.repeat(90_000);
+  const note = { name: 'notes.write', payload: { markdown: large } };
+  const edit = { ...note, expectedRevision: 20, operationId: 'large' };
+  unwrap(await ledger.run(() => ledger.edit(actor, edit)));
+  assert.equal(estimateReference(ledger, args).from.changes.length, 1);
+  unwrap(await rename(ledger, 21, 'after'));
+  assert.equal(estimateReference(ledger, args).from.changes.length, 1);
 });
 
 /** Fail on the reads that only a full project load needs. */

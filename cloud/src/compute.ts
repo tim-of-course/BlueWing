@@ -4,8 +4,11 @@ import {
   type ComputeTask,
   type Job,
   type ModelReference,
+  type ModelSteps,
   type ModelUpdate,
 } from '../../src/cloud/jobs';
+import { advance, readProject } from '../../src/cloud/ownership-delta';
+import { readLines } from '../../src/cloud/project-stream';
 import { cacheable, renderIdentity } from '../../src/cloud/pdf-task';
 import { validJpeg } from '../../src/cloud/jpeg';
 import { readModelImage } from '../../src/cloud/model-packet';
@@ -22,12 +25,13 @@ import {
   requireThat,
   type Actor,
 } from './common';
-import { room, type Env } from './env';
+import { room, workspace, type Env } from './env';
 import { attempt, unwrap, type Outcome } from './ledger';
 
 import { directoryKey, pagesKey } from './pdf-index';
 import { reserve } from './allowance';
 import { engine } from './remote';
+type Steps = ModelReference & { from: ModelSteps };
 const engineVersion = 'pdfium-3';
 // Page text saved by earlier renderers does not say if a search can use it.
 const textVersion = engineVersion + '-searchable';
@@ -77,6 +81,8 @@ export interface Computed {
   bytes: ArrayBuffer;
 }
 interface RenderInput {
+  /** The caller already counted this job. */
+  charged?: true;
   orgId: string;
   characters: number;
   key: string;
@@ -219,17 +225,22 @@ export async function tryUpdate(
     .catch(() => null);
   if (reply && valid(reply.bytes, update.task)) return reply;
 }
-/** Ask only a running renderer that still has this calculation. Every other
- * outcome returns nothing, and the caller sends the project as usual. */
+/** Calculate from a state the renderer holds or can reach. Nothing is returned
+ * if it cannot, and the caller sends the project as usual. */
 export async function tryReference(
   env: Env,
   actor: Actor,
   job: ModelReference,
 ) {
-  if (actor.noCloudJobs !== 0) return;
+  if (job.from) requireCloud(actor);
+  else if (actor.noCloudJobs !== 0) return;
   const { host } = await preferred(env, actor.orgId);
-  const reply = await host.reuse(actor.orgId, job).catch(() => undefined);
-  return reply?.ok ? reply.value : undefined;
+  // The recursive RPC type drops a failure with unknown details.
+  const reply = (await host.reuse(actor.orgId, job).catch(() => undefined)) as
+    Outcome<Computed> | undefined;
+  if (reply?.ok) return reply.value;
+  // It was charged and answered. Repeating it would cost another job.
+  if (reply && job.from && reply.status !== 404) unwrap(reply);
 }
 /** Calculate from a project that stays on the project server. A device that
  * already has the exact revision goes first. Nothing is returned if the server
@@ -503,11 +514,12 @@ export class RenderHost extends DurableObject<Env> {
     source,
     task,
     orgId,
+    charged,
   }: RenderInput): Promise<Computed> {
     const [size, assetKey] = await Promise.all([
       source ? this.sizeOf(source) : 0,
       source ? hash(source) : 'model',
-      reserve(this.env, orgId),
+      charged ? undefined : reserve(this.env, orgId),
     ]);
     requireThat(size !== undefined, 404, 'PDF no longer available');
     const socket = await this.openRenderer();
@@ -650,6 +662,14 @@ export class RenderHost extends DurableObject<Env> {
   private opening: Promise<void> | undefined;
   /** Relay to the project server. The room asking has checked access. */
   override async fetch(request: Request) {
+    await this.ready();
+    return this.send(new URL(request.url).pathname, {
+      method: 'POST',
+      body: request.body,
+      signal: request.signal,
+    });
+  }
+  private async ready() {
     const running = this.ctx.container?.running;
     await this.start();
     if (!running) this.opening = undefined;
@@ -661,11 +681,6 @@ export class RenderHost extends DurableObject<Env> {
       this.opening = undefined;
       throw error;
     }
-    return this.send(new URL(request.url).pathname, {
-      method: 'POST',
-      body: request.body,
-      signal: request.signal,
-    });
   }
   private async waitUntilReady() {
     for (let i = 0; i < 60; i++) {
@@ -674,11 +689,11 @@ export class RenderHost extends DurableObject<Env> {
         await reply.body?.cancel();
         if (reply.ok) return;
       } catch (error) {
-        if (i === 59) console.warn('Project server', diagnostic(error));
+        if (i === 59) console.warn('Renderer', diagnostic(error));
       }
       await new Promise((resolve) => setTimeout(resolve, 500));
     }
-    throw new Problem(503, 'The project server is starting. Retry shortly.');
+    throw new Problem(503, 'The renderer is starting. Retry shortly.');
   }
   private async ask(orgId: string, { task, model, large }: ModelReference) {
     const container = this.ctx.container;
@@ -727,8 +742,121 @@ export class RenderHost extends DurableObject<Env> {
     );
     await reserve(this.env, orgId);
   }
+  /** Named states on their way to the renderer, shared by everyone waiting. */
+  private loading = new Map<string, Promise<void>>();
+  private lines(orgId: string, projectId: string, { load }: ModelSteps) {
+    const { workId, revision, model } = load;
+    const home = workId
+      ? workspace(this.env, { orgId }, projectId, workId)
+      : room(this.env, { orgId }, projectId);
+    return home.namedModel(revision, model).then((reply) => unwrap(reply));
+  }
+  private load(orgId: string, projectId: string, from: ModelSteps) {
+    const { model } = from.load;
+    const prior = this.loading.get(model);
+    if (prior) return prior;
+    const sending = (async () => {
+      const response = await this.send('/hold', {
+        method: 'POST',
+        headers: { 'x-bluewing-model': model },
+        body: await this.lines(orgId, projectId, from),
+        signal: AbortSignal.timeout(60_000),
+      });
+      await response.body?.cancel();
+      requireThat(response.ok, 503, 'Renderer is busy. Retry shortly.');
+    })();
+    this.loading.set(model, sending);
+    // A miss reported just before it arrived must not send it again.
+    const forget = () => this.loading.delete(model);
+    sending.then(() => setTimeout(forget, 1000), forget);
+    return sending;
+  }
+  private whole: Promise<unknown> = Promise.resolve();
+  /** Send the whole project the ordinary way, to a renderer that predates
+   * names or could not follow the edits. One at a time, to bound memory. */
+  private sendWhole(orgId: string, { from, model, ...job }: Steps) {
+    const { revision, projectId } = job;
+    const result = this.whole.then(async () => {
+      const project = await readProject(
+        readLines(await this.lines(orgId, projectId, from)),
+      );
+      // A draft counts its edits from its live base.
+      if (from.load.model !== model) project.revision = 0;
+      const task = { ...job.task, project: advance(project, from.changes) };
+      requireThat(task.project.revision === revision, 409, 'Wrong revision');
+      const input = { key: 'model', source: null, task, orgId, characters: 0 };
+      return this.run({ ...input, charged: true });
+    });
+    this.whole = result.catch(() => {});
+    return result;
+  }
+  /** Calculate a named state, charged once however the renderer gets it. */
+  private async named(orgId: string, job: Steps, body: string) {
+    const { model, task, from, projectId } = job;
+    // Before any work, as for a project sent whole.
+    await this.meter(orgId);
+    await this.ready();
+    const states = [model, ...from.held.map((state) => state.model)];
+    const coming = states.find((name) => this.loading.has(name));
+    if (coming) await this.loading.get(coming)?.catch(() => {});
+    for (let attempts = 0; attempts < 2; attempts++) {
+      // This runs the calculation, so it waits as long as run() would.
+      const signal = AbortSignal.timeout(90_000);
+      const request = { method: 'POST', body, signal };
+      const response = await this.send('/model', request).catch(() => null);
+      requireThat(!signal.aborted, 503, 'Renderer is busy. Retry shortly.');
+      if (!response) break;
+      const bytes = await response.arrayBuffer();
+      requireThat(
+        response.status !== 429,
+        429,
+        'Renderer is busy. Retry shortly.',
+      );
+      // An older renderer never answers with this name.
+      if (response.headers.get('x-bluewing-model') !== model) break;
+      requireThat(
+        response.status !== 422,
+        422,
+        new TextDecoder().decode(bytes),
+      );
+      if (response.ok) {
+        requireThat(
+          valid(bytes, task),
+          502,
+          'Renderer returned invalid output',
+        );
+        return { source: 'cloud' as const, bytes };
+      }
+      if (!attempts) await this.load(orgId, projectId, from).catch(() => {});
+    }
+    return this.sendWhole(orgId, job);
+  }
+  // Apart from renders, so a burst of estimates cannot refuse a crop.
+  private estimates = new Map<string, Promise<Computed>>();
+  private reach(orgId: string, job: Steps) {
+    const key = job.model + JSON.stringify(job.task);
+    const prior = this.estimates.get(key);
+    if (prior) return prior;
+    const { model, task, from } = job;
+    const body = JSON.stringify({ ...task, model, from });
+    requireThat(
+      // The renderer queues 48. A review can carry a large patch.
+      this.estimates.size < 48 &&
+        this.queuedCharacters + body.length <= 12_000_000,
+      429,
+      'Renderer queue is full. Retry shortly.',
+    );
+    this.queuedCharacters += body.length;
+    const result = this.named(orgId, job, body).finally(() => {
+      this.queuedCharacters -= body.length;
+      this.estimates.delete(key);
+    });
+    this.estimates.set(key, result);
+    return result;
+  }
   reuse(orgId: string, job: ModelReference): Promise<Outcome<Computed>> {
     return attempt(() => {
+      if (job.from) return this.reach(orgId, { ...job, from: job.from });
       const key = job.model + JSON.stringify(job.task);
       const prior = this.inflight.get(key);
       if (prior) return prior;

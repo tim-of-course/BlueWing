@@ -508,21 +508,18 @@ export function initialPlan(ledger: Ledger, work: Work, args: Fields) {
   return jobs;
 }
 
-/** Page through an estimate the renderer may still have open. */
-export async function estimateReference(
+/** Name the project for the renderer, which usually needs only the edits since
+ * its last estimate. */
+export function estimateReference(
   ledger: Ledger,
   args: Fields,
-): Promise<ModelReference | undefined> {
-  if (
-    args.kind !== 'calculate' ||
-    args.compute !== 'cloud' ||
-    args.name === 'preview' ||
-    args.name === 'construction.render'
-  )
-    return;
+  workId?: string,
+  base?: { model: string; revision: number },
+): ModelReference | undefined {
+  if (args.kind !== 'calculate' || args.compute !== 'cloud') return;
   const job = modelRequest(ledger.session, args);
-  const model = await ledger.estimateModel(job.revision, job.takeoffId);
-  return model ? { ...job, model } : undefined;
+  const { model, from } = ledger.modelSteps(workId, base);
+  return { ...job, model, from };
 }
 
 /** Resolve the whole batch against one observation. Renders can outlive a later commit. */
@@ -607,8 +604,6 @@ export function prepare(
       }
     }
     if (ledger.server) return { reference: ledger.server.pin(job) };
-    if (args.compute === 'cloud')
-      ledger.sentEstimate(job.revision, job.takeoffId);
     return [{ ...job, task: { ...job.task, project: session.project } }];
   }
   if (args.kind === 'search') {

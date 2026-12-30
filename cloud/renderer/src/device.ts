@@ -2,9 +2,8 @@ import process from 'node:process';
 import { readFileSync } from 'node:fs';
 import { WebSocket } from 'ws';
 import { cacheable, renderIdentity } from '../../../src/cloud/pdf-task';
-import { addLine, readLines } from '../../../src/cloud/project-stream';
-import { catchUp, type WireChange } from '../../../src/cloud/ownership-delta';
-import type { Project } from '../../../src/core/types';
+import { readLines } from '../../../src/cloud/project-stream';
+import { readProject } from '../../../src/cloud/ownership-delta';
 import { heartbeat } from '../../../src/cloud/heartbeat';
 import {
   reuseModel,
@@ -222,15 +221,7 @@ async function pull(workId: string) {
     { headers, redirect: 'error', signal: AbortSignal.timeout(120_000) },
   );
   if (!response.ok || !response.body) throw new Error('Project unavailable');
-  const project: Record<string, unknown> = {};
-  const edits: WireChange[] = [];
-  for await (const line of readLines(response.body)) {
-    const value = JSON.parse(line) as object;
-    if (Array.isArray(value)) edits.push(...(value as WireChange[]));
-    else addLine(project, value);
-  }
-  const model = project as unknown as Project;
-  catchUp(model, edits);
+  const model = await readProject(readLines(response.body));
   models.remember(workId, model);
   console.log('Project ready at revision', model.revision);
 }

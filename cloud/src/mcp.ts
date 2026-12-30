@@ -406,7 +406,7 @@ function createServer(
           ? await computeReference(env, actor, reference, args.compute)
           : await tryReference(env, actor, reference);
         requireThat(
-          reply || !reference.large || (reuse && !review),
+          reply || (reuse && !review),
           503,
           'This project was just reopened. Retry the request.',
         );
@@ -1363,7 +1363,9 @@ function createServer(
           address,
           integer(args.expectedRevision, 'expectedRevision'),
           args.expectedLiveRevision as number | undefined,
-          args.quantities ? page : undefined,
+          args.quantities
+            ? { ...page, cloud: args.compute === 'cloud' }
+            : undefined,
           args.quantities ? undefined : page,
         ),
       );
