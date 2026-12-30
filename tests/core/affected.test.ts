@@ -31,17 +31,22 @@ import { command, random, sample } from './affected-model';
 const seeds = Number(process.env.AFFECTED_SEEDS ?? 4);
 const first = Number(process.env.AFFECTED_FIRST ?? 1);
 const steps = Number(process.env.AFFECTED_STEPS ?? 120);
-// Groups in each takeoff.
+// Groups in each takeoff. The sample needs 3 to be a valid project.
 const size = Number(process.env.AFFECTED_SIZE ?? 7);
 const text = (session: ProjectSession) => JSON.stringify(session.accepted);
 let serial = 0;
 async function outcome(run: () => unknown, ids: number) {
-  // Copies make IDs, which must be the same on both sides.
+  // Copies make IDs and marks take the time: the same on both sides.
   serial = ids;
   const made = mock.method(
     crypto,
     'randomUUID',
     () => `00000000-0000-4000-8000-${String(serial++).padStart(12, '0')}`,
+  );
+  const clock = mock.method(
+    Date.prototype,
+    'toISOString',
+    () => '2026-01-01T00:00:00.000Z',
   );
   try {
     return JSON.stringify(await run());
@@ -51,6 +56,7 @@ async function outcome(run: () => unknown, ids: number) {
     return JSON.stringify({ name, message, conflicts });
   } finally {
     made.mock.restore();
+    clock.mock.restore();
   }
 }
 interface Pair {
