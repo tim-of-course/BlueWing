@@ -471,7 +471,7 @@ export class RenderHost extends DurableObject<Env> {
           enableInternet: false,
         });
       }
-      await container.setInactivityTimeout(this.isEngine ? 600_000 : 60_000);
+      await container.setInactivityTimeout(this.isEngine ? 600_000 : 180_000);
     }
   }
   private send(path: string, request: RequestInit) {
