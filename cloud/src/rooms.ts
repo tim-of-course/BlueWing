@@ -74,6 +74,7 @@ import {
   type Submitted,
   type Work,
 } from './work';
+import { WriteChecks } from './write-checks';
 
 /** Run one read or check. A large project runs it on the project server. */
 async function call<N extends Exclude<OperationName, 'edit' | 'merge'>>(
@@ -151,6 +152,7 @@ export class ProjectRoom extends DurableObject<Env> {
       ? project
       : this.ledger.session.observation.projectId;
   }
+  private writes = new WriteChecks(this.env, this.ledger, () => this.projectId);
   private devices = new Devices(this.ctx, this.env);
   private lastContact = new Map<string, number>();
   private watchers = new Set<{
@@ -301,10 +303,8 @@ export class ProjectRoom extends DurableObject<Env> {
     });
   }
   send(actor: Actor, operationId: string, input: Fields) {
-    return this.ledger.run(async () => {
+    const save = async () => {
       const projectId = this.projectId;
-      if (actor.kind !== 'session')
-        await checkWriter(this.env, actor, projectId, 'draft');
       const message = await append(
         this.ledger,
         actor,
@@ -315,7 +315,13 @@ export class ProjectRoom extends DurableObject<Env> {
       );
       this.privateNotice(actor, 'message', 'messages.send');
       return message;
-    });
+    };
+    return actor.kind === 'session'
+      ? this.ledger.run(save)
+      : this.writes.run(actor, async (check) => {
+          await check('draft');
+          return save();
+        });
   }
 
   private checkPause(actor: Actor) {
@@ -672,10 +678,10 @@ export class ProjectRoom extends DurableObject<Env> {
     );
   }
   edit(actor: Actor, edit: Edit) {
-    return this.ledger.run(async () => {
+    return this.writes.run(actor, async (check) => {
       this.checkPause(actor);
       const projectId = this.projectId;
-      await checkWriter(this.env, actor, projectId);
+      await check();
       const reply = this.ledger.remote
         ? await this.editRemote(actor, projectId, edit)
         : await this.ledger.edit(actor, edit, (entry) =>
@@ -720,10 +726,9 @@ export class ProjectRoom extends DurableObject<Env> {
     queue?: string,
     expectedRevision?: number,
   ) {
-    return this.ledger.run(async () => {
+    return this.writes.run(actor, async (check) => {
       this.checkPause(actor);
-      const projectId = this.projectId;
-      await checkWriter(this.env, actor, projectId, 'draft');
+      await check('draft');
       const op = await operation(actor, operationId, {
         start: plan,
         queue,
@@ -780,9 +785,9 @@ export class ProjectRoom extends DurableObject<Env> {
     handoff?: string,
     finish?: { op: Operation; saved: Finished },
   ) {
-    return this.ledger.run(async () => {
+    return this.writes.run(actor, async (check) => {
       this.checkPause(actor);
-      await checkWriter(this.env, actor, this.projectId, 'draft');
+      await check('draft');
       const op =
         finish?.op ?? (await operation(actor, operationId, { next: input }));
       const { value, changed } = pull(
@@ -857,10 +862,10 @@ export class ProjectRoom extends DurableObject<Env> {
     });
   }
   merge(actor: Actor, proposal: Submission, assignment?: number) {
-    return this.ledger.run(async () => {
+    return this.writes.run(actor, async (check) => {
       this.checkPause(actor);
-      const { projectId, workId } = proposal.address;
-      await checkWriter(this.env, actor, projectId);
+      const { workId } = proposal.address;
+      await check();
       const op = await operation(actor, proposal.operationId, {
         submit: workId,
         revision: proposal.revision,
@@ -906,10 +911,9 @@ export class ProjectRoom extends DurableObject<Env> {
     expectedRevision?: number,
     assignment?: number,
   ) {
-    return this.ledger.run(async () => {
+    return this.writes.run(actor, async (check) => {
       this.checkPause(actor);
-      const projectId = this.projectId;
-      await checkWriter(this.env, actor, projectId);
+      await check();
       const op = await operation(actor, operationId, {
         discard: workId,
         expectedRevision,

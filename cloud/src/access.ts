@@ -201,7 +201,8 @@ export async function checkProject(
   requireThat(result, 404, 'Project not found');
   return result;
 }
-/** Recheck inside the mutation queue. A request may have waited behind other writers. */
+/** Check again before a write. It may have waited behind other writers. Live
+ * project writes share this through WriteChecks. */
 export async function checkWriter(
   env: Env,
   actor: Actor,
