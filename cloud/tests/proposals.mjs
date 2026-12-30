@@ -193,11 +193,48 @@ try {
   await owner.api(url(duplicate.id) + '/discard', 'POST', decision(1, 4));
   await owner.api(url(duplicate.id), 'GET', undefined, 404);
   assert.equal((await owner.api(box)).length, 2);
+  // Both were reviewed at one live revision. The first merge changes it, and
+  // the second still applies because nothing its check covers has changed.
+  const { work: pair } = await command('work_start', {
+    operationId: uuid(),
+    agents: [task('Left'), task('Right')],
+  });
+  const reviews = await Promise.all(
+    pair.map(async ({ workId }, i) => {
+      await command('work_edit', change(workId, 0, 60 + i * 5));
+      return call(lead, 'work_review', {
+        projectId,
+        workId,
+        expectedRevision: 1,
+      });
+    }),
+  );
+  const submissions = reviews.map(({ workId, check }) => ({
+    workId,
+    check,
+    expectedRevision: 1,
+    operationId: uuid(),
+  }));
+  const submit = (items) =>
+    call(lead, 'work_submit', {
+      projectId,
+      parallel: true,
+      submissions: items,
+    });
+  const refusals = await submit([
+    { ...submissions[0], check: reviews[1].check, operationId: uuid() },
+    { ...submissions[1], expectedLiveRevision: 3, operationId: uuid() },
+  ]);
+  assert.match(refusals.reports[0].message, /check no longer matches/);
+  assert.match(refusals.reports[1].message, /live project changed/);
+  const both = await submit(submissions);
+  assert.deepEqual(both.reports.map((r) => r.value?.revision).sort(), [5, 6]);
+  assert.deepEqual(await submit(submissions), both);
   await command('wingman_send', {
     operationId: uuid(),
     text: 'My proposal is ready for review.',
   });
-  assert.equal((await owner.api(path)).revision, 4);
+  assert.equal((await owner.api(path)).revision, 6);
   // A proposal connection cannot discard drafts. One runaway grid should
   // still leave room for an editor to allocate an entire batch.
   const batch = (start, size) => ({
@@ -225,7 +262,7 @@ try {
   await owner.api(url(filled.work[0].id) + '/discard', 'POST', decision(0, 4));
   assert.equal((await command('work_start', batch(98, 1))).work.length, 1);
   console.log(
-    'Proposal-only MCP, isolated queues and draft ownership, stale review rejection, warning check, approval replay, discard and reserved editor slots passed.',
+    'Proposal-only MCP, isolated queues and draft ownership, stale review rejection, warning check, checked batch, approval replay, discard and reserved editor slots passed.',
   );
 } finally {
   await Promise.all([agent.close(), lead.close()]);
