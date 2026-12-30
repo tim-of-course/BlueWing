@@ -14,6 +14,7 @@ import {
   type Probe,
   type LineIndex,
   type LineMatches,
+  type Native,
 } from './vector-lines';
 import {
   pdfTitleBlockBounds,
@@ -28,7 +29,7 @@ import {
 export const PDFIUM_VERSION = 'embedpdf-3.0.0-next.15';
 type Check = () => void;
 type Wait = (pending: Promise<void>) => Promise<void>;
-interface Heap {
+interface Heap extends Partial<Native> {
   readonly HEAPU8: Uint8Array;
 }
 const heapLimit = 256 * 1024 * 1024;
@@ -518,8 +519,7 @@ export class PdfiumDocument {
       prior && !probe.includeText
         ? { index: prior, labels: undefined }
         : await this.withPage(sheet.pageIndex, check, (entry) => {
-            const index =
-              prior ?? indexLines(this.runtime, entry.page, sheet, check);
+            const index = prior ?? indexLines(this, entry.page, sheet, check);
             if (!probe.includeText) return { index };
             const { text, truncated } = this.readText(
               entry,
