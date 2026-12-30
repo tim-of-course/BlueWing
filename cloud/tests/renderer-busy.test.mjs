@@ -155,7 +155,11 @@ function hosts(limit = 600) {
         }),
       }),
     },
-    FILES: { get: () => Promise.resolve(null), put: () => Promise.resolve() },
+    FILES: {
+      get: () => Promise.resolve(null),
+      put: () => Promise.resolve(),
+      head: () => Promise.resolve({ size: 1 }),
+    },
     PROJECTS: { getByName: () => ({ device: () => Promise.resolve(null) }) },
     RENDER: {
       getByName(name) {
@@ -168,6 +172,7 @@ function hosts(limit = 600) {
       },
     },
   };
+  const answer = new TextEncoder().encode('{"text":"","truncated":false}');
   globalThis.fetch = () => {
     const on = {};
     return Promise.resolve({
@@ -179,8 +184,7 @@ function hosts(limit = 600) {
           const { task } = JSON.parse(text);
           open.push({
             task,
-            finish: () =>
-              on.message({ data: new TextEncoder().encode('{}').buffer }),
+            finish: () => on.message({ data: answer.buffer }),
           });
         },
       },
@@ -217,56 +221,145 @@ async function drain({ open }) {
   }
   return count;
 }
+/** What a tool call does for one calculation. A refusal lasts for a moment, so
+ * every test uses its own organization. */
+const asks = (cloud, orgId) => (takeoffId) =>
+  compute(
+    cloud.env,
+    { ...agent, orgId },
+    { projectId: 'job', task: { kind: 'calculate', takeoffId, project: {} } },
+    'cloud',
+  );
 
-test('identical cold requests use one token, and 601 different ones are refused at the limit', async () => {
+test('jobs that join another and saved results are free', async () => {
   const cloud = hosts();
-  const job = (takeoffId) => ({
-    projectId: 'job',
-    task: { kind: 'calculate', takeoffId, project: {} },
-  });
-  const actor = { ...agent, orgId: 'sweep' };
-  const ask = (name) => compute(cloud.env, actor, job(name), 'cloud');
+  const ask = asks(cloud, 'joins');
   const same = Array.from({ length: 12 }, () => ask('same'));
   assert.equal(await drain(cloud), 1);
   for (const { source } of await Promise.all(same))
     assert.equal(source, 'cloud');
   assert.deepEqual(cloud.used, { tokens: 1, jobs: 1 });
-  for (let i = 1; i < 600; i += 16) {
-    const batch = Array.from({ length: Math.min(16, 600 - i) }, (_, n) =>
-      ask(String(i + n)),
+
+  const sheet = { id: 's', assetId: 'a', pageIndex: 0, width: 9, height: 9 };
+  const bounds = { x: 1, y: 1, width: 2, height: 2 };
+  const task = { kind: 'text', mode: 'plan', sheet, bounds };
+  const read = () =>
+    compute(
+      cloud.env,
+      { ...agent, orgId: 'joins' },
+      { projectId: 'job', task },
+      'cloud',
     );
-    await drain(cloud);
-    await Promise.all(batch);
-  }
-  assert.deepEqual(cloud.used, { tokens: 600, jobs: 600 });
-  // Everyone who joined the refused job learns why. It costs no allowance.
-  const refused = await Promise.allSettled([ask('last'), ask('last')]);
-  for (const { reason } of refused) {
-    assert.equal(reason.status, 429);
-    assert.match(reason.message, /Wait a minute/);
-  }
-  assert.deepEqual(cloud.used, { tokens: 601, jobs: 600 });
-  await assert.rejects(
-    compute(cloud.env, { ...actor, noCloudJobs: 1 }, job('own'), 'cloud'),
-    { status: 403 },
+  const first = read();
+  await drain(cloud);
+  assert.equal((await first).source, 'cloud');
+  // The host still has this one. Later it comes from storage.
+  assert.equal((await read()).source, 'cache');
+  cloud.env.FILES.get = () =>
+    Promise.resolve({ arrayBuffer: () => Promise.resolve(new ArrayBuffer(1)) });
+  assert.equal((await read()).source, 'cache');
+  assert.deepEqual(cloud.used, { tokens: 2, jobs: 2 });
+});
+
+test('the limit is exact for simultaneous jobs, and a refused job still uses it', async () => {
+  const cloud = hosts();
+  const jobs = Array.from({ length: 700 }, (_, i) =>
+    cloud.host.admit(input(String(i), { patience: 0 }), 1),
   );
-  assert.equal(cloud.used.tokens, 601);
+  assert.equal(await drain(cloud), 32);
+  const count = { rendered: 0, full: 0, limited: 0 };
+  for (const reply of await Promise.all(jobs)) {
+    if (reply.ok) count.rendered++;
+    else {
+      assert.equal(reply.status, 429);
+      if (/queue is full/.test(reply.message)) count.full++;
+      if (/Wait a minute/.test(reply.message)) count.limited++;
+    }
+  }
+  assert.deepEqual(count, { rendered: 32, full: 568, limited: 100 });
+  assert.deepEqual(cloud.used, { tokens: 700, jobs: 32 });
+  const other = hosts();
+  const large = input('large', { characters: 12_000_001 });
+  assert.equal((await other.host.admit(large, 1)).status, 429);
+  assert.deepEqual(other.used, { tokens: 1, jobs: 0 });
 });
 
 test('a job sent to the other host is counted once', async () => {
   const cloud = hosts();
   const jobs = Array.from({ length: 20 }, (_, i) =>
-    cloud.host.render(input(String(i)), 1),
+    cloud.host.admit(input(String(i)), 1),
   );
   assert.equal(await drain(cloud), 20);
   for (const reply of await Promise.all(jobs)) assert.ok(reply.ok);
   assert.deepEqual(cloud.used, { tokens: 20, jobs: 20 });
 });
 
+test('over the limit, everyone who joined hears why and repeats do not reach the host', async () => {
+  const cloud = hosts(0);
+  let calls = 0;
+  for (const name of ['render-0', 'render-1']) {
+    const host = cloud.env.RENDER.getByName(name);
+    const { admit } = host;
+    host.admit = (...args) => {
+      calls++;
+      return admit.apply(host, args);
+    };
+  }
+  const ask = asks(cloud, 'eager');
+  const refused = { status: 429, message: /Wait a minute/ };
+  await Promise.all([1, 2].map(() => assert.rejects(ask('same'), refused)));
+  assert.equal(calls, 2);
+  assert.equal(cloud.used.tokens, 1);
+  for (let i = 0; i < 20; i++) await assert.rejects(ask(String(i)), refused);
+  assert.equal(calls, 2);
+  await assert.rejects(asks(cloud, 'second')('same'), refused);
+  assert.equal(calls, 3);
+  assert.equal(cloud.used.jobs, 0);
+});
+
+test('a Worker and a host from either side of a deploy count a job once', async () => {
+  // A Worker from before admit has charged the job, and calls render.
+  const after = hosts();
+  const reply = after.host.render(input('old Worker'), 1);
+  await drain(after);
+  assert.ok((await reply).ok);
+  assert.deepEqual(after.used, { tokens: 0, jobs: 1 });
+
+  const before = hosts(1);
+  let renders = 0;
+  for (const name of ['render-0', 'render-1']) {
+    const host = before.env.RENDER.getByName(name);
+    const { render } = host;
+    host.admit = () =>
+      Promise.reject(
+        new TypeError(
+          'The RPC receiver does not implement the method "admit".',
+        ),
+      );
+    host.render = (...args) => {
+      renders++;
+      return render.apply(host, args);
+    };
+  }
+  const ask = asks(before, 'deploy');
+  const first = ask('new Worker');
+  await drain(before);
+  assert.equal((await first).source, 'cloud');
+  assert.deepEqual(before.used, { tokens: 1, jobs: 1 });
+  await assert.rejects(ask('over'), { status: 429 });
+  assert.deepEqual(before.used, { tokens: 2, jobs: 1 });
+  // Any other failure may have started the job. It is not repeated.
+  for (const name of ['render-0', 'render-1'])
+    before.env.RENDER.getByName(name).admit = () =>
+      Promise.reject(new Error('The object was reset'));
+  await assert.rejects(ask('lost'), /reset/);
+  assert.equal(renders, 1);
+});
+
 /** Fill every place on host 0: 16 of its own and 16 on the other host. */
 async function fill(cloud, more) {
   const jobs = Array.from({ length: 32 }, (_, i) =>
-    cloud.host.render(input('first ' + i, more), 1),
+    cloud.host.admit(input('first ' + i, more), 1),
   );
   await settle();
   assert.equal(cloud.open.length, 32);
@@ -283,7 +376,7 @@ test('a burst waits in order for a place, and repeats join a waiting job', async
   const jobs = await fill(cloud);
   const names = Array.from({ length: 68 }, (_, i) => String(i));
   for (const key of [...names, ...names])
-    jobs.push(cloud.host.render(input(key), 1));
+    jobs.push(cloud.host.admit(input(key), 1));
   await settle();
   assert.equal(cloud.open.length, 32);
   assert.deepEqual(cloud.used, { tokens: 100, jobs: 32 });
@@ -299,7 +392,7 @@ test('waiting ends on time, and a refused job uses the limit but no allowance', 
   const cloud = hosts();
   const jobs = await fill(cloud);
   for (const more of [{ patience: 20 }, { waited: patience }]) {
-    const reply = await cloud.host.render(input('late', more), 1);
+    const reply = await cloud.host.admit(input('late', more), 1);
     assert.equal(reply.status, 429);
     assert.equal(reply.details.retryAfterSeconds, 10);
   }
@@ -316,8 +409,8 @@ test('waiting ends on time, and a refused job uses the limit but no allowance', 
 test('a job over the limit leaves the line at once, without a place', async () => {
   const cloud = hosts(33);
   const jobs = await fill(cloud);
-  const waits = cloud.host.render(input('last'), 1);
-  const refused = [1, 2].map(() => cloud.host.render(input('over'), 1));
+  const waits = cloud.host.admit(input('last'), 1);
+  const refused = [1, 2].map(() => cloud.host.admit(input('over'), 1));
   for (const reply of await Promise.all(refused)) {
     assert.equal(reply.status, 429);
     assert.match(reply.message, /Wait a minute/);
@@ -328,36 +421,10 @@ test('a job over the limit leaves the line at once, without a place', async () =
   for (const reply of await Promise.all([...jobs, waits])) assert.ok(reply.ok);
 });
 
-test('an agent that keeps asking over the limit stops calling the host', async () => {
-  const cloud = hosts(0);
-  let calls = 0;
-  const { host } = cloud;
-  const { render } = host;
-  for (const name of ['render-0', 'render-1'])
-    cloud.env.RENDER.getByName(name).render = (...args) => {
-      calls++;
-      return render.apply(host, args);
-    };
-  cloud.env.FILES.head = () => assert.fail('A refused job read a PDF');
-  const ask = (orgId) =>
-    compute(
-      cloud.env,
-      { ...agent, orgId },
-      { projectId: 'job', task: { kind: 'calculate', project: {} } },
-      'cloud',
-    );
-  for (let i = 0; i < 20; i++)
-    await assert.rejects(ask('eager'), { status: 429 });
-  assert.equal(calls, 1);
-  await assert.rejects(ask('second'), { status: 429 });
-  assert.equal(calls, 2);
-  assert.equal(cloud.used.jobs, 0);
-});
-
 test('no member or organization can fill the line or hold up another', async () => {
   const cloud = hosts();
   const jobs = await fill(cloud);
-  const ask = (key, more) => cloud.host.render(input(key, more), 1);
+  const ask = (key, more) => cloud.host.admit(input(key, more), 1);
   for (let i = 0; i < 96; i++) jobs.push(ask(String(i)));
   assert.equal((await ask('over')).status, 429);
   for (let i = 0; i < 64; i++) jobs.push(ask('two ' + i, { member: 'two' }));
@@ -376,7 +443,7 @@ test('waiting models stay within the memory limit of running ones', async () => 
   const million = 1_000_000;
   const jobs = await fill(cloud, { characters: 300_000 });
   const ask = (key, orgId, member) =>
-    cloud.host.render(input(key, { orgId, member, characters: million }), 1);
+    cloud.host.admit(input(key, { orgId, member, characters: million }), 1);
   jobs.push(ask('a0', 'a', 'one'));
   assert.equal((await ask('a1', 'a', 'one')).status, 429);
   jobs.push(ask('a2', 'a', 'two'));
@@ -410,9 +477,9 @@ test('callers that left cost at most one job each, and a repeat costs nothing', 
   const cloud = hosts();
   void (await fill(cloud));
   // Nobody listens to these. The same agents then ask again.
-  for (let i = 0; i < 68; i++) void cloud.host.render(input(String(i)), 1);
+  for (let i = 0; i < 68; i++) void cloud.host.admit(input(String(i)), 1);
   const again = Array.from({ length: 68 }, (_, i) =>
-    cloud.host.render(input(String(i)), 1),
+    cloud.host.admit(input(String(i)), 1),
   );
   assert.equal(await drain(cloud), 100);
   for (const reply of await Promise.all(again)) assert.ok(reply.ok);
@@ -425,8 +492,7 @@ test('a job waits on a full second host, and a reset there frees its place', asy
   const jobs = Array.from({ length: 24 }, (_, i) =>
     other.render(input('other ' + i, { orgId: 'other' })),
   );
-  for (let i = 0; i < 40; i++)
-    jobs.push(cloud.host.render(input(String(i)), 1));
+  for (let i = 0; i < 40; i++) jobs.push(cloud.host.admit(input(String(i)), 1));
   await settle();
   assert.equal(cloud.open.length, 40);
   assert.equal(await drain(cloud), 64);
@@ -437,7 +503,7 @@ test('a job waits on a full second host, and a reset there frees its place', asy
   const { render } = other;
   other.render = () => Promise.reject(new Error('reset because of a deploy'));
   const again = Array.from({ length: 40 }, (_, i) =>
-    cloud.host.render(input('again ' + i), 1),
+    cloud.host.admit(input('again ' + i), 1),
   );
   await drain(cloud);
   other.render = render;
@@ -455,7 +521,7 @@ test('a finished estimate lookup also makes room', async () => {
   const lookup = cloud.host.reuse('org', { model: 'kept', task: {} });
   await settle();
   const jobs = Array.from({ length: 32 }, (_, i) =>
-    cloud.host.render(input(String(i)), 1),
+    cloud.host.admit(input(String(i)), 1),
   );
   await settle();
   assert.equal(cloud.open.length, 31);

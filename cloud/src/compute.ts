@@ -83,8 +83,7 @@ interface RenderInput {
   key: string;
   source: string | null;
   task: ComputeTask;
-  /** Milliseconds this job may wait for a place, and has waited so far. A
-   * Worker from before the line sends neither, and charges the job itself. */
+  /** Milliseconds this job may wait for a place, and has waited so far. */
   patience?: number;
   waited?: number;
 }
@@ -421,21 +420,29 @@ export async function compute(
   // Keep the organization's PDFs and quantity jobs on one warm instance.
   // Document identity is still part of the render and PDFium cache keys.
   const { host, spare } = await preferred(env, actor.orgId);
+  const input = {
+    key,
+    source,
+    task,
+    orgId: actor.orgId,
+    member: actor.id,
+    characters: serialized.length,
+    // One call can need many jobs in turn. Clients often stop listening
+    // after a minute, so the whole call shares one wait.
+    patience: Math.max(0, began + maxWait - Date.now()),
+  };
   // The recursive RPC type drops a failure with unknown details.
-  const reply = (await host.render(
-    {
-      key,
-      source,
-      task,
-      orgId: actor.orgId,
-      member: actor.id,
-      characters: serialized.length,
-      // One call can need many jobs in turn. Clients often stop listening
-      // after a minute, so the whole call shares one wait.
-      patience: Math.max(0, began + maxWait - Date.now()),
-    },
-    spare,
-  )) as unknown as Outcome<Computed>;
+  const reply = (await host
+    .admit(input, spare)
+    .catch(async (error: unknown) => {
+      // Just after a deploy the host can still run the version that leaves the
+      // charge to the Worker.
+      if (!(error instanceof TypeError && /not implement/.test(error.message)))
+        throw error;
+      const { success } = await env.CLOUD_LIMIT.limit({ key: actor.orgId });
+      if (!success) throw overLimit();
+      return host.render(input, spare);
+    })) as unknown as Outcome<Computed>;
   if (
     !reply.ok &&
     (reply.details as { code?: string } | undefined)?.code === limitReached.code
@@ -784,19 +791,24 @@ export class RenderHost extends DurableObject<Env> {
       return result;
     });
   }
-  render(input: RenderInput, spare?: number): Promise<Outcome<Computed>> {
+  /** A new job from a Worker. It uses the limit unless it joins another job,
+   * even if the queue then refuses it. */
+  admit(input: RenderInput, spare: number) {
+    return this.render(input, spare, () => this.limit(input.orgId));
+  }
+  /** A job that the other host, or a Worker from before admit, has charged. */
+  render(
+    input: RenderInput,
+    spare?: number,
+    charge = () => Promise.resolve(),
+  ): Promise<Outcome<Computed>> {
     return attempt(() => {
-      const { key, orgId, characters, patience } = input;
+      const { key, characters } = input;
       const prior = this.inflight.get(key) ?? this.waiting.get(key)?.result;
       if (prior) return prior;
       const hot = this.cached(key);
       if (hot) return hot;
-      // Every other job uses the limit once, even if the queue refuses it.
-      // The host that sent a job here has already charged it.
-      const charged =
-        spare === undefined || patience === undefined
-          ? Promise.resolve()
-          : this.limit(orgId);
+      const charged = charge();
       const ready = this.hasPlace(spare);
       // Waiting jobs never keep out one that has a place.
       if (ready)
