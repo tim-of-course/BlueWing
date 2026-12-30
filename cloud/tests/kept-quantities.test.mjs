@@ -359,6 +359,7 @@ for (const seed of [1, 2, 3])
     const done = {};
     let serial = 0;
     let kept = 0;
+    let last;
     /** One plausible edit of one takeoff, or of what they all share. */
     const command = (project, takeoffId) => {
       const view = takeoffProject(project, takeoffId);
@@ -384,6 +385,18 @@ for (const seed of [1, 2, 3])
           ),
         ),
       });
+      const copy = () => {
+        const sourceTakeoffId = pick(
+          takeoffs.filter((other) => other !== takeoffId),
+        );
+        const { geometries } = takeoffProject(project, sourceTakeoffId);
+        const direction = pick(['add', 'deduct']);
+        const geometryIds = [pick(Object.keys(geometries))];
+        return [
+          'takeoff.copyItems',
+          { sourceTakeoffId, geometryIds, direction },
+        ];
+      };
       return pick([
         () => [
           'geometry.put',
@@ -457,16 +470,9 @@ for (const seed of [1, 2, 3])
         () => ['opening.delete', { id: pick(openings).id }],
         () => ['level.put', { id: 'up', name: 'Up', elevation: 8 + int(6) }],
         () => ['level.put', { id: 'up', name: 'Up', elevation: 8 + int(6) }],
-        () => [
-          'takeoff.copyItems',
-          {
-            sourceTakeoffId: pick(
-              takeoffs.filter((other) => other !== takeoffId),
-            ),
-            geometryIds: [pick(Object.keys(project.geometries))],
-            ...(next() < 0.5 ? { direction: 'deduct' } : {}),
-          },
-        ],
+        () => copy(),
+        () => copy(),
+        () => copy(),
         () => ['takeoff.rename', { id: takeoffId, name: 'T ' + id }],
         () => [
           'sheet.calibrate',
@@ -489,6 +495,7 @@ for (const seed of [1, 2, 3])
         () => ['history.undo', {}],
         () => ['history.redo', {}],
         () => ['history.redo', {}],
+        () => ['history.redo', {}],
       ])();
     };
     /** Apply a few edits, then step from the last state shown. */
@@ -496,7 +503,11 @@ for (const seed of [1, 2, 3])
       for (let i = 1 + int(4); i > 0; i--) {
         const takeoffId = pick(takeoffs);
         try {
-          const [name, payload] = command(source.project, takeoffId);
+          const [name, payload] =
+            last === 'history.undo' && next() < 0.5
+              ? ['history.redo', {}]
+              : command(source.project, takeoffId);
+          last = name;
           const before = source.revision;
           await source.edit(
             name,
