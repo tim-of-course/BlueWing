@@ -15,8 +15,10 @@ interface Kept {
   session: ProjectSession;
   /** The project that was sent, which later states share records with. */
   root: { bytes: number };
-  /** Every edit since then, and the pieces of each takeoff read so far. */
-  own: number;
+  /** Bytes of every edit since then. */
+  edits: number;
+  /** Bytes of the pieces of each takeoff read so far. */
+  pieces: number;
   takeoffs: Set<string>;
 }
 
@@ -31,8 +33,8 @@ export class Models {
   get bytes() {
     let total = 0;
     const roots = new Set<Kept['root']>();
-    for (const { root, own } of this.kept.values()) {
-      total += own;
+    for (const { root, edits, pieces } of this.kept.values()) {
+      total += edits + pieces;
       roots.add(root);
     }
     for (const { bytes } of roots) total += bytes;
@@ -69,7 +71,8 @@ export class Models {
         trustedProject,
       ),
       root: base.root,
-      own: base.own + textBytes(JSON.stringify(edits).length),
+      edits: base.edits + textBytes(JSON.stringify(edits).length),
+      pieces: 0,
       takeoffs: new Set(),
     };
   }
@@ -80,7 +83,8 @@ export class Models {
       project,
       session: new ProjectSession(project),
       root: { bytes: textBytes(text.length) },
-      own: 0,
+      edits: 0,
+      pieces: 0,
       takeoffs: new Set(),
     };
   }
@@ -90,7 +94,7 @@ export class Models {
       this.kept.get(id) ?? (text ? this.parse(text) : this.step(work));
     if (!entry.takeoffs.has(takeoffId)) {
       const { pieces } = entry.session.calculationFor(takeoffId).model;
-      entry.own += pieceBytes * pieces.length;
+      entry.pieces += pieceBytes * pieces.length;
       entry.takeoffs.add(takeoffId);
     }
     this.kept.delete(id);

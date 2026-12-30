@@ -2,6 +2,7 @@ import { afterEach, beforeEach, test } from 'bun:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { agent, owner, rooms } from './rooms.mjs';
+import { populate } from './wall-model.mjs';
 import { Models } from '../renderer/src/models.ts';
 import { Pool } from '../renderer/src/pool.ts';
 import { room, workspace } from '../src/env.ts';
@@ -547,7 +548,9 @@ test('a page goes to a thread that can step to its project', async () => {
 
 test('kept states are bounded by count and bytes', () => {
   const models = new Models();
-  const sent = JSON.stringify({ ...source('job'), notes: 'x'.repeat(8e6) });
+  const project = createProject('Steel');
+  populate(project, 'source', library, 100, 484);
+  const sent = JSON.stringify({ ...project, notes: 'x'.repeat(8e6) });
   const work = (model, project = '', held = []) => ({
     kind: 'calculate',
     takeoffId: 'main',
@@ -562,7 +565,17 @@ test('kept states are bounded by count and bytes', () => {
   assert.equal(models.ids.length, 8);
   assert.ok(models.ids.includes('base'), 'a base in use stays');
   assert.ok(models.bytes < one * 1.5, 'drafts share the base');
-  // Separate projects do not. The newest always stays.
+  // A long chain of edits counts the pieces of the states kept, not of all.
+  const before = models.bytes;
+  for (let i = 0; i < 20; i++)
+    models.open(
+      work('step-' + i, '', [
+        { model: i ? 'step-' + (i - 1) : 'base', revision: 0 },
+      ]),
+    );
+  assert.equal(models.ids.length, 8);
+  assert.ok(models.bytes < before + 20_000, 'a chain does not grow');
+  // Separate projects do not share. The newest always stays.
   for (let i = 0; i < 6; i++) models.open(work('other-' + i, sent));
   assert.ok(models.bytes <= 192 * 1024 * 1024 + one);
   assert.equal(models.ids.at(-1), 'other-5');
