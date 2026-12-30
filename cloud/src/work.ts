@@ -435,6 +435,7 @@ export function checkWorkArea(
 ) {
   if (!work.bounds) return;
   requireThat(sheet, 409, 'The claimed sheet is unavailable.');
+  const outside = new Set<string>();
   for (const row of changes.records) {
     requireThat(
       row.collection !== 'sheets',
@@ -442,16 +443,24 @@ export function checkWorkArea(
       'A regional workspace cannot change a whole sheet.',
     );
     if (row.collection !== 'geometries') continue;
-    for (const trace of [row.before, row.after]) {
-      if (trace)
-        requireThat(
-          ownsTrace(work.bounds, sheet, trace as Geometry),
-          409,
-          'This trace belongs to another area. Check its bounding box center in page units.',
-          { geometryId: row.id, sheetId: sheet.id, bounds: work.bounds },
-        );
-    }
+    for (const trace of [row.before, row.after])
+      if (trace && !ownsTrace(work.bounds, sheet, trace as Geometry))
+        outside.add(row.id);
   }
+  // Name every trace so one retry can fix the whole batch.
+  const [first] = outside;
+  requireThat(
+    first === undefined,
+    409,
+    'This trace belongs to another area. Check its bounding box center in page units.',
+    {
+      geometryId: first,
+      geometryIds: [...outside].slice(0, 100),
+      ...(outside.size > 100 ? { total: outside.size } : {}),
+      sheetId: sheet.id,
+      bounds: work.bounds,
+    },
+  );
 }
 function source({
   assetId,
