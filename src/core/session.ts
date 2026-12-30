@@ -542,29 +542,22 @@ function stepSlice(
   slice: Project,
   result: Project,
   changes: Changes,
-  later?: ReadonlySet<string>,
 ): Project {
   const next = stepProject(project, changes, 'after');
-  const inOrder = <T extends object>(value: T, ...like: object[]) =>
+  const inOrder = <T extends object>(value: T, like: object) =>
     Object.fromEntries(
-      [...new Set(like.flatMap((one) => Object.keys(one)))]
+      Object.keys(like)
         .filter((key) => Object.hasOwn(value, key))
         .map((key) => [key, Reflect.get(value, key) as unknown]),
     ) as T;
   for (const [id, takeoff] of Object.entries(result.takeoffs)) {
     const [live, changed] = [project.takeoffs[id], next.takeoffs[id]];
     if (takeoff === slice.takeoffs[id] || !live || !changed) continue;
-    // A merge into a later takeoff keeps that takeoff's order.
-    const first = later?.has(id) ? [live] : [];
     if (next.takeoffs === project.takeoffs)
       next.takeoffs = { ...project.takeoffs };
     next.takeoffs[id] = {
-      ...inOrder(changed, ...first, takeoff),
-      owned: inOrder(
-        changed.owned,
-        ...first.map(({ owned }) => owned),
-        takeoff.owned,
-      ),
+      ...inOrder(changed, takeoff),
+      owned: inOrder(changed.owned, takeoff.owned),
     };
   }
   return inOrder(next, result);
@@ -606,6 +599,9 @@ const branchHead = Symbol('branch head');
 export const ownedProject = Symbol('owned project');
 /** An owned project that a session already validated and saved. */
 export const trustedProject = Symbol('trusted project');
+/** A private draft of a trusted project. Its edits are checked on the records
+ * they can affect. Its merge is checked against the whole live project. */
+export const draftProject = Symbol('draft project');
 /** Records of a valid project, for checking one edit. */
 const validSlice = Symbol('valid slice');
 const branchLimit = 50;
@@ -945,9 +941,7 @@ export class ProjectSession {
   readonly #persistence: PersistencePort;
   readonly #historyLimit: number;
   readonly #sharesRecords: boolean;
-  /** Edits first try the few records they can affect. Only for sessions that a
-   * host saves from their journal, which hold large projects for many agents. */
-  readonly #slices: boolean;
+  readonly #draft: boolean;
   /** A branch can hold a project that does not pass until it is edited. */
   #checked: boolean;
 
@@ -960,6 +954,7 @@ export class ProjectSession {
       | typeof branchHead
       | typeof ownedProject
       | typeof trustedProject
+      | typeof draftProject
       | typeof validSlice = true,
   ) {
     const validate = validation === true || validation === ownedProject;
@@ -981,12 +976,12 @@ export class ProjectSession {
     this.#persistence = persistence;
     this.#historyLimit = historyLimit;
     this.#sharesRecords = typeof validation === 'symbol';
-    this.#slices =
-      (validation === ownedProject || validation === trustedProject) &&
-      persistence === memory &&
-      historyLimit > 0;
+    this.#draft = validation === draftProject;
     this.#checked =
-      validate || validation === trustedProject || validation === validSlice;
+      validate ||
+      this.#draft ||
+      validation === trustedProject ||
+      validation === validSlice;
   }
   /** The accepted project, if edits can rely on its earlier checks. */
   get #valid(): Project | undefined {
@@ -1142,10 +1137,10 @@ export class ProjectSession {
     validateProject(project, false, this.#valid);
     return sameValue(project, live) ? null : project;
   }
-  /** Merge a proposal on the records it can affect. Undefined asks for the
-   * whole project, which also words every refusal. */
-  #mergeSlice(patch: Changes, actor: string) {
-    const live = this.#slices && this.#valid;
+  /** Whether a proposal changes the records it can affect. Undefined asks for
+   * the whole project, which also words every refusal. */
+  #previewSlice(patch: Changes): boolean | undefined {
+    const live = this.#valid;
     const touched = live && touchedByPatch(live, patch);
     const slice =
       touched &&
@@ -1160,25 +1155,19 @@ export class ProjectSession {
     const narrow = narrowPatch(live, slice, patch);
     const session = new ProjectSession(slice.project, memory, 1, validSlice);
     try {
-      const result = session.#candidate(narrow.patch, narrow.later.size > 0);
-      if (!result) return { changed: false as const };
-      const entry = widenChanges(
-        live,
-        slice,
-        result,
-        difference(slice.project, result, 'branch.merge', actor, true),
-      );
-      if (!entry) return;
-      const { later } = narrow;
-      return { changed: true as const, slice, result, entry, later };
+      const result = session.#candidate(narrow.patch, narrow.later);
+      if (!result) return false;
+      const changes = changesBetween(slice.project, result);
+      return widenChanges(live, slice, result, changes) && true;
     } catch {
       return;
     }
   }
-  /** Run a request on the records it can affect, in the same way. */
+  /** Run a request on the records it can affect, in the same way.
+   * Only in a draft. The live project always gets the whole check. */
   async #executeSlice(request: CommandRequest) {
-    const live = this.#slices && this.#valid;
-    if (!live) return;
+    const live = this.#valid;
+    if (!this.#draft || !live) return;
     const calls =
       request.name === 'batch'
         ? (request.payload as { commands: CommandCall[] }).commands
@@ -1204,10 +1193,9 @@ export class ProjectSession {
     { project: slice }: Slice,
     result: Project,
     entry: HistoryEntry,
-    later?: ReadonlySet<string>,
   ): Promise<void> {
-    const next = stepSlice(this.#project, slice, result, entry, later);
-    if (!later) keepsOrder(next, entry);
+    const next = stepSlice(this.#project, slice, result, entry);
+    keepsOrder(next, entry);
     await this.#save(
       next,
       entry,
@@ -1219,10 +1207,15 @@ export class ProjectSession {
     this.#accepted(entry);
   }
   /** Validate a server-produced diff without changing the accepted project. */
-  previewChanges(patch: Changes): boolean {
-    const small = this.#mergeSlice(patch, 'ui');
-    if (small) return small.changed;
-    return !!this.#candidate(patch);
+  previewChanges(
+    patch: Changes,
+    /** Look only at the records it can affect. The merge checks them all. */
+    narrow = false,
+  ): boolean {
+    return (
+      (narrow ? this.#previewSlice(patch) : undefined) ??
+      !!this.#candidate(patch)
+    );
   }
   /** Read-only calculation on a compute device or renderer. The candidate
    * shares the exact merge rules used by the authoritative project. */
@@ -1243,17 +1236,6 @@ export class ProjectSession {
   /** Save an isolated workspace as one undoable edit. */
   mergeChanges(patch: Changes, actor: string): Promise<boolean> {
     return this.#enqueue(async () => {
-      const small = this.#mergeSlice(patch, actor);
-      if (small) {
-        if (small.changed)
-          await this.#saveSlice(
-            small.slice,
-            small.result,
-            small.entry,
-            small.later,
-          );
-        return small.changed;
-      }
       const live = this.#project;
       const project = this.#candidate(patch);
       if (!project) return false;

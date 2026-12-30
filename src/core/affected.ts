@@ -1,12 +1,21 @@
 import { resolveApplications } from './applied-assemblies';
+import {
+  commandFields,
+  knownFields,
+  knownHolder,
+  recordFields,
+} from './affected-fields';
 import type { ReviewMark, SourceReference } from './review';
 import type { Changes } from './session';
 import { ownedCollections, takeoffProject } from './takeoffs';
 import type { Assignment, CommandCall, Project, Takeoff } from './types';
 
 type Owned = (typeof ownedCollections)[number];
+const isOwned = (key: string): key is Owned =>
+  (ownedCollections as readonly string[]).includes(key);
 type Ids = Record<Owned, Set<string>>;
 type Lists = Takeoff['owned'];
+type Context = 'construction' | 'review';
 const each = <T>(make: (key: Owned) => T) =>
   Object.fromEntries(ownedCollections.map((key) => [key, make(key)])) as Record<
     Owned,
@@ -61,7 +70,7 @@ const contextOf = (project: Project, id: string) => {
 };
 
 /** What a request touches, or undefined for one that can reach other records.
- * This is an allow list, so a new command starts on the whole project. */
+ * A command or field that is not in affected-fields.ts is one of those. */
 export function touchedByCalls(
   project: Project,
   takeoffId: string,
@@ -73,6 +82,8 @@ export function touchedByCalls(
   let removes = false,
     prunes = false;
   for (const { name, payload } of calls) {
+    const fields = Object.hasOwn(commandFields, name) && commandFields[name];
+    if (!fields || !knownFields(payload, fields)) return;
     const p = (payload ?? {}) as Record<string, unknown>;
     const { id } = p;
     const ids = (key: Owned, value: unknown) => {
@@ -153,32 +164,33 @@ export function touchedByPatch(
   project: Project,
   patch: Changes,
 ): Touched | undefined {
+  const { beforeName, afterName, records, construction, review, ...rest } =
+    patch;
+  // The rest changes the whole project, as would a kind added later.
   if (
-    patch.beforeName !== patch.afterName ||
-    patch.allowSpecialOrderStuds ||
-    patch.standardSizes ||
-    patch.categoryColors ||
-    patch.notes
+    beforeName !== afterName ||
+    Object.values(rest).some((change) => change !== undefined)
   )
     return;
   const result = touched();
   const { changed, used, walls } = result;
   const nested = (
-    { construction, review }: Pick<Changes, 'construction' | 'review'>,
+    { construction, review }: { [K in Context]?: Changes[K] | undefined },
     openings: Record<string, { wallId: string }> | undefined,
   ) => {
     if (review) return false;
     for (const { collection, id, before, after } of construction?.records ??
       []) {
       if (collection !== 'openings') return false;
-      for (const row of [before, after, read(openings, id)])
+      for (const row of [before, after, read(openings, id)]) {
+        if (!knownFields(row, recordFields.openings)) return false;
         if (row) walls.add((row as unknown as { wallId: string }).wallId);
+      }
     }
     return true;
   };
-  if (!nested(patch, project.construction?.openings)) return;
-  for (const { collection, id, before, after, ...row } of patch.records) {
-    if (collection === 'sheets' || collection === 'annotations') return;
+  if (!nested({ construction, review }, project.construction?.openings)) return;
+  for (const { collection, id, before, after, ...row } of records) {
     if (collection === 'takeoffs') {
       if (!before || !after || !Object.hasOwn(project.takeoffs, id)) return;
       if (
@@ -197,9 +209,11 @@ export function touchedByPatch(
       }
       continue;
     }
+    if (!isOwned(collection)) return;
     changed[collection].add(id);
     for (const value of [before, after]) {
       if (!value) continue;
+      if (!knownFields(value, recordFields[collection])) return;
       if ('geometryIds' in value)
         for (const one of value.geometryIds) used.geometries.add(one);
       if (collection === 'assignments') {
@@ -278,6 +292,15 @@ export function sliceProject(
 ): Slice | undefined {
   const { changed, used, walls } = edit;
   const { geometries, groups, assignments, takeoffs } = project;
+  if (
+    ![project, ...Object.values(takeoffs)].every(
+      (holder) =>
+        knownHolder(holder) &&
+        knownHolder(holder.construction) &&
+        knownHolder(holder.review),
+    )
+  )
+    return;
   const main = Object.values(takeoffs).find(({ kind }) => kind === 'main');
   // An import can list Main's records until its first ordinary edit.
   if (!main || ownedCollections.some((key) => main.owned[key]?.length)) return;
@@ -372,7 +395,16 @@ export function sliceProject(
     for (const { list } of lists) ordered.add(list);
     return some;
   });
-  if (ownedCollections.some((key) => !records[key])) return;
+  if (
+    ownedCollections.some(
+      (key) =>
+        !records[key] ||
+        !Object.values(records[key]).every((record) =>
+          knownFields(record, recordFields[key]),
+        ),
+    )
+  )
+    return;
   const slice = {
     ...project,
     ...(records as unknown as Pick<Project, Owned>),
@@ -470,73 +502,11 @@ function narrowContext(slice: Project, id: string, target: Project | Takeoff) {
   return true;
 }
 
-/** Only the records that the review dependencies of these targets read. A
- * target of another kind can reach any record, so it gets the project. */
-export function dependencyProject(
-  project: Project,
-  takeoffId: string,
-  targets: SourceReference[],
-): Project {
-  const openings = contextOf(project, takeoffId)?.construction?.openings;
-  const traces = new Set<string>();
-  let walls = new Set<string>();
-  for (const { kind, id } of targets) {
-    if (kind === 'geometry') traces.add(id);
-    else if (kind === 'wall') walls.add(id);
-    else if (kind === 'opening') {
-      const wallId = read(openings, id)?.wallId;
-      if (wallId !== undefined) walls.add(wallId);
-    } else if (kind !== 'header') return project;
-  }
-  const groups = new Set<string>();
-  const picked = new Set<string>();
-  for (let round = 0; ; round++) {
-    // A long chain of walls is as quick to read whole.
-    if (round === 8) return project;
-    for (const id of findApplied(project, walls)) {
-      const entry = project.assignments[id];
-      for (const trace of read(project.groups, entry?.groupId ?? '')
-        ?.geometryIds ?? [])
-        if (walls.has(entry?.geometryDetails?.[trace]?.id ?? `${id}/${trace}`))
-          traces.add(trace);
-    }
-    const before = picked.size;
-    for (const { id, geometryIds } of Object.values(project.groups))
-      if (geometryIds.some((one) => traces.has(one))) groups.add(id);
-    walls = new Set();
-    for (const entry of Object.values(project.assignments))
-      if (groups.has(entry.groupId) && !picked.has(entry.id)) {
-        picked.add(entry.id);
-        for (const owner of owners(entry)) walls.add(owner);
-      }
-    if (!walls.size || picked.size === before) break;
-  }
-  const recipes = new Set(
-    [...picked].map((id) => project.assignments[id]?.recipeId ?? ''),
-  );
-  return {
-    ...project,
-    geometries: pickRecords(project.geometries, (id) => traces.has(id)),
-    groups: pickRecords(project.groups, (id) => groups.has(id)),
-    recipes: pickRecords(project.recipes, (id) => recipes.has(id)),
-    assignments: pickRecords(project.assignments, (id) => picked.has(id)),
-  };
-}
-/** Some records, in the order of the project. */
-export function pickRecords<T>(
-  records: Record<string, T>,
-  keep: (id: string) => boolean,
-): Record<string, T> {
-  const some: Record<string, T> = {};
-  for (const id in records) if (keep(id)) some[id] = records[id] as T;
-  return some;
-}
-
 /** The same proposal for a slice, with only the slice's IDs in its lists. */
 export function narrowPatch(project: Project, { ids }: Slice, patch: Changes) {
-  /** Takeoffs that changed since the draft began. The whole path merges
-   * those, although the slice can miss that they changed. */
-  const later = new Set<string>();
+  /** Whether a takeoff changed since the draft began. The whole path merges
+   * it then, although the slice can miss that it changed. */
+  let later = false;
   const records = patch.records.map((row) => {
     if (row.collection !== 'takeoffs' || !row.before || !row.after) return row;
     const before = row.before as Takeoff,
@@ -548,7 +518,7 @@ export function narrowPatch(project: Project, { ids }: Slice, patch: Changes) {
         return a?.length !== b?.length || a?.some((id, at) => id !== b?.[at]);
       })
     )
-      later.add(row.id);
+      later = true;
     return {
       ...row,
       before: { ...before, owned: narrowLists(before.owned, ids) },
@@ -570,8 +540,8 @@ export function widenChanges<T extends Changes>(
   const records: Changes['records'] = [];
   for (const row of changes.records) {
     const { collection, id, before, after } = row;
-    if (collection === 'sheets' || collection === 'annotations') return;
     if (collection !== 'takeoffs') {
+      if (!isOwned(collection)) return;
       // JavaScript puts a number before the other keys, wherever it is added.
       if (
         !before &&

@@ -15,6 +15,7 @@ import type { WireChange } from '../../src/cloud/ownership-delta';
 import type { Edit } from '../../src/cloud/protocol';
 import { unpackRevision } from '../../src/core/membership-delta';
 import {
+  draftProject,
   ownedProject,
   ProjectSession,
   stepProject,
@@ -277,7 +278,7 @@ export class ProjectServer {
       project,
       undefined,
       undefined,
-      trustedProject,
+      draftProject,
     );
     session.restoreHistory(history);
     let length = this.lengths.get(from);

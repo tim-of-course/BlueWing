@@ -9,7 +9,6 @@ import type { Project, Geometry, Sheet } from '../../src/core/types';
 import type { Box, Job, ModelTask } from '../../src/cloud/jobs';
 import { indexChanges } from '../../src/cloud/change-index';
 import { sheetBounds } from './queries';
-import { pickRecords } from '../../src/core/affected';
 import { ownership } from '../../src/core/takeoffs';
 import {
   fields,
@@ -323,7 +322,9 @@ export async function reviewWork(
   const { session } = ledger;
   const live = session.accepted as Project;
   const warnings = await reviewPatch(live, work, proposal);
-  const changed = await command(() => session.previewChanges(proposal.patch));
+  const changed = await command(() =>
+    session.previewChanges(proposal.patch, !!ledger.server),
+  );
   const offset = recordPage?.offset ?? 0;
   const { total, records } = indexChanges(
     proposal.patch,
@@ -513,18 +514,18 @@ export async function submission(
         assignedGroups.add(row.groupId);
     }
   }
-  // The patch above has every record that differs in the head.
-  if (changedTraces.size)
-    for (const group of Object.values(base.groups))
+  for (const project of [base, head]) {
+    for (const group of Object.values(project.groups)) {
       if (group.geometryIds.some((g) => changedTraces.has(g)))
         changedGroups.add(group.id);
-  if (changedGroups.size || changedRecipes.size)
-    for (const assignment of Object.values(base.assignments)) {
+    }
+    for (const assignment of Object.values(project.assignments)) {
       if (changedGroups.has(assignment.groupId))
         recipes.add(assignment.recipeId);
       if (changedRecipes.has(assignment.recipeId))
         assignedGroups.add(assignment.groupId);
     }
+  }
   // Applying an assembly to an existing group depends on its current traces
   // even if this agent never directly modified those traces.
   for (const project of [base, head]) {
@@ -593,6 +594,15 @@ export async function submission(
     ),
     recipes: pickRecords(base.recipes, (id) => recipes.has(id)),
   };
+}
+/** Some records, in the order of the project. */
+function pickRecords<T>(
+  records: Record<string, T>,
+  keep: (id: string) => boolean,
+): Record<string, T> {
+  const some: Record<string, T> = {};
+  for (const id in records) if (keep(id)) some[id] = records[id] as T;
+  return some;
 }
 /** Only traces of this takeoff on the proposed sheets can overlap. */
 function sheetTraces(live: Project, takeoffId: string, proposed: Geometry[]) {

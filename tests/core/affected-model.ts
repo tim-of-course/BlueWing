@@ -1,4 +1,5 @@
 import { createLibrary } from '../../src/core/assemblies';
+import { commandRegistry } from '../../src/core/commands';
 import type { Opening } from '../../src/core/construction-types';
 import { createProject } from '../../src/core/geometry';
 import type { ReviewMark } from '../../src/core/review';
@@ -19,7 +20,12 @@ const ceiling = Object.values(library).find((r) => r.ceilingTemplate);
 const formula = Object.values(library).find(
   (r) => r.outputs.length && r.geometryKinds.includes('path'),
 );
-if (!wall || !surface || !ceiling || !formula) throw new Error('No assemblies');
+const member = Object.values(library).find(
+  (r) => r.materialTemplate?.kind === 'path-members',
+);
+if (!wall || !surface || !ceiling || !formula || !member)
+  throw new Error('No assemblies');
+const spare: Recipe = member;
 const recipes: Recipe[] = [wall, wall, surface, ceiling, formula];
 
 export function random(seed: number) {
@@ -52,7 +58,7 @@ const opening = (id: string, wallId: string, slot: number): Opening => ({
 });
 
 /** Small, but with everything that ties one record to another. */
-export function sample({ chance, int }: Random): Project {
+export function sample({ chance, int }: Random, groups = 7): Project {
   const project: Project = { ...createProject('Job', 'job'), recipes: {} };
   for (let i = 0; i < 3; i++)
     project.sheets[`s${String(i)}`] = {
@@ -79,7 +85,7 @@ export function sample({ chance, int }: Random): Project {
     const openings: Record<string, Opening> = {};
     const marks: Record<string, ReviewMark> = {};
     const walls: string[] = [];
-    for (let g = 0; g < 7; g++) {
+    for (let g = 0; g < groups; g++) {
       const key = `${id}-${String(g)}`;
       const recipe = recipes[g % recipes.length] as Recipe;
       const kind = recipe === ceiling ? 'area' : 'path';
@@ -140,6 +146,9 @@ export function sample({ chance, int }: Random): Project {
       owned.recipes.push(`${key}-r`);
       owned.assignments.push(`${key}-u`);
     }
+    // No group uses this one, so it can be deleted.
+    project.recipes[`${id}-spare`] = { ...spare, id: `${id}-spare` };
+    owned.recipes.push(`${id}-spare`);
     for (const [i, wallId] of walls.entries()) {
       if (chance(0.6))
         openings[`${id}-o${String(i)}`] = opening(
@@ -224,6 +233,11 @@ export function sample({ chance, int }: Random): Project {
   return project;
 }
 
+/** Every command that edits a project, other than groups of them. */
+const edits = commandRegistry.filter(
+  ({ name, mutates }) =>
+    mutates && name !== 'batch' && !/^(branch|history)\./.test(name),
+);
 type Collection = 'geometries' | 'groups' | 'recipes' | 'assignments';
 /** A command on one takeoff. Some are wrong on purpose. */
 export function command(
@@ -231,6 +245,8 @@ export function command(
   takeoffId: string,
   { chance, int, pick }: Random,
   fresh: () => string,
+  /** Half of the commands come from the whole registry. */
+  registry = false,
 ): CommandCall {
   const takeoff = project.takeoffs[takeoffId] as Takeoff;
   const context = takeoff.kind === 'main' ? project : takeoff;
@@ -265,7 +281,68 @@ export function command(
     ),
   );
   const openings = Object.keys(context.construction?.openings ?? {});
-  switch (int(22)) {
+  /** Any project command, with its example aimed at this project. */
+  const registered = (): CommandCall => {
+    const { name, examples } = pick(edits);
+    const [kind = '', verb = ''] = name.split('.');
+    const add = !['delete', 'rename', 'update', 'reset'].includes(verb);
+    const construction = context.construction;
+    const named: Record<string, () => string> = {
+      sheet: () => `s${String(int(3))}`,
+      geometry: () => mine('geometries'),
+      group: () => mine('groups'),
+      recipe: () => mine('recipes'),
+      assembly: () => mine('recipes'),
+      assignment: () => mine('assignments'),
+      wall: () => (applied.length ? pick(applied) : 'none'),
+      ceiling: () => (applied.length ? pick(applied) : 'none'),
+      takeoff: () => pick(Object.keys(project.takeoffs)),
+      opening: () => pick([...openings, 'none']),
+      header: () => pick([...Object.keys(construction?.headers ?? {}), 'none']),
+      level: () => pick([...Object.keys(construction?.levels ?? {}), 'none']),
+      placement: () =>
+        pick([...Object.keys(construction?.placements ?? {}), 'none']),
+      snippet: () =>
+        pick([...Object.keys(context.review?.snippets ?? {}), 'none']),
+      review: () => pick([...Object.keys(context.review?.marks ?? {}), 'none']),
+      annotation: () => pick([...Object.keys(project.annotations), 'none']),
+    };
+    const find = (one: string) => (named[one] ?? fresh)();
+    const aim = (value: unknown, key: string, about: string): unknown => {
+      if (Array.isArray(value))
+        return value.map((one) =>
+          aim(one, key === 'sheets' ? key : key.replace(/s$/, ''), about),
+        );
+      if (typeof value === 'object' && value) {
+        const target = (value as { kind?: string }).kind;
+        const inner = key === 'target' || key === 'source' ? target : undefined;
+        return Object.fromEntries(
+          Object.entries(value).map(([field, item]) => [
+            field,
+            aim(item, field, inner ?? (key === 'sheets' ? 'sheet' : about)),
+          ]),
+        );
+      }
+      if (key === 'direction') return pick(['add', 'deduct']);
+      if (key === 'sourceTakeoffId' && chance(0.6)) return takeoffId;
+      if (typeof value === 'number' && ['dx', 'dy', 'elevation'].includes(key))
+        return int(9);
+      if (key === 'id' && about === kind && add && chance(0.5)) return id('x');
+      if (key === 'id') return find(about);
+      const [, one] = /(\w+)Id$/.exec(key) ?? [];
+      if (!one) return value;
+      return find(one.replace(/^(source|reference)/, '').toLowerCase());
+    };
+    const payload = aim(examples[0]?.payload, '', kind) as object;
+    return {
+      name,
+      payload:
+        name === 'geometry.move'
+          ? { ...payload, ids: some('geometries', 2) }
+          : payload,
+    };
+  };
+  switch (int(registry ? 42 : 21)) {
     case 0:
     case 1:
     case 2:
@@ -397,33 +474,6 @@ export function command(
         payload: { id: openings.length ? pick(openings) : 'none' },
       };
     default:
-      return pick<CommandCall>([
-        { name: 'project.rename', payload: { name: `N${String(int(9))}` } },
-        {
-          name: 'sheet.scale',
-          payload: {
-            id: 's1',
-            paper: { value: 1, unit: 'in' },
-            real: { value: 8, unit: 'ft' },
-          },
-        },
-        {
-          name: 'geometry.copy',
-          payload: { id: mine('geometries'), newId: fresh(), dx: 1, dy: 1 },
-        },
-        {
-          name: 'review.mark',
-          payload: {
-            id: fresh(),
-            target: { kind: 'geometry', id: mine('geometries') },
-            status: 'question',
-            note: '',
-          },
-        },
-        {
-          name: 'level.put',
-          payload: { id: 'l', name: 'L', elevation: int(3) },
-        },
-      ]);
+      return registered();
   }
 }

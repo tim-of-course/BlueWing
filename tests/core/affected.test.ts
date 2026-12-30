@@ -1,16 +1,22 @@
 import assert from 'node:assert/strict';
 import { mock, test } from 'node:test';
-import { dependencyProject } from '../../src/core/affected';
 import {
-  reviewDependencies,
-  type SourceReference,
-} from '../../src/core/review';
+  sliceProject,
+  touchedByCalls,
+  touchedByPatch,
+} from '../../src/core/affected';
+import {
+  commandFields,
+  knownFields,
+  recordFields,
+} from '../../src/core/affected-fields';
+import { commandRegistry, type PayloadSchema } from '../../src/core/commands';
 import {
   changesBetween,
+  draftProject,
   ProjectSession,
   trustedProject,
 } from '../../src/core/session';
-import { takeoffProject } from '../../src/core/takeoffs';
 import type {
   CommandCall,
   CommandRequest,
@@ -19,12 +25,14 @@ import type {
 } from '../../src/core/types';
 import { command, random, sample } from './affected-model';
 
-// A session that checks its input always edits the whole project. A trusted
-// one first tries the records that an edit can affect. Both must agree on
-// every reply, refusal, change, undo stack and project, in key order.
+// A draft and a review first try the records that an edit can affect. Other
+// sessions always check the whole project. Both must agree on every reply,
+// refusal, change, undo stack and project, in key order.
 const seeds = Number(process.env.AFFECTED_SEEDS ?? 4);
 const first = Number(process.env.AFFECTED_FIRST ?? 1);
 const steps = Number(process.env.AFFECTED_STEPS ?? 120);
+// Groups in each takeoff.
+const size = Number(process.env.AFFECTED_SIZE ?? 7);
 const text = (session: ProjectSession) => JSON.stringify(session.accepted);
 let serial = 0;
 async function outcome(run: () => unknown, ids: number) {
@@ -49,13 +57,16 @@ interface Pair {
   whole: ProjectSession;
   slices: ProjectSession;
 }
-const pair = (project: Project): Pair => ({
+const pair = (
+  project: Project,
+  kind: typeof draftProject | typeof trustedProject = draftProject,
+): Pair => ({
   whole: new ProjectSession(project),
   slices: new ProjectSession(
     structuredClone(project),
     undefined,
     undefined,
-    trustedProject,
+    kind,
   ),
 });
 async function same(
@@ -84,59 +95,32 @@ async function same(
   return expected;
 }
 
-/** Everything a proposal's signature can read is in its smaller project. */
-function sameDependencies(
-  project: Project,
-  { chance, pick }: ReturnType<typeof random>,
-  about: string,
-) {
-  for (const takeoffId of Object.keys(project.takeoffs)) {
-    const view = takeoffProject(project, takeoffId);
-    const openings = Object.values(view.construction?.openings ?? {});
-    const all: SourceReference[] = [
-      ...Object.keys(view.geometries).map((id) => ({
-        kind: 'geometry' as const,
-        id,
-      })),
-      ...openings.flatMap(({ id, wallId }) => [
-        { kind: 'opening' as const, id },
-        { kind: 'wall' as const, id: wallId },
-      ]),
-      { kind: 'geometry', id: 'none' },
-    ];
-    const targets = chance(0.5) ? [pick(all), pick(all)] : [pick(all)];
-    const read = reviewDependencies(view);
-    const narrow = reviewDependencies(
-      takeoffProject(dependencyProject(project, takeoffId, targets), takeoffId),
-    );
-    for (const target of targets)
-      assert.equal(narrow(target), read(target), `${about}: ${target.id}`);
-  }
-}
-
 for (let seed = first; seed < first + seeds; seed++)
   void test(`slices edit like the whole project, seed ${String(seed)}`, async () => {
     const source = random(seed * 7919);
     const { chance, int, pick } = source;
-    const live = pair(sample(source));
+    const live = pair(sample(source, size), trustedProject);
     let count = 0;
     const fresh = () => `n${String(count++)}`;
     const drafts: { takeoffId: string; start: Project; pair: Pair }[] = [];
     for (let step = 0; step < steps; step++) {
       const at = `seed ${String(seed)} step ${String(step)}`;
       const takeoffs = Object.keys(live.whole.accepted.takeoffs);
-      if (drafts.length < 4 && chance(0.2)) {
+      if (drafts.length < 4 && chance(0.3)) {
         const start = { ...live.whole.project, revision: 0 };
         const pairs = pair(start);
         drafts.push({ takeoffId: pick(takeoffs), start, pair: pairs });
       }
-      const draft = chance(0.6) && drafts.length ? pick(drafts) : undefined;
+      const draft = chance(0.85) && drafts.length ? pick(drafts) : undefined;
       const target = draft?.pair ?? live;
       const { observation, project } = target.whole;
-      if (draft && chance(0.25)) {
+      if (draft && chance(0.12)) {
         const patch = changesBetween(draft.start, project);
-        await same(live, (s) => s.previewChanges(patch), at + ' review');
-        sameDependencies(live.whole.accepted, source, at);
+        await same(
+          live,
+          (s) => s.previewChanges(patch, s === live.slices),
+          at + ' review',
+        );
         if (chance(0.7)) {
           await same(
             live,
@@ -158,7 +142,7 @@ for (let seed = first; seed < first + seeds; seed++)
       }
       const takeoffId = draft?.takeoffId ?? pick(takeoffs);
       const calls = Array.from({ length: chance(0.5) ? 1 : 1 + int(4) }, () =>
-        command(project, takeoffId, source, fresh),
+        command(project, takeoffId, source, fresh, chance(0.4)),
       );
       const request: CommandRequest = {
         ...observation,
@@ -240,16 +224,16 @@ void test('a new trace kind cannot reuse the wall ID of another assignment', asy
     'kind',
   );
   assert.match(reply, /Duplicate applied wall id: same/);
-  // In a draft this is one record, and the merge must find it too.
+  // In a draft this is one record, and the review must find it too.
   const base = { ...project, revision: 0 };
   const head = structuredClone(base);
   head.geometries.t2 = shape('t2', 'path');
-  const merged = await same(
+  const reviewed = await same(
     pair(project),
-    (session) => session.mergeChanges(changesBetween(base, head), 'agent'),
-    'merged kind',
+    (session) => session.previewChanges(changesBetween(base, head), true),
+    'reviewed kind',
   );
-  assert.match(merged, /Duplicate applied wall id: same/);
+  assert.match(reviewed, /Duplicate applied wall id: same/);
 });
 
 void test('default wall IDs cannot collide through a slash', async () => {
@@ -332,7 +316,7 @@ void test('an edit reads the contents of only the records it can affect', async 
     { ...session.accepted, revision: 0 },
     undefined,
     undefined,
-    trustedProject,
+    draftProject,
   );
   /** Groups of records it read, other than the one it is about. */
   const others = async (action: () => unknown) => {
@@ -398,11 +382,11 @@ void test('an edit reads the contents of only the records it can affect', async 
   );
   assert.ok(patch);
   const proposal = patch;
-  assert.deepEqual(await others(() => session.previewChanges(proposal)), []);
   assert.deepEqual(
-    await others(() => session.mergeChanges(proposal, 'agent')),
+    await others(() => session.previewChanges(proposal, true)),
     [],
   );
+  await session.mergeChanges(proposal, 'agent');
   assert.equal(session.accepted.revision, 1);
   // The whole path does read them, so the counts above mean something.
   const scale = run('sheet.scale', {
@@ -411,4 +395,120 @@ void test('an edit reads the contents of only the records it can affect', async 
     real: { value: 8, unit: 'ft' },
   });
   assert.ok((await others(scale)).length > 10);
+});
+
+void test('a merge checks the whole takeoff, whatever the review found', async () => {
+  const project = structuredClone(sample(random(5)));
+  const head = structuredClone(project);
+  head.geometries['p1-2-t0'] = shape('p1-2-t0', 'path');
+  // A fault that no accepted edit leaves, far from what the proposal reaches.
+  project.groups['p1-4-g']?.geometryIds.push('gone');
+  head.groups['p1-4-g']?.geometryIds.push('gone');
+  const live = new ProjectSession(
+    project,
+    undefined,
+    undefined,
+    trustedProject,
+  );
+  const patch = changesBetween(project, head);
+  assert.equal(live.previewChanges(patch, true), true);
+  await assert.rejects(live.mergeChanges(patch, 'agent'), /gone/);
+  assert.equal(live.accepted.revision, 0);
+  // So does an edit made directly on the live project.
+  const edit = {
+    ...live.observation,
+    takeoffId: 'p1',
+    name: 'geometry.put',
+    payload: shape('p1-2-t0', 'path'),
+  };
+  await assert.rejects(live.dispatchWithoutProject(edit), /gone/);
+});
+
+// Commands that always get the whole check, after a look at what they reach.
+const wholeCommands = [
+  'annotation.add annotation.delete annotation.update batch',
+  'branch.discard branch.merge branch.rebase ceiling.delete',
+  'ceiling.fromAssembly ceiling.put ceiling.reset construction.alignment.delete',
+  'construction.alignment.match construction.alignment.put geometry.copy',
+  'group.copy header.delete header.fromAssembly header.put history.redo',
+  'history.undo level.delete level.put notes.write placement.delete',
+  'placement.put project.category.put project.rename project.sizes.put',
+  'project.specialOrderStuds.put review.mark sheet.calibrate sheet.delete',
+  'sheet.naming.apply sheet.put sheet.scale snippet.delete snippet.put',
+  'takeoff.copyItems takeoff.create takeoff.delete takeoff.rename wall.delete',
+  'wall.fromAssembly wall.put wall.reset',
+].flatMap((line) => line.split(' '));
+
+void test('every command and field is listed as narrow or whole', () => {
+  // If this fails for a new command, decide which records it can reach. Leave
+  // it in the list above unless touchedByCalls finds every one of them.
+  const edits = commandRegistry.filter(({ mutates }) => mutates);
+  assert.deepEqual(
+    edits.map(({ name }) => name).sort(),
+    [...Object.keys(commandFields), ...wholeCommands].sort(),
+  );
+  /** A value with every field that a schema allows. */
+  const full = (schema: PayloadSchema, depth = 0): unknown => {
+    if (depth > 12) return 0;
+    const inner = (one: PayloadSchema) => full(one, depth + 1);
+    if (schema.anyOf) return schema.anyOf.map(inner);
+    if (schema.type === 'array')
+      return schema.items ? [inner(schema.items)] : [];
+    if (schema.type !== 'object') return 0;
+    if (typeof schema.additionalProperties === 'object')
+      return { any: inner(schema.additionalProperties) };
+    return Object.fromEntries(
+      Object.entries(schema.properties ?? {}).map(([key, one]) => [
+        key,
+        inner(one),
+      ]),
+    );
+  };
+  for (const { name, schema } of edits) {
+    const fields = commandFields[name];
+    if (!fields) continue;
+    assert.deepEqual(
+      Object.keys(schema.properties ?? {}).sort(),
+      Object.keys(fields).sort(),
+      name,
+    );
+    assert.ok(knownFields(full(schema), fields), name);
+  }
+});
+
+void test('anything unlisted is checked on the whole project', () => {
+  const project = sample(random(5));
+  const trace = { ...shape('p1-2-t0', 'path') };
+  const touch = (name: string, payload: unknown) =>
+    touchedByCalls(project, 'p1', [{ name, payload }]);
+  assert.ok(touch('geometry.put', trace));
+  assert.equal(touch('geometry.join', trace), undefined);
+  assert.equal(touch('geometry.put', { ...trace, linkId: 'x' }), undefined);
+  const point = { x: 1, y: 1, snapId: 'x' };
+  assert.equal(touch('geometry.put', { ...trace, points: [point] }), undefined);
+  // The same for what the edit meets in the project.
+  const edit = touch('geometry.put', trace);
+  assert.ok(edit);
+  const slice = (extra: object) =>
+    sliceProject({ ...project, ...extra }, edit, ['p1']);
+  assert.ok(slice({}));
+  assert.equal(slice({ loops: {} }), undefined);
+  assert.equal(slice({ construction: { ramps: {} } }), undefined);
+  const { takeoffs, groups } = project;
+  const p1 = { ...takeoffs.p1, linked: [] };
+  assert.equal(slice({ takeoffs: { ...takeoffs, p1 } }), undefined);
+  const group = { ...groups['p1-2-g'], parentId: 'p1-3-g' };
+  assert.equal(slice({ groups: { ...groups, 'p1-2-g': group } }), undefined);
+  // And for what a proposal changes.
+  const head = structuredClone(project);
+  head.geometries[trace.id] = trace;
+  const patch = changesBetween(project, head);
+  assert.ok(touchedByPatch(project, patch));
+  const loops = { ...patch, loops: { before: {}, after: {} } };
+  assert.equal(touchedByPatch(project, loops), undefined);
+  const [row] = patch.records;
+  assert.ok(row);
+  const records = [{ ...row, collection: 'loops' as 'geometries' }];
+  assert.equal(touchedByPatch(project, { ...patch, records }), undefined);
+  assert.ok(knownFields(trace, recordFields.geometries));
 });
