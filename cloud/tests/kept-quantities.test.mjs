@@ -5,7 +5,11 @@ import { ProjectSession, trustedProject } from '../../src/core/session.ts';
 import { createProject } from '../../src/core/geometry.ts';
 import { createLibrary } from '../../src/core/assemblies.ts';
 import { calculateProject } from '../../src/core/calculations.ts';
-import { takeoffProject } from '../../src/core/takeoffs.ts';
+import {
+  changedTakeoffs,
+  takeoffProject,
+  untouchedTakeoffs,
+} from '../../src/core/takeoffs.ts';
 import { packRevision } from '../../src/core/membership-delta.ts';
 import { packOwnership } from '../../src/cloud/ownership-delta.ts';
 
@@ -79,7 +83,7 @@ class Source {
       );
   }
 }
-/** Main and two phases, with walls, a ceiling, openings and levels. */
+/** Main, a phase and a change order to Main, with walls, a ceiling, openings and levels. */
 async function building() {
   const project = createProject('Job', 'job');
   for (const id of ['plan', 'upper'])
@@ -95,7 +99,11 @@ async function building() {
   const source = new Source(project);
   for (const [index, id] of ['main', 'one', 'two'].entries()) {
     if (index)
-      await source.edit('takeoff.create', { id, name: id, kind: 'phase' });
+      await source.edit('takeoff.create', {
+        id,
+        name: id,
+        kind: id === 'one' ? 'phase' : 'change-order',
+      });
     const at = index ? id : undefined;
     for (const kind of ['steel-framing', 'ceiling-grid-2x4'])
       await source.edit(
@@ -171,9 +179,33 @@ function hold(models, source, model = 'base') {
   for (const takeoffId of takeoffs) entry = models.open({ ...work, takeoffId });
   return { model, revision: source.revision, session: entry.session };
 }
+/** The takeoffs whose results were kept. Each must also see the very same
+ * records in the same order, so nothing a calculation reads can differ. */
 const keptOf = (before, after) => {
   const finished = new Set(after.finishedCalculations);
-  return takeoffs.filter((id) => finished.has(before.calculationFor(id)));
+  const kept = takeoffs.filter((id) => finished.has(before.calculationFor(id)));
+  for (const id of kept) {
+    const [a, b] = [before, after].map(({ accepted }) =>
+      takeoffProject(accepted, id),
+    );
+    for (const key of ['geometries', 'groups', 'recipes', 'assignments']) {
+      assert.deepEqual(
+        Object.keys(a[key]),
+        Object.keys(b[key]),
+        `${id} ${key}`,
+      );
+      for (const one of Object.keys(a[key]))
+        assert.ok(a[key][one] === b[key][one], `${id} ${one}`);
+    }
+    for (const key of ['sheets', 'standardSizes', 'allowSpecialOrderStuds'])
+      assert.ok(a[key] === b[key], `${id} ${key}`);
+    assert.equal(
+      JSON.stringify(a.construction),
+      JSON.stringify(b.construction),
+      `${id} construction`,
+    );
+  }
+  return kept;
 };
 
 test('an edit keeps the quantities of the takeoffs it does not touch', async () => {
@@ -190,10 +222,15 @@ test('an edit keeps the quantities of the takeoffs it does not touch', async () 
     [['main', 'two'], 'opening.delete', { id: 'one-door-0' }, 'one'],
     [['one', 'two'], 'opening.delete', { id: 'main-door-0' }],
     [['main', 'two'], 'takeoff.rename', { id: 'one', name: 'First' }],
+    [['main', 'two'], 'geometry.put', path('new', 20, 260), 'one'],
+    [['main', 'two'], 'geometry.delete', { id: 'one-1' }, 'one'],
+    [['main', 'one'], 'geometry.put', path('new', 20, 460), 'two'],
+    [['main', 'one'], 'geometry.delete', { id: 'two-1' }, 'two'],
+    [['one', 'two'], 'geometry.put', path('new', 20, 60)],
+    [['one', 'two'], 'geometry.delete', { id: 'main-1' }],
     [['one', 'two'], 'level.put', { id: 'up', name: 'Up', elevation: 12 }],
     [
-      // A new record counts as Main's until its takeoff lists it.
-      ['one'],
+      ['main', 'one'],
       'takeoff.copyItems',
       { sourceTakeoffId: 'main', geometryIds: ['main-1'] },
       'two',
@@ -226,6 +263,53 @@ test('an edit keeps the quantities of the takeoffs it does not touch', async () 
     );
     source.check(session, name);
   }
+});
+
+test('an added or deleted record counts for its owner, and any doubt for Main', async () => {
+  const { project } = await building();
+  const { geometries, takeoffs: all } = project;
+  const own = (id, list) => ({
+    ...all[id],
+    owned: { ...all[id].owned, geometries: list },
+  });
+  const listed = (id) => all[id].owned.geometries;
+  const without = (one) =>
+    Object.fromEntries(Object.entries(geometries).filter(([id]) => id !== one));
+  const first = listed('one')[0];
+  const added = { ...geometries, new: path('new', 5, 5) };
+  const reused = { ...geometries, [first]: path(first, 7, 7) };
+  const more = { ...all, one: own('one', [...listed('one'), 'new']) };
+  const less = { ...all, one: own('one', listed('one').slice(1)) };
+  const moved = { ...less, two: own('two', [...listed('two'), first]) };
+  const cases = {
+    'added to a phase': [
+      { geometries: added, takeoffs: more },
+      ['main', 'two'],
+    ],
+    'deleted from a phase': [
+      { geometries: without(first), takeoffs: less },
+      ['main', 'two'],
+    ],
+    'added and listed nowhere': [{ geometries: added }, ['one', 'two']],
+    'deleted from Main': [{ geometries: without('main-0') }, ['one', 'two']],
+    // The same record changes hands, or its ID is used again elsewhere.
+    'moved to another takeoff': [{ takeoffs: moved }, []],
+    'moved to Main': [{ takeoffs: less }, ['two']],
+    'reused by another takeoff': [{ geometries: reused, takeoffs: moved }, []],
+    'reused by Main': [{ geometries: reused, takeoffs: less }, ['two']],
+  };
+  for (const [what, [change, expected]] of Object.entries(cases))
+    assert.deepEqual(
+      untouchedTakeoffs({ ...project, ...change }, project),
+      expected,
+      what,
+    );
+  // Validation still checks Main for any added or deleted record.
+  for (const what of ['added to a phase', 'deleted from a phase'])
+    assert.deepEqual(
+      changedTakeoffs({ ...project, ...cases[what][0] }, project),
+      new Set(['one', 'main']),
+    );
 });
 
 test('an edit and its undo are calculated again', async () => {
@@ -359,6 +443,9 @@ for (const seed of [1, 2, 3])
     const done = {};
     let serial = 0;
     let kept = 0;
+    /** Times Main's result was kept over an add or delete elsewhere. */
+    const across = { added: 0, deleted: 0 };
+    const freed = new Set();
     let last;
     /** One plausible edit of one takeoff, or of what they all share. */
     const command = (project, takeoffId) => {
@@ -397,7 +484,20 @@ for (const seed of [1, 2, 3])
           { sourceTakeoffId, geometryIds, direction },
         ];
       };
+      const add = (name) => [
+        'geometry.put',
+        path(name, int(1500), int(1300), 40 + int(200)),
+      ];
+      const reuse = () =>
+        add(pick([...freed].filter((one) => !project.geometries[one])));
       return pick([
+        () => add(id),
+        () => add(id),
+        () => add(id),
+        () => reuse(),
+        () => reuse(),
+        () => ['geometry.delete', { id: geometryId }],
+        () => ['geometry.delete', { id: geometryId }],
         () => [
           'geometry.put',
           path(
@@ -500,14 +600,17 @@ for (const seed of [1, 2, 3])
     };
     /** Apply a few edits, then step from the last state shown. */
     const advance = async (source, models, held, session, model) => {
+      // Often only the others change, as when agents work on separate phases.
+      const edited = pick([takeoffs, ['one', 'two'], ['one'], ['two']]);
       for (let i = 1 + int(4); i > 0; i--) {
-        const takeoffId = pick(takeoffs);
+        const takeoffId = pick(edited);
         try {
           const [name, payload] =
             last === 'history.undo' && next() < 0.5
               ? ['history.redo', {}]
               : command(source.project, takeoffId);
           last = name;
+          if (name === 'geometry.delete') freed.add(payload.id);
           const before = source.revision;
           await source.edit(
             name,
@@ -523,7 +626,13 @@ for (const seed of [1, 2, 3])
       }
       if (source.revision === held.revision) return { held, session };
       const after = source.open(models, model, held, pick(takeoffs));
-      kept += keptOf(session, after).length;
+      const same = keptOf(session, after);
+      kept += same.length;
+      const [a, b] = [session, after].map((s) => s.accepted.geometries);
+      if (same.includes('main')) {
+        if (Object.keys(b).some((id) => !a[id])) across.added++;
+        if (Object.keys(a).some((id) => !b[id])) across.deleted++;
+      }
       source.check(after, `${model} ${JSON.stringify(done)}`);
       return { held: { model, revision: source.revision }, session: after };
     };
@@ -573,5 +682,8 @@ for (const seed of [1, 2, 3])
       'history.redo',
     ])
       assert.ok(done[name], `${name} never ran: ${JSON.stringify(done)}`);
-    assert.ok(kept > 60, `only ${kept} results were kept`);
+    assert.ok(
+      kept > 120 && across.added > 10 && across.deleted > 5,
+      `kept ${kept}, over ${JSON.stringify(across)}`,
+    );
   }, 60_000);

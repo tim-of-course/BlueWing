@@ -165,8 +165,13 @@ const separate = new Set<string>([
   'notes',
 ]);
 /** Takeoffs that can differ from an accepted project. Its records are frozen,
- * so the same object is the same content. Undefined means any of them can. */
-export function changedTakeoffs(project: Project, accepted: Project) {
+ * so the same object is the same content. Undefined means any of them can. An
+ * added or deleted record also counts as Main's, unless `ownersOnly` is set. */
+export function changedTakeoffs(
+  project: Project,
+  accepted: Project,
+  ownersOnly = false,
+) {
   const differs = (key: string) =>
     !sameValue(Reflect.get(project, key), Reflect.get(accepted, key));
   const main = mainId(accepted);
@@ -214,11 +219,12 @@ export function changedTakeoffs(project: Project, accepted: Project) {
       ...Object.keys(saved).filter((id) => !Object.hasOwn(next, id)),
     ];
     if (!records.length) continue;
-    for (const owners of [
-      collectionOwners(project, key),
-      collectionOwners(accepted, key),
-    ])
-      for (const id of records) changed.add(owners.get(id) ?? main);
+    for (const side of [project, accepted]) {
+      const owners = collectionOwners(side, key);
+      for (const id of records)
+        if (!ownersOnly || Object.hasOwn(side[key], id))
+          changed.add(owners.get(id) ?? main);
+    }
   }
   return changed;
 }
@@ -230,7 +236,7 @@ export function untouchedTakeoffs(project: Project, earlier: Project) {
   const before = { ...earlier, revision, annotations };
   const replaced = (key: string) =>
     Reflect.get(project, key) !== Reflect.get(before, key);
-  const changed = changedTakeoffs(project, before);
+  const changed = changedTakeoffs(project, before, true);
   if (
     !changed ||
     Object.keys({ ...before, ...project }).some(
