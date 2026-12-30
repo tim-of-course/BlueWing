@@ -925,7 +925,7 @@ function createServer(
   );
   tool(
     'activity',
-    'Read claims, devices, job counts, pause status and edits. For one queue use queueView counts for progress, tickets for ready and blocked revisions. Page using nextWorkOffset as workOffset. One coordinator can pass revision as after, workCursor as afterWork and waitSeconds up to 25. Set waitForBatch to skip routine queue updates until settled, blocked or a lease is due. A live edit or message can wake it sooner. Set messagesOnly to sleep through edits and queue updates until a message, a pause or waitSeconds.',
+    'Read claims, devices, job counts, pause status and edits. For one queue use queueView counts for progress, tickets for ready and blocked revisions. Page using nextWorkOffset as workOffset. One coordinator can pass revision as after, workCursor as afterWork and waitSeconds up to 25. Set waitForBatch to sleep through edits and routine queue updates until settled, blocked, a lease is due or a message. Set messagesOnly to sleep through edits and queue updates until a message, a pause or waitSeconds.',
     {
       ...project,
       after: z.int().nonnegative().optional(),

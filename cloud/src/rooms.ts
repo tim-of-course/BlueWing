@@ -156,7 +156,7 @@ export class ProjectRoom extends DurableObject<Env> {
   private watchers = new Set<{
     member: string;
     messages: boolean;
-    messagesOnly?: boolean;
+    ignores?: string[];
     listening?: boolean;
     finish: (reason: string) => void;
   }>();
@@ -166,7 +166,7 @@ export class ProjectRoom extends DurableObject<Env> {
         (!member || watcher.member === member) &&
         (!watcher.listening || reason === 'message' || reason === 'control') &&
         (reason !== 'message' || watcher.messages) &&
-        !(watcher.messagesOnly && ['revision', 'work'].includes(reason))
+        !watcher.ignores?.includes(reason)
       )
         watcher.finish(reason);
   }
@@ -519,9 +519,9 @@ export class ProjectRoom extends DurableObject<Env> {
       while (
         waitSeconds &&
         (messagesOnly ||
+          waitForBatch ||
           (this.ledger.revision === after &&
-            (waitForBatch ||
-              filter.afterWork === undefined ||
+            (filter.afterWork === undefined ||
               workCursor(this.ledger) === filter.afterWork))) &&
         !paused(this.ledger, actor) &&
         !unread(this.ledger, actor)
@@ -555,7 +555,12 @@ export class ProjectRoom extends DurableObject<Env> {
           const watch = {
             member: actor.id,
             messages: !actor.parentId,
-            messagesOnly,
+            // Edits never settle a queue. Submission rechecks against live.
+            ignores: messagesOnly
+              ? ['revision', 'work']
+              : waitForBatch
+                ? ['revision']
+                : [],
             finish: (event: string) => {
               clearTimeout(timeout);
               this.watchers.delete(watch);
