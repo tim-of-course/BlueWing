@@ -779,8 +779,8 @@ void test('rename history skips unchanged records and extension snapshots', asyn
   }
   assert.equal(comparisons, 0);
   assert.equal(reviewCopies, 0);
-  // Construction and review validation share the same resolved applications.
-  assert.equal(constructionCopies, 1);
+  // A name cannot affect any takeoff, so none is resolved again.
+  assert.equal(constructionCopies, 0);
   await session.dispatch(request(session, { name: 'history.undo' }));
   assert.deepEqual(session.project.construction, initial.construction);
   assert.deepEqual(session.project.review, initial.review);

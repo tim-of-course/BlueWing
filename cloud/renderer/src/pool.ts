@@ -27,6 +27,8 @@ interface Item {
   task: Work;
   read: Read;
   directory: ReadDirectory | undefined;
+  /** Reads a project held elsewhere, only for a thread that needs it. */
+  text: (() => string) | undefined;
   resolve: (bytes: Uint8Array) => void;
   reject: (e: Error) => void;
   queuedAt: number;
@@ -56,8 +58,8 @@ const opened = (slot: Slot, { task, key }: Item) =>
     ? slot.models.includes(task.model)
     : slot.key === key;
 
-const isReference = ({ task }: Item) =>
-  task.kind === 'calculate' && !task.project;
+const isReference = ({ task, text }: Item) =>
+  task.kind === 'calculate' && !task.project && !text;
 
 export class Pool {
   private readonly reads = new SourceReads();
@@ -99,12 +101,23 @@ export class Pool {
       Promise.reject(new Error('Expected no PDF')),
     );
   }
+  /** Calculate from a project that this process holds. */
+  open(task: Reference, text: () => string) {
+    if (this.queue.length >= 48)
+      return Promise.reject<Uint8Array>(
+        new RendererBusy('Renderer is busy. Retry shortly.'),
+      );
+    const work = { ...task, kind: 'calculate' as const, project: '' };
+    const read = () => Promise.reject(new Error('Expected no PDF'));
+    return this.submit('model', 0, work, read, undefined, text);
+  }
   private submit(
     key: string,
     size: number,
     task: Work,
     read: Read,
     directory?: () => Promise<Uint8Array>,
+    text?: () => string,
   ) {
     return new Promise<Uint8Array>((resolve, reject) => {
       this.queue.push({
@@ -113,6 +126,7 @@ export class Pool {
         task,
         read,
         directory,
+        text,
         resolve,
         reject,
         queuedAt: Date.now(),
@@ -241,9 +255,11 @@ export class Pool {
       this.pump();
     };
     worker.on('message', receive).once('error', onError).once('exit', onExit);
+    let { task } = item;
+    if (item.text && task.kind === 'calculate' && !opened(slot, item))
+      task = { ...task, project: item.text() };
     const start = (directory?: Uint8Array) => {
-      if (!finished)
-        worker.postMessage({ task: item.task, size: item.size, directory });
+      if (!finished) worker.postMessage({ task, size: item.size, directory });
     };
     if (!slot.last && item.size > smallFile && item.directory)
       void this.reads

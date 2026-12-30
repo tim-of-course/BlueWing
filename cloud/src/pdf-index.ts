@@ -7,7 +7,8 @@ import {
   packIndex,
   pageLimit,
 } from '../../src/pdf/seek-index';
-import { hash, hex, requireThat, type Env } from './common';
+import { hash, hex, requireThat } from './common';
+import type { Env } from './env';
 import { partSize } from '../../src/cloud/protocol';
 
 export const directoryKey = (key: string) => key + '.directory';

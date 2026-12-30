@@ -1,11 +1,11 @@
-import { applyChanges } from '../../../src/core/session';
-import { unpackRevision } from '../../../src/core/membership-delta';
-import { expandOwnership } from '../../../src/cloud/ownership-delta';
+import { catchUp } from '../../../src/cloud/ownership-delta';
 import type { Project } from '../../../src/core/types';
 import type { ModelUpdate } from '../../../src/cloud/jobs';
 import type { Prepared } from '../../../src/cloud/results';
 
 export type WireJobs = Prepared & { update?: ModelUpdate };
+/** Serialized characters. One large project and its drafts fit. */
+const budget = 64_000_000;
 export interface CachedModel {
   workId: string;
   project: Project;
@@ -54,7 +54,7 @@ export class LocalModels {
       return;
     return this.entries.get(args?.workId ?? '') ?? this.entries.get('');
   }
-  private remember(workId: string, project: Project) {
+  remember(workId: string, project: Project) {
     if (project.id !== this.projectId) throw new Error('Mismatched project');
     const previous = this.entries.get(workId);
     if (previous && previous.project.revision >= project.revision) return;
@@ -63,7 +63,7 @@ export class LocalModels {
       this.entries.delete(workId);
     }
     const weight = JSON.stringify(project).length;
-    while (this.entries.size >= 16 || this.used + weight > 12_000_000) {
+    while (this.entries.size >= 16 || this.used + weight > budget) {
       const victim = this.entries.values().next().value;
       if (!victim) break;
       this.entries.delete(victim.workId);
@@ -101,9 +101,8 @@ export class LocalModels {
     if (delta.changes.length) {
       project = structuredClone(project);
       if (fork) project.revision = 0;
-      let changes;
       try {
-        changes = expandOwnership(delta.changes, () => project);
+        catchUp(project, delta.changes);
       } catch (error) {
         // Offer no base that cannot take updates. The next job sends a snapshot.
         if (this.entries.get(base.workId) === base) {
@@ -112,13 +111,6 @@ export class LocalModels {
           this.changed?.();
         }
         throw error;
-      }
-      for (const record of changes) {
-        if (project.revision + 1 !== record.revision)
-          throw new Error('Missing model revision');
-        const change = unpackRevision(record, project.groups);
-        applyChanges(project, change.changes, change.direction);
-        project.revision = change.revision;
       }
     } else if (fork) project = { ...project, revision: 0 };
     if (delta.revision !== project.revision) throw new Error('Stale model');

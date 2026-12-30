@@ -5,7 +5,8 @@ import {
 import { maxPreview } from '../../src/cloud/protocol';
 import { smallFile } from '../../src/pdf/seek-index';
 import { checkWriter } from './access';
-import { bytes, json, requireThat, type Actor, type Env } from './common';
+import { bytes, json, requireThat, type Actor } from './common';
+import type { Env } from './env';
 
 const maxPages = 1000;
 

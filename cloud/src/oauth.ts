@@ -22,8 +22,8 @@ import {
   requireThat,
   str,
   type Actor,
-  type Env,
 } from './common';
+import type { Env } from './env';
 import { passwordLogin, signInOptions } from './identity';
 import { mcp } from './mcp';
 

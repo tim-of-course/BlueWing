@@ -4,12 +4,13 @@ import init, {
   type Sqlite3Static,
 } from '@sqlite.org/sqlite-wasm';
 import { api, bindMember, request, retry } from '../../src/cloud/api';
+import { openProject } from '../../src/cloud/open-project';
 import { uploadSource } from '../../src/cloud/upload';
 import { createPdfRuntime } from '@embedpdf/engine-runtime';
 import wasmUrl from '@embedpdf/engine-runtime-wasm32/embedpdf.wasm?url';
 import { customFile } from '../../src/pdf/file-access';
 import { observeDirectory, smallFile } from '../../src/pdf/seek-index';
-import type { ProjectSync } from '../../src/cloud/protocol';
+import { projectLimit, projectLines } from '../../src/cloud/project-stream';
 import { validateProject } from '../../src/core/commands';
 import {
   collections,
@@ -127,6 +128,13 @@ async function importFile(
   const db = new pool.OpfsSAHPoolDb(filename);
   try {
     const project = readProject(db);
+    // Check before uploading what may be hundreds of megabytes of PDFs.
+    let size = 0;
+    for (const line of projectLines(project)) size += line.length;
+    if (size > projectLimit)
+      throw new Error(
+        `This takeoff is ${(size / 1e6).toFixed(1)} MB without its PDFs. The online limit is ${String(projectLimit / 1e6)} MB. Split the project and import each part.`,
+      );
     const path = 'imports/' + project.id;
     const assets = new Map<
       string,
@@ -197,8 +205,12 @@ async function importFile(
         }
       }
       progress('Saving project…');
+      const takeoff = new Blob(
+        Array.from(projectLines(project), (line) => line + '\n'),
+        { type: 'application/x-ndjson' },
+      );
       const receipt = await retry(() =>
-        api<{ id: string; name: string }>(path, 'POST', project),
+        api<{ id: string; name: string }>(path, 'POST', takeoff),
       );
       return { imported: receipt };
     } catch (error) {
@@ -299,10 +311,9 @@ async function exportFile(
 ) {
   progress('Reading saved estimate…');
   const path = 'projects/' + encodeURIComponent(id);
-  const { snapshot } = await api<ProjectSync>(
+  const { snapshot } = await openProject(
     revision === undefined ? path : path + '/versions/' + String(revision),
   );
-  if (!snapshot) throw new Error('Could not open this project');
   if (revision !== undefined && snapshot.revision !== revision)
     throw new Error('Wrong revision returned');
   validateProject(snapshot);

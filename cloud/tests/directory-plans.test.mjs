@@ -17,6 +17,7 @@ mock.module('cloudflare:workers', () => ({
 }));
 const { sourceProjects } = await import('../src/compute.ts');
 const { ProjectRoom } = await import('../src/rooms.ts');
+const { newSources } = await import('../src/work.ts');
 
 const source = '00000000-0000-4000-8000-000000000001';
 const copied = '00000000-0000-4000-8000-000000000002';
@@ -103,10 +104,11 @@ for (const statistics of [false, true])
       },
       PROJECTS: {
         getByName: () => ({
-          sync: async () => ({
+          lines: async () => ({
             ok: true,
-            value: { snapshot: project(source) },
+            value: { name: 'Plans', assets: ['file'] },
           }),
+          receive: async () => ({ ok: true }),
           initialize: async () => ({ ok: true }),
         }),
       },
@@ -126,10 +128,14 @@ for (const statistics of [false, true])
     jobs[0].task.sheet.assetId = 'staged';
     await assert.rejects(sourceProjects(env, source, jobs), /Missing PDF/);
     const attach = (assetId) =>
-      ProjectRoom.prototype.assetCheck.call({ env }, source, {
-        direction: 'after',
-        changes: { records: [{ collection: 'sheets', after: { assetId } }] },
-      });
+      ProjectRoom.prototype.assetCheck.call(
+        { env },
+        source,
+        newSources({
+          direction: 'after',
+          changes: { records: [{ collection: 'sheets', after: { assetId } }] },
+        }),
+      );
     await attach('file');
     await assert.rejects(attach('staged'), /Upload the PDF/);
     await copyProject(env, actor, source, post({ id: copied, revision: 0 }));

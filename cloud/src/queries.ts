@@ -531,7 +531,7 @@ export function prepare(
   args: Fields,
   from?: ModelBase,
   work?: Work,
-): Job[] | ModelUpdate {
+): Job[] | ModelUpdate | { reference: ModelReference } {
   const session = ledger.session;
   if (args.kind === 'inspect') return inspectRegion(ledger, args);
   if (args.kind === 'survey') {
@@ -597,9 +597,16 @@ export function prepare(
             : undefined;
       if (after !== undefined) {
         const changes = ledger.modelChanges(after, from.compact);
-        if (changes) return { ...job, from, changes };
+        if (changes)
+          return {
+            ...job,
+            from,
+            changes,
+            ...(ledger.server ? { large: true as const } : {}),
+          };
       }
     }
+    if (ledger.server) return { reference: ledger.server.pin(job) };
     if (args.compute === 'cloud')
       ledger.sentEstimate(job.revision, job.takeoffId);
     return [{ ...job, task: { ...job.task, project: session.project } }];

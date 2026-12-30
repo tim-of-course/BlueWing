@@ -1,35 +1,42 @@
 import type { DeltaVersion } from '../../src/cloud/ownership-delta';
 import { DurableObject } from 'cloudflare:workers';
-import { indexChanges } from '../../src/cloud/change-index';
+import {
+  addLine,
+  projectLimit,
+  projectLines,
+  readLines,
+  textStream,
+} from '../../src/cloud/project-stream';
 import type {
   DeviceRequest,
-  Job,
   ModelBase,
   ModelUpdate,
+  ReuseRequest,
 } from '../../src/cloud/jobs';
 import {
   emptyUsage,
   type Edit,
+  type EditResult,
   type DraftReview,
   type Usage,
   type JobSource,
   type SharedPlan,
 } from '../../src/cloud/protocol';
-import type { Project, Sheet } from '../../src/core/types';
-import type { RevisionChange } from '../../src/core/session';
+import type { Project } from '../../src/core/types';
 import { checkReader, checkWriter } from './access';
 import {
+  checkTree,
   fields,
-  id,
   integer,
   now,
   Problem,
   requireThat,
-  room,
+  requireWrite,
+  diagnostic,
   type Actor,
-  type Env,
   type Fields,
 } from './common';
+import { room, type Env } from './env';
 import { Devices, type DeviceRoute } from './devices';
 import type { ExtractedPage, PageLookup } from './compute';
 import { append, conversation, paused, unread, chatOnly } from './chat';
@@ -41,13 +48,9 @@ import {
   unwrap,
   type Operation,
 } from './ledger';
-import {
-  estimateReference,
-  initialPlan,
-  planView,
-  prepare,
-  query,
-} from './queries';
+import { estimateReference, initialPlan, prepare } from './queries';
+import { operations, outline, type OperationName } from './project-server';
+import { Remote, type Arguments, type Result } from './remote';
 import {
   pull,
   queuePage,
@@ -60,19 +63,32 @@ import {
 } from './queue';
 import {
   active,
-  allocate,
   commitWork,
+  mergeWork,
+  newSources,
   workCursor,
   checkWorkArea,
   requireWork,
-  reviewPatch,
-  splitGrid,
-  submission,
   type Address,
   type Submission,
   type Submitted,
   type Work,
 } from './work';
+
+/** Run one read or check. A large project runs it on the project server. */
+async function call<N extends Exclude<OperationName, 'edit' | 'merge'>>(
+  ledger: Ledger,
+  remote: Remote,
+  name: N,
+  ...args: Arguments<N>
+): Promise<Result<N>> {
+  if (ledger.remote) return (await remote.run(name, ...args)).value;
+  const action = operations[name] as (
+    ledger: Ledger,
+    ...args: Arguments<N>
+  ) => Result<N> | Promise<Result<N>>;
+  return action(ledger, ...args);
+}
 
 // A hot project can answer identical live queries without cloning its model or
 // keeping a renderer running. This is a lossy cache, never persistent state.
@@ -126,6 +142,7 @@ export class ProjectRoom extends DurableObject<Env> {
     this.ctx.storage,
     this.env.MEMBERSHIP_JOURNAL === 'compact',
   );
+  private remote = new Remote(this.env, this.ledger, this.ctx.id.name);
   /** Rooms are named by organization and project. */
   private get projectId() {
     const project = this.ctx.id.name?.split(':')[1];
@@ -267,11 +284,7 @@ export class ProjectRoom extends DurableObject<Env> {
       );
       if (!pending) return initial;
       await pending;
-      await checkReader(
-        this.env,
-        actor,
-        this.ledger.session.observation.projectId,
-      );
+      await checkReader(this.env, actor, this.projectId);
       return unwrap(await this.ledger.run(read));
     });
   }
@@ -298,6 +311,7 @@ export class ProjectRoom extends DurableObject<Env> {
         projectId,
         operationId,
         input,
+        (view) => call(this.ledger, this.remote, 'plan', view),
       );
       this.privateNotice(actor, 'message', 'messages.send');
       return message;
@@ -318,22 +332,127 @@ export class ProjectRoom extends DurableObject<Env> {
       return this.ledger.session.project;
     });
   }
+  /** Build a new project from lines, without a second copy as text. */
+  receive(
+    input: ReadableStream<Uint8Array>,
+    identity: Pick<Project, 'id' | 'name'>,
+    assets: string[],
+    large: boolean,
+  ) {
+    return this.ledger.run(async () => {
+      if (this.ledger.revision !== undefined) {
+        await input.cancel();
+        return;
+      }
+      const ready = new Set<unknown>(assets);
+      const check = (used: unknown[]) => {
+        requireThat(
+          used.every((asset) => ready.has(asset)),
+          409,
+          'Upload every referenced source PDF before publishing',
+        );
+      };
+      if (large) {
+        check((await this.remote.create(input, identity)).assets);
+        // Keep the server's validated copy, not the lines as uploaded.
+        await this.remote.checkpoint(0);
+        this.ledger.kv.put('revision', 0);
+        return;
+      }
+      await command(async () => {
+        const project: Record<string, unknown> = {};
+        let length = 0;
+        for await (const line of readLines(input)) {
+          length += line.length;
+          requireThat(length <= projectLimit, 413, 'Project is too large');
+          const row: unknown = JSON.parse(line);
+          checkTree(row);
+          addLine(project, fields(row));
+        }
+        check(
+          Object.values(fields(project.sheets)).map(
+            (sheet) => fields(sheet).assetId,
+          ),
+        );
+        Object.assign(project, identity, { revision: 0 });
+        this.ledger.initialize(project as unknown as Project);
+      });
+    });
+  }
+  /** Lines for a new copy of the head, or of an earlier revision. */
+  lines(actor: Actor, revision: number, historical: boolean) {
+    return this.ledger.run(async () => {
+      if (historical) this.checkVersion(actor, revision);
+      else
+        requireThat(
+          this.ledger.head === revision,
+          409,
+          'The saved project changed. Refresh before copying it.',
+        );
+      if (this.ledger.remote)
+        return {
+          ...(await this.remote.outline(revision)),
+          lines: await this.remote.read(revision),
+          large: true,
+        };
+      const project = historical
+        ? this.ledger.snapshot(revision)
+        : this.ledger.session.accepted;
+      return {
+        ...outline(project),
+        lines: textStream(projectLines(project), '\n'),
+        large: false,
+      };
+    });
+  }
+  /** A large project leaves as its last saved copy and the edits since. */
+  private stored(revision: number) {
+    return textStream(this.ledger.catchUpText(revision));
+  }
   sync(actor: Actor, after: number, compact: DeltaVersion = false) {
-    return this.ledger.run(() => this.ledger.sync(actor, after, compact));
+    const read = () => {
+      const { snapshot, ...rest } = this.ledger.sync(actor, after, compact);
+      if (snapshot) return { ...rest, snapshot };
+      return rest.changes
+        ? rest
+        : { ...rest, stream: this.stored(rest.revision) };
+    };
+    // Saved rows answer this. Opening never waits for a merge to finish.
+    return this.ledger.revision !== undefined && this.ledger.remote
+      ? attempt(read)
+      : this.ledger.run(read);
+  }
+  /** Everything a device needs to hold this exact revision itself. */
+  model() {
+    return attempt(() =>
+      textStream(this.ledger.modelLines(this.ledger.head, 0), '\n'),
+    );
+  }
+  /** Give the project server the revision that a draft started from. */
+  serveBase(revision: number) {
+    return attempt(() => {
+      integer(revision, 'revision', 0, this.ledger.head);
+      return this.remote.serveBase(revision);
+    });
+  }
+  private checkVersion(actor: Actor, revision: number) {
+    requireThat(
+      actor.kind === 'session' && actor.role === 'owner',
+      403,
+      'Only owners can recover earlier revisions.',
+    );
+    integer(revision, 'revision', 0, this.ledger.head);
   }
   version(actor: Actor, revision: number) {
     return this.ledger.run(() => {
-      requireThat(
-        actor.kind === 'session' && actor.role === 'owner',
-        403,
-        'Only owners can recover earlier revisions.',
-      );
-      integer(revision, 'revision', 0, this.ledger.head);
-      return { snapshot: this.ledger.snapshot(revision) };
+      this.checkVersion(actor, revision);
+      return this.ledger.isLarge(revision)
+        ? { stream: this.stored(revision) }
+        : { snapshot: this.ledger.snapshot(revision) };
     });
   }
   query(args: Fields) {
-    return this.ledger.run(() => query(this.ledger, args));
+    return this.ledger.run(() => call(this.ledger, this.remote, 'query', args));
   }
   prepare(
     actor: Actor,
@@ -346,11 +465,15 @@ export class ProjectRoom extends DurableObject<Env> {
       const key = !local && estimateKey(args, this.ledger.revision);
       const cached = key && this.estimates.get(key);
       if (cached) return { cached };
-      const reference = reuse && (await estimateReference(this.ledger, args));
+      const { remote } = this.ledger;
+      const reference =
+        reuse && !remote && (await estimateReference(this.ledger, args));
       if (reference) return { reference };
-      const jobs = prepare(this.ledger, args, from);
+      const jobs = remote
+        ? (await this.remote.run('prepare', args, from ?? null, null)).value
+        : prepare(this.ledger, args, from);
       if (args.showInWingman && Array.isArray(args.regions)) {
-        const visual = planView(this.ledger.session, {
+        const visual = await call(this.ledger, this.remote, 'plan', {
           ...args,
           ...fields(args.regions[0]),
         });
@@ -508,17 +631,8 @@ export class ProjectRoom extends DurableObject<Env> {
     for (const source of sources) usage[source]++;
     this.ledger.kv.put('usage', usage);
   }
-  private async assetCheck(projectId: string, change: RevisionChange) {
-    const ids = new Set<string>();
-    for (const record of change.changes.records) {
-      if (record.collection !== 'sheets') continue;
-      const value = record[change.direction] as Sheet | undefined;
-      const previous = record[
-        change.direction === 'after' ? 'before' : 'after'
-      ] as Sheet | undefined;
-      if (value && value.assetId !== previous?.assetId)
-        ids.add(id(value.assetId, 'source ID'));
-    }
+  private async assetCheck(projectId: string, sources: string[]) {
+    const ids = new Set(sources);
     if (!ids.size) return;
     // +ready keeps SQLite on the project key, not the index of all ready files.
     const rows = await this.env.DIRECTORY.prepare(
@@ -543,12 +657,7 @@ export class ProjectRoom extends DurableObject<Env> {
         this.env.DIRECTORY.prepare(
           'UPDATE projects SET revision=?,updated=unixepoch(),name=? WHERE id=? AND revision<?',
         )
-          .bind(
-            revision,
-            this.ledger.session.projectName,
-            this.projectId,
-            revision,
-          )
+          .bind(revision, this.ledger.projectName, this.projectId, revision)
           .run(),
       );
     }
@@ -567,13 +676,42 @@ export class ProjectRoom extends DurableObject<Env> {
       this.checkPause(actor);
       const projectId = this.projectId;
       await checkWriter(this.env, actor, projectId);
-      const reply = await this.ledger.edit(actor, edit, (entry) =>
-        this.assetCheck(projectId, entry),
-      );
+      const reply = this.ledger.remote
+        ? await this.editRemote(actor, projectId, edit)
+        : await this.ledger.edit(actor, edit, (entry) =>
+            this.assetCheck(projectId, newSources(entry)),
+          );
       if (reply.result.changed && !reply.replayed)
         this.notify(actor, 'revision', edit.name);
       return reply;
     });
+  }
+  private async editRemote(
+    actor: Actor,
+    projectId: string,
+    edit: Edit,
+  ): Promise<EditResult> {
+    const op = await operation(actor, edit.operationId, edit);
+    const prior = this.ledger.replay(op) as EditResult | undefined;
+    if (prior) return { ...prior, replayed: true };
+    const { value, ...accepted } = await this.remote.run(
+      'edit',
+      actor,
+      edit,
+      null,
+    );
+    await this.assetCheck(projectId, value.sources);
+    this.ledger.commit(actor, op, value.reply, undefined, accepted);
+    this.checkpoint(accepted.checkpoint);
+    return value.reply;
+  }
+  private checkpoint(revision: number | undefined) {
+    if (revision === undefined) return;
+    this.ctx.waitUntil(
+      this.remote.checkpoint(revision).catch((error: unknown) => {
+        console.warn('Saved copy is missing', diagnostic(error));
+      }),
+    );
   }
   start(
     actor: Actor,
@@ -600,30 +738,18 @@ export class ProjectRoom extends DurableObject<Env> {
         'The live project changed before work started. Review the current plan.',
         { revision },
       );
-      const requests = Array.isArray(plan)
-        ? plan
-        : splitGrid(this.ledger, plan);
-      const open = active(this.ledger);
-      requireThat(
-        requests.length > 0 &&
-          requests.length <= 32 &&
-          open.length + requests.length <= 100,
-        400,
-        'Start 1 to 32 workspaces at once, up to 100 active in a project',
+      const assigned = await call(
+        this.ledger,
+        this.remote,
+        'allocate',
+        actor,
+        plan,
+        active(this.ledger),
       );
-      // Proposal grants cannot close their own workspaces. Keep one full
-      // batch available for editors across all members and connections.
-      if (actor.draftOnly)
-        requireThat(
-          open.filter((w) => w.proposal).length + requests.length <= 100 - 32,
-          409,
-          'Up to 68 proposals can be open in this project. Ask members to review drafts in Cloud → Agents before starting more.',
-        );
       const order = workCursor(this.ledger) * 32;
-      const assigned = requests.map((input, index) => {
-        const info = allocate(this.ledger, actor, fields(input), open);
-        if (queue)
-          info.ticket = {
+      if (queue)
+        for (const [index, work] of assigned.entries())
+          work.ticket = {
             queue,
             order: order + index,
             state: 'pending',
@@ -631,9 +757,6 @@ export class ProjectRoom extends DurableObject<Env> {
             handoffRevision: 0,
             updated: now(),
           };
-        open.push(info);
-        return info;
-      });
       commitWork(this.ledger, actor, op, assigned, assigned);
       this.notify(actor, 'work', 'work.start');
       return assigned;
@@ -698,6 +821,9 @@ export class ProjectRoom extends DurableObject<Env> {
         : undefined;
       if (completed) return { completed };
       const work = requireWork(this.ledger, actor, workId);
+      // The project server gives a draft its first revision.
+      if (includeProject && this.ledger.isLarge(work.baseRevision))
+        return { work, large: true };
       if (includeProject && plan) {
         const jobs = initialPlan(this.ledger, work, plan);
         if (jobs) return { work, jobs };
@@ -719,64 +845,15 @@ export class ProjectRoom extends DurableObject<Env> {
     return this.ledger.run(async () => {
       this.checkPause(actor);
       const work = requireWork(this.ledger, actor, proposal.address.workId);
-      const session = this.ledger.session;
-      const warnings = await reviewPatch(session.project, work, proposal);
-      const changed = await command(() =>
-        session.previewChanges(proposal.patch),
+      return call(
+        this.ledger,
+        this.remote,
+        'review',
+        work,
+        proposal,
+        quantities ?? null,
+        recordPage ?? null,
       );
-      const offset = recordPage?.offset ?? 0;
-      const { total, records } = indexChanges(
-        proposal.patch,
-        'after',
-        offset,
-        recordPage?.limit ?? 40,
-      );
-      requireThat(
-        offset <= total,
-        400,
-        'Offset is past the last changed record.',
-      );
-      const summary = {
-        workId: work.id,
-        agent: work.agent,
-        scope: work.scope,
-        ...(work.bounds ? { bounds: work.bounds } : {}),
-        baseRevision: work.baseRevision,
-        revision: proposal.revision,
-        liveRevision: session.observation.expectedRevision,
-        changed,
-        changedRecords: total,
-        warnings,
-        records,
-        next: offset + records.length < total ? offset + records.length : null,
-      };
-      const jobs: Job[] = [];
-      if (quantities) {
-        requireThat(
-          !proposal.patch.records.some(
-            (r) =>
-              r.collection === 'takeoffs' &&
-              r.id === work.takeoffId &&
-              !r.after,
-          ),
-          409,
-          'Quantity impact requires the reviewed takeoff to still exist.',
-        );
-        jobs.push({
-          projectId: proposal.address.projectId,
-          revision: summary.liveRevision,
-          takeoffId: work.takeoffId,
-          task: {
-            kind: 'calculate',
-            project: session.project,
-            takeoffId: work.takeoffId,
-            command: { name: 'impact' },
-            impact: proposal.patch,
-            ...quantities,
-          },
-        });
-      }
-      return { summary, jobs };
     });
   }
   merge(actor: Actor, proposal: Submission, assignment?: number) {
@@ -805,20 +882,19 @@ export class ProjectRoom extends DurableObject<Env> {
         409,
         'Report ready with work_next and submit the current attempt.',
       );
-      const session = this.ledger.session;
-      const warnings = await reviewPatch(session.project, work, proposal);
-      const merged = await command(() =>
-        session.mergeChanges(proposal.patch, actor.id),
-      );
-      const value: Submitted = {
+      const { value, ...accepted } = this.ledger.remote
+        ? await this.remote.run('merge', actor, work, proposal)
+        : { value: await mergeWork(this.ledger, actor, work, proposal) };
+      commitWork(
+        this.ledger,
+        actor,
+        op,
+        value,
         workId,
-        merged,
-        revision: session.observation.expectedRevision,
-        changedRecords: indexChanges(proposal.patch, 'after', 0, 0).total,
-        warnings,
-      };
-      commitWork(this.ledger, actor, op, value, workId);
-      this.notify(actor, merged ? 'revision' : 'work', 'branch.merge');
+        'projectName' in accepted ? accepted : undefined,
+      );
+      if ('checkpoint' in accepted) this.checkpoint(accepted.checkpoint);
+      this.notify(actor, value.merged ? 'revision' : 'work', 'branch.merge');
       return value;
     });
   }
@@ -897,7 +973,7 @@ export class ProjectRoom extends DurableObject<Env> {
   }
   device(
     actor: Actor,
-    job: DeviceRequest['job'] | ModelUpdate,
+    job: DeviceRequest['job'] | ModelUpdate | ReuseRequest['job'],
     fingerprint: string,
     options: DeviceRoute,
   ) {
@@ -920,6 +996,7 @@ export class WorkRoom extends DurableObject<Env> {
     this.ctx.storage,
     this.env.MEMBERSHIP_JOURNAL === 'compact',
   );
+  private remote = new Remote(this.env, this.ledger, this.ctx.id.name);
   private async open(
     actor: Actor,
     address: Address,
@@ -938,6 +1015,7 @@ export class WorkRoom extends DurableObject<Env> {
         plan,
       ),
     );
+    if (state.large) this.ledger.linkBase(state.work.baseRevision);
     if (state.base)
       this.ledger.seedWorkspace(
         state.base,
@@ -954,7 +1032,19 @@ export class WorkRoom extends DurableObject<Env> {
   query(actor: Actor, address: Address, args: Fields) {
     return this.ledger.run(async () => {
       const work = await this.ensure(actor, address);
-      return query(this.ledger, { ...args, takeoffId: work.takeoffId });
+      return call(this.ledger, this.remote, 'query', {
+        ...args,
+        takeoffId: work.takeoffId,
+      });
+    });
+  }
+  /** This draft's exact head, for a device to hold. */
+  model(actor: Actor, address: Address) {
+    return this.ledger.run(async () => {
+      await this.ensure(actor, address);
+      return this.ledger.remote
+        ? this.remote.read(this.ledger.head)
+        : textStream(projectLines(this.ledger.session.accepted), '\n');
     });
   }
   changedRecords(
@@ -1001,6 +1091,9 @@ export class WorkRoom extends DurableObject<Env> {
       requireThat(work, 404, 'Unknown or closed workspace');
       if (jobs) return jobs;
       const scoped = { ...args, takeoffId: work.takeoffId };
+      if (this.ledger.remote)
+        return (await this.remote.run('prepare', scoped, from ?? null, work))
+          .value;
       const reference = reuse && (await estimateReference(this.ledger, scoped));
       if (reference) return { reference };
       return prepare(this.ledger, scoped, from, work);
@@ -1086,13 +1179,7 @@ export class WorkRoom extends DurableObject<Env> {
       status: 'blocked',
     };
     const checked = await attempt(async () => {
-      const proposal = await submission(
-        address,
-        work,
-        'review',
-        this.ledger.snapshot(0),
-        this.ledger.session.project,
-      );
+      const proposal = await this.propose(address, work);
       return unwrap(
         await room(this.env, actor, projectId).review(actor, proposal),
       ).summary;
@@ -1149,10 +1236,11 @@ export class WorkRoom extends DurableObject<Env> {
     actor: Actor,
     address: Address,
     work: Work,
-    edit: Edit,
+    request: Edit,
     attempt?: number,
     op?: Operation,
-  ) {
+  ): Promise<EditResult> {
+    const edit = { ...request, takeoffId: work.takeoffId };
     await checkWriter(this.env, actor, address.projectId, 'draft');
     requireThat(
       !actor.draftOnly || work.proposal,
@@ -1171,13 +1259,26 @@ export class WorkRoom extends DurableObject<Env> {
       409,
       'Workspace revision changed. Read the workspace before editing.',
     );
+    if (this.ledger.remote) {
+      requireWrite(actor, 'draft');
+      const key = op ?? (await operation(actor, edit.operationId, edit));
+      const prior = this.ledger.replay(key) as EditResult | undefined;
+      if (prior) return { ...prior, replayed: true };
+      const { value, ...accepted } = await this.remote.run(
+        'edit',
+        actor,
+        edit,
+        work,
+      );
+      return this.ledger.commit(actor, key, value.reply, undefined, accepted);
+    }
     const sheet =
       work.bounds && work.sheetId
         ? this.ledger.session.sheetInfo(work.sheetId)
         : undefined;
     return this.ledger.edit(
       actor,
-      { ...edit, takeoffId: work.takeoffId },
+      edit,
       work.bounds
         ? (change) => {
             checkWorkArea(work, sheet, change.changes);
@@ -1185,6 +1286,16 @@ export class WorkRoom extends DurableObject<Env> {
         : undefined,
       'draft',
       op,
+    );
+  }
+  private propose(address: Address, work: Work, operationId = 'review') {
+    return call(
+      this.ledger,
+      this.remote,
+      'propose',
+      address,
+      work,
+      operationId,
     );
   }
   review(
@@ -1197,19 +1308,12 @@ export class WorkRoom extends DurableObject<Env> {
   ) {
     return this.ledger.run(async () => {
       const work = await this.ensure(actor, address);
-      const session = this.ledger.session;
       requireThat(
-        expectedRevision === session.observation.expectedRevision,
+        expectedRevision === this.ledger.head,
         409,
         'Read the latest workspace before reviewing',
       );
-      const proposal = await submission(
-        address,
-        work,
-        'review',
-        this.ledger.snapshot(0),
-        session.project,
-      );
+      const proposal = await this.propose(address, work);
       if (expectedLiveRevision !== undefined)
         proposal.expectedLiveRevision = expectedLiveRevision;
       return unwrap(
@@ -1235,13 +1339,7 @@ export class WorkRoom extends DurableObject<Env> {
       // failure must not strand the assignment. Discard still checks the
       // exact draft revision and queue attempt in the write transaction.
       const comparison = await attempt(async () => {
-        const proposal = await submission(
-          address,
-          work,
-          'review',
-          this.ledger.snapshot(0),
-          this.ledger.session.project,
-        );
+        const proposal = await this.propose(address, work);
         const { summary } = unwrap(
           await room(this.env, actor, address.projectId).review(
             actor,
@@ -1298,19 +1396,12 @@ export class WorkRoom extends DurableObject<Env> {
         return submitted;
       }
       requireThat(work, 404, 'Unknown or closed workspace');
-      const session = this.ledger.session;
       requireThat(
-        expectedRevision === session.observation.expectedRevision,
+        expectedRevision === this.ledger.head,
         409,
         'Read the latest workspace before submitting',
       );
-      const proposal = await submission(
-        address,
-        work,
-        operationId,
-        this.ledger.snapshot(0),
-        session.project,
-      );
+      const proposal = await this.propose(address, work, operationId);
       if (expectedLiveRevision !== undefined)
         proposal.expectedLiveRevision = expectedLiveRevision;
       if (rejectDuplicates !== undefined)

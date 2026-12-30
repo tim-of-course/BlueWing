@@ -21,8 +21,8 @@ import {
   requireWrite,
   str,
   type Actor,
-  type Env,
 } from './common';
+import type { Env } from './env';
 
 interface AssetRow {
   id: string;

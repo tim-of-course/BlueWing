@@ -1,11 +1,18 @@
 import { traceOverlaps } from '../../src/core/trace-overlap';
 import { sameValue } from '../../src/core/merge';
-import { changesBetween, type Changes } from '../../src/core/session';
+import {
+  changesBetween,
+  type Changes,
+  type RevisionChange,
+} from '../../src/core/session';
 import type { Project, Geometry, Sheet } from '../../src/core/types';
-import type { Box } from '../../src/cloud/jobs';
+import type { Box, Job, ModelTask } from '../../src/cloud/jobs';
+import { indexChanges } from '../../src/cloud/change-index';
 import { sheetBounds } from './queries';
 import { takeoffProject } from '../../src/core/takeoffs';
 import {
+  fields,
+  id as identifier,
   integer,
   now,
   requireThat,
@@ -14,7 +21,7 @@ import {
   type Actor,
   type Fields,
 } from './common';
-import type { Ledger, Operation } from './ledger';
+import { command, type Ledger, type Operation, type Accepted } from './ledger';
 import type { Ticket } from './queue';
 import { referencedTargets, dependencySignature } from './dependencies';
 
@@ -106,13 +113,15 @@ export function commitWork<T>(
   op: Operation,
   receipt: T,
   change: Work[] | string,
+  accepted?: Accepted,
 ) {
   const cursor = workCursor(ledger);
-  const value = ledger.commit(actor, op, receipt, () => {
+  const save = () => {
     ledger.kv.put('work-cursor', cursor + 1);
     if (typeof change === 'string') ledger.kv.delete('work:' + change);
     else for (const work of change) ledger.kv.put('work:' + work.id, work);
-  });
+  };
+  const value = ledger.commit(actor, op, receipt, save, accepted);
   const roster = rosters.get(ledger);
   if (roster?.cursor === cursor) {
     if (typeof change === 'string') roster.items.delete(change);
@@ -253,6 +262,136 @@ export function allocate(
     scope,
     baseRevision: session.observation.expectedRevision,
     created: now(),
+  };
+}
+/** Scope one or more new workspaces. The caller saves and queues them. */
+export function allocateAll(
+  ledger: Ledger,
+  actor: Actor,
+  plan: Fields[] | Fields,
+  open: Work[],
+): Work[] {
+  const requests = Array.isArray(plan) ? plan : splitGrid(ledger, plan);
+  requireThat(
+    requests.length > 0 &&
+      requests.length <= 32 &&
+      open.length + requests.length <= 100,
+    400,
+    'Start 1 to 32 workspaces at once, up to 100 active in a project',
+  );
+  // Proposal grants cannot close their own workspaces. Keep one full
+  // batch available for editors across all members and connections.
+  if (actor.draftOnly)
+    requireThat(
+      open.filter((w) => w.proposal).length + requests.length <= 100 - 32,
+      409,
+      'Up to 68 proposals can be open in this project. Ask members to review drafts in Cloud → Agents before starting more.',
+    );
+  const taken = [...open];
+  return requests.map((input) => {
+    const work = allocate(ledger, actor, fields(input), taken);
+    taken.push(work);
+    return work;
+  });
+}
+/** PDFs an edit attaches to a sheet for the first time. */
+export function newSources({ changes, direction }: RevisionChange) {
+  const ids = new Set<string>();
+  for (const record of changes.records) {
+    if (record.collection !== 'sheets') continue;
+    const value = record[direction] as Sheet | undefined;
+    const previous = record[direction === 'after' ? 'before' : 'after'] as
+      Sheet | undefined;
+    if (value && value.assetId !== previous?.assetId)
+      ids.add(identifier(value.assetId, 'source ID'));
+  }
+  return [...ids];
+}
+interface Page {
+  limit: number;
+  offset: number;
+}
+/** Check a draft against the live project without changing either. */
+export async function reviewWork(
+  ledger: Ledger,
+  work: Work,
+  proposal: Submission,
+  quantities?: Page | null,
+  recordPage?: Page | null,
+) {
+  const { session } = ledger;
+  const live = session.accepted as Project;
+  const warnings = await reviewPatch(live, work, proposal);
+  const changed = await command(() => session.previewChanges(proposal.patch));
+  const offset = recordPage?.offset ?? 0;
+  const { total, records } = indexChanges(
+    proposal.patch,
+    'after',
+    offset,
+    recordPage?.limit ?? 40,
+  );
+  requireThat(offset <= total, 400, 'Offset is past the last changed record.');
+  const summary = {
+    workId: work.id,
+    agent: work.agent,
+    scope: work.scope,
+    ...(work.bounds ? { bounds: work.bounds } : {}),
+    baseRevision: work.baseRevision,
+    revision: proposal.revision,
+    liveRevision: live.revision,
+    changed,
+    changedRecords: total,
+    warnings,
+    records,
+    next: offset + records.length < total ? offset + records.length : null,
+  };
+  if (!quantities) return { summary, jobs: [] as Job[] };
+  requireThat(
+    !proposal.patch.records.some(
+      (r) => r.collection === 'takeoffs' && r.id === work.takeoffId && !r.after,
+    ),
+    409,
+    'Quantity impact requires the reviewed takeoff to still exist.',
+  );
+  const task: Omit<ModelTask, 'project'> = {
+    kind: 'calculate',
+    takeoffId: work.takeoffId,
+    command: { name: 'impact' },
+    impact: proposal.patch,
+    ...quantities,
+  };
+  const job = {
+    projectId: proposal.address.projectId,
+    revision: summary.liveRevision,
+    takeoffId: work.takeoffId,
+  };
+  return ledger.server
+    ? {
+        summary,
+        jobs: [] as Job[],
+        reference: ledger.server.pin({ ...job, task }),
+      }
+    : { summary, jobs: [{ ...job, task: { ...task, project: live } }] };
+}
+/** Apply a draft to the live project. The caller commits the receipt. */
+export async function mergeWork(
+  ledger: Ledger,
+  actor: Actor,
+  work: Work,
+  proposal: Submission,
+): Promise<Submitted> {
+  const { session } = ledger;
+  const live = session.accepted as Project;
+  const warnings = await reviewPatch(live, work, proposal);
+  const merged = await command(() =>
+    session.mergeChanges(proposal.patch, actor.id),
+  );
+  return {
+    workId: work.id,
+    merged,
+    revision: session.observation.expectedRevision,
+    changedRecords: indexChanges(proposal.patch, 'after', 0, 0).total,
+    warnings,
   };
 }
 function intersects(a: Box, b: Box) {

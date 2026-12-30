@@ -1,6 +1,6 @@
 import { csvRow, type CsvRow } from './csv';
 import type { CommandDefinition, PayloadSchema } from './commands';
-import type { CommandCall, Project, Takeoff } from './types';
+import type { Assignment, CommandCall, Project, Takeoff } from './types';
 import type {
   CalculationSnapshot,
   ConstructionSnapshot,
@@ -771,8 +771,46 @@ export const detailedCommands: CommandDefinition[] = [
   ),
 ];
 
-export function validateDetailed(project: Project): void {
-  const resolved = resolveConstruction(project, 'read');
+/** A wall condition can name a matching condition on another wall. */
+const sharesConditions = (entry: Assignment) =>
+  [
+    entry.wallOverrides,
+    ...Object.values(entry.geometryDetails ?? {}).map(({ wall }) => wall),
+  ].some((settings) => settings?.conditions?.length);
+
+/** Applications that were valid before and did not change can be left out,
+ * except where another record's check reads them. */
+export function validateDetailed(
+  project: Project,
+  unchanged?: (assignment: Assignment) => boolean,
+  accepted?: Project,
+): void {
+  let include: Parameters<typeof resolveConstruction>[2];
+  if (unchanged && accepted) {
+    const read = new Set<string>();
+    for (const { wallId } of Object.values(
+      project.construction?.openings ?? {},
+    ))
+      read.add(wallId);
+    for (const mark of Object.values(project.review?.marks ?? {}))
+      read.add(mark.target.id);
+    for (const { sources } of Object.values(project.review?.snippets ?? {}))
+      for (const source of sources) read.add(source.id);
+    const skip = new Map<Assignment, boolean>();
+    include = (id, geometryId, assignment) => {
+      let same = skip.get(assignment);
+      if (same === undefined) {
+        same = unchanged(assignment) && !sharesConditions(assignment);
+        skip.set(assignment, same);
+      }
+      return (
+        !same ||
+        read.has(id) ||
+        project.geometries[geometryId] !== accepted.geometries[geometryId]
+      );
+    };
+  }
+  const resolved = resolveConstruction(project, 'read', include);
   validateConstruction(project, resolved);
   if (project.review) validateReview(project, project.review, resolved);
 }

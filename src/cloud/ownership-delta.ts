@@ -1,7 +1,8 @@
-import type { RevisionChange } from '../core/session';
-import type { JournalChange } from '../core/membership-delta';
+import { applyChanges, type RevisionChange } from '../core/session';
+import { unpackRevision, type JournalChange } from '../core/membership-delta';
+import { sameValue } from '../core/merge';
 import { ownedCollections } from '../core/takeoffs';
-import type { Takeoff } from '../core/types';
+import type { Project, Takeoff } from '../core/types';
 
 type Owned = (typeof ownedCollections)[number];
 /** The newest delta a reader accepts. True is the original group-only form. */
@@ -19,11 +20,18 @@ interface OwnershipDelta {
     suffix: number,
     check: number,
   ][];
+  /** Rows whose unchanged copy records were left out. */
+  copies?: number[];
 }
 export type WireChange = JournalChange | OwnershipDelta;
 
 const body = (change: JournalChange): RevisionChange =>
   'format' in change ? change.entry : change;
+/** The saved entry, whichever format it is packed in. ID lists may be cut. */
+export const journalEntry = (change: WireChange): RevisionChange =>
+  'format' in change && change.format === 'members/2'
+    ? body(change.change)
+    : body(change);
 function replaceRecords(
   change: JournalChange,
   records: RevisionChange['changes']['records'],
@@ -43,10 +51,12 @@ function checksum(ids: string[]) {
   return hash >>> 0;
 }
 
-/** Keep only the differing middles of each takeoff's ownership lists. */
+/** Keep only the differing middles of each takeoff's ownership lists. Copy
+ * records are long and an ordinary edit never changes them. */
 export function packOwnership(change: JournalChange): WireChange {
   const { changes, direction } = body(change);
   const spans: OwnershipDelta['spans'] = [];
+  const copies: number[] = [];
   const records = changes.records.map((record, row) => {
     if (record.collection !== 'takeoffs' || !record.before || !record.after)
       return record;
@@ -73,18 +83,25 @@ export function packOwnership(change: JournalChange): WireChange {
       const target = direction === 'after' ? b : a;
       spans.push([row, key, prefix, suffix, checksum(target)]);
     }
-    return {
+    const packed = {
       ...record,
       before: { ...before, owned: left },
       after: { ...after, owned: right },
     };
+    if (before.copies && sameValue(before.copies, after.copies)) {
+      copies.push(row);
+      delete packed.before.copies;
+      delete packed.after.copies;
+    }
+    return packed;
   });
-  if (!spans.length) return change;
+  if (!spans.length && !copies.length) return change;
   return {
     format: 'members/2',
     revision: change.revision,
     change: replaceRecords(change, records),
     spans,
+    ...(copies.length ? { copies } : {}),
   };
 }
 
@@ -116,7 +133,7 @@ function expand(
   current: Map<string, Takeoff>,
 ): JournalChange {
   if (!('format' in update) || update.format !== 'members/2') return update;
-  const { change, spans } = update;
+  const { change, spans, copies: omitted = [] } = update;
   const { changes, direction } = body(change);
   const records = changes.records.slice();
   for (const [row, key, prefix, suffix, check] of spans) {
@@ -151,5 +168,26 @@ function expand(
       after: { ...after, owned: { ...after.owned, [key]: right } },
     };
   }
+  for (const row of omitted) {
+    const record = records[row];
+    const copies = record && current.get(record.id)?.copies;
+    if (!record?.before || !record.after || !copies)
+      throw new Error('Copy records do not match their revision');
+    records[row] = {
+      ...record,
+      before: { ...record.before, copies } as Takeoff,
+      after: { ...record.after, copies } as Takeoff,
+    };
+  }
   return replaceRecords(change, records);
+}
+/** Bring a private copy of a project up to date with later saved edits. */
+export function catchUp(project: Project, updates: WireChange[]) {
+  for (const record of expandOwnership(updates, () => project)) {
+    if (record.revision !== project.revision + 1)
+      throw new Error('Missing project revision');
+    const change = unpackRevision(record, project.groups);
+    applyChanges(project, change.changes, change.direction);
+    project.revision = change.revision;
+  }
 }

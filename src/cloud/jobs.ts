@@ -157,6 +157,8 @@ export interface ModelUpdate extends Omit<Job, 'task'> {
   task: Omit<ModelTask, 'project'>;
   from: ModelBase;
   changes: WireChange[];
+  /** The project is on the project server, and calculations take longer. */
+  large?: true;
 }
 export interface DeviceRequest {
   kind: 'compute';
@@ -176,8 +178,14 @@ export interface ReuseRequest {
   fingerprint: string;
   job: Omit<ModelUpdate, 'from' | 'changes'>;
 }
-/** A later page of an estimate the renderer was already sent. The model is a
- * hash of the exact takeoff and project, so it can only match that content. */
+/** Ask a device for the exact revision of a large project before it is needed. */
+export interface PullRequest {
+  kind: 'pull';
+  workId: string;
+  revision: number;
+}
+/** An estimate whose project the renderer already has. The model names the
+ * exact takeoff and project content, so it can never match anything else. */
 export type ModelReference = ReuseRequest['job'] & { model: string };
 export function reuseModel(
   request: ReuseRequest,

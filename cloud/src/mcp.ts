@@ -34,15 +34,14 @@ import {
   diagnostic,
   Problem,
   requireThat,
-  room,
   str,
-  workspace,
   type Actor,
-  type Env,
   type Fields,
 } from './common';
+import { room, workspace, type Env } from './env';
 import {
   compute,
+  computeReference,
   tryReference,
   tryUpdate,
   tryTextPages,
@@ -351,7 +350,7 @@ function createServer(
   }
   async function execute(
     args: Fields,
-    review?: { jobs: Job[]; summary: Fields },
+    review?: { jobs: Job[]; summary: Fields; reference?: ModelReference },
     offer?: ModelBase,
     reuse = true,
   ): Promise<CallToolResult> {
@@ -383,7 +382,7 @@ function createServer(
       args.compute !== 'team';
     const from = args.kind === 'calculate' ? (local ? hint : offer) : undefined;
     const jobs =
-      review?.jobs ??
+      (review?.reference ? { reference: review.reference } : review?.jobs) ??
       unwrap<
         Job[] | ModelUpdate | { cached: string } | { reference: ModelReference }
       >(
@@ -403,7 +402,14 @@ function createServer(
       if ('reference' in jobs) {
         const { reference } = jobs;
         const started = Date.now();
-        const reply = await tryReference(env, actor, reference);
+        const reply = reference.large
+          ? await computeReference(env, actor, reference, args.compute)
+          : await tryReference(env, actor, reference);
+        requireThat(
+          reply || !reference.large || (reuse && !review),
+          503,
+          'This project was just reopened. Retry the request.',
+        );
         // Start over with the whole project, exactly as for a first page.
         if (!reply) return execute(args, review, offer, false);
         if (Date.now() - started >= 1000)
@@ -413,7 +419,7 @@ function createServer(
             version: 1,
             jobs: [reference],
             deviceOnly: false,
-            ...(workId ? { workId } : {}),
+            ...(review ? { review: review.summary } : workId ? { workId } : {}),
           },
           () => Promise.resolve(reply),
         );

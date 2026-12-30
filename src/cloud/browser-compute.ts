@@ -202,9 +202,13 @@ export async function assist(
 ) {
   const { jobId, job } = request;
   const abort = new AbortController();
-  const timeout = setTimeout(() => {
-    abort.abort();
-  }, 2150);
+  // The project's room waits a little longer than this.
+  const timeout = setTimeout(
+    () => {
+      abort.abort();
+    },
+    'large' in job ? 9500 : 2150,
+  );
   const stop = () => {
     abort.abort();
   };

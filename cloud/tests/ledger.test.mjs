@@ -566,3 +566,29 @@ test('ownership deltas are sent to version 2 readers and never saved', async () 
   assert.equal(ledger.modelChanges(0, 2)[0].format, 'members/2');
   assert.ok(!('format' in ledger.modelChanges(0, true)[0]));
 });
+
+test('a project over the text limit is stored in lines for the project server', () => {
+  const storage = store();
+  const project = createProject('Large');
+  for (let i = 0; i < 9000; i++) {
+    const id = 'sheet-' + i;
+    project.sheets[id] = {
+      id,
+      assetId: 'asset',
+      pageIndex: i,
+      name: 'x'.repeat(1000),
+      width: 612,
+      height: 792,
+      rotation: 0,
+      pdfToPage: [1, 0, 0, -1, 0, 792],
+    };
+  }
+  const ledger = new Ledger(storage, true);
+  ledger.initialize(structuredClone(project));
+  assert.ok(ledger.remote);
+  assert.equal(typeof storage.rows.get('snapshot:0'), 'object');
+  // Only the project server may load it, even right after the import.
+  assert.throws(() => new Ledger(storage, true).session, /project server/);
+  const saved = JSON.parse([...ledger.catchUpText(0)].join('').slice(11));
+  assert.deepEqual(saved, project);
+}, 60_000);

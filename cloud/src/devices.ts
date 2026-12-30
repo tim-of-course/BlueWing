@@ -1,12 +1,14 @@
 import type {
   DeviceRequest,
   ModelBase,
+  PullRequest,
   ReuseRequest,
   ModelUpdate,
   UpdateRequest,
 } from '../../src/cloud/jobs';
 import type { LiveNotice, ComputeReport } from '../../src/cloud/protocol';
-import { uid, type Actor, type Env } from './common';
+import { uid, type Actor } from './common';
+import type { Env } from './env';
 
 export type Device = 'watch' | 'web' | 'helper' | 'team';
 interface Attachment {
@@ -16,6 +18,7 @@ interface Attachment {
   ready: boolean;
   capacity: number;
   pages?: boolean;
+  pull?: boolean;
   survey?: boolean;
   compact?: ModelBase['compact'];
   model?: ModelBase;
@@ -37,9 +40,16 @@ export interface DeviceRoute {
   small: boolean;
   modelCharacters?: number;
 }
+/** A job without its project names a revision that a device must already have. */
+type DeviceJob = DeviceRequest['job'] | ModelUpdate | ReuseRequest['job'];
 const attachment = (socket: WebSocket) =>
   socket.deserializeAttachment() as Attachment;
 const online = (socket: WebSocket) => socket.readyState === WebSocket.OPEN;
+
+const isReference = (
+  job: Exclude<DeviceJob, ModelUpdate>,
+): job is ReuseRequest['job'] =>
+  job.task.kind === 'calculate' && !('project' in job.task);
 
 export class Devices {
   private readonly pending = new Map<string, Lease>();
@@ -190,7 +200,7 @@ export class Devices {
   }
   run(
     actor: Actor,
-    job: DeviceRequest['job'] | ModelUpdate,
+    job: DeviceJob,
     fingerprint: string,
     { deviceOnly, team, small, modelCharacters = 0 }: DeviceRoute,
   ): Promise<DeviceReply | null> {
@@ -236,7 +246,7 @@ export class Devices {
   }
   private async dispatch(
     actor: Actor,
-    job: DeviceRequest['job'] | ModelUpdate,
+    job: DeviceJob,
     fingerprint: string,
     until: number,
     team: boolean,
@@ -289,7 +299,28 @@ export class Devices {
         const jobId = uid();
         const reusable = current.model ?? matching;
         let compact: string | undefined;
-        if (
+        if (!('from' in job) && isReference(job)) {
+          const workId = job.workId ?? '';
+          const { revision } = job;
+          if (reusable?.workId !== workId || reusable.revision !== revision) {
+            // Have it ready for the next request, and use the server now.
+            if (current.pull && !(team && workId))
+              socket.send(
+                JSON.stringify({
+                  kind: 'pull',
+                  workId,
+                  revision,
+                } satisfies PullRequest),
+              );
+            continue;
+          }
+          compact = JSON.stringify({
+            kind: 'model',
+            jobId,
+            fingerprint,
+            job,
+          } satisfies ReuseRequest);
+        } else if (
           !('from' in job) &&
           job.task.kind === 'calculate' &&
           reusable?.workId === (job.workId ?? '') &&
@@ -304,6 +335,7 @@ export class Devices {
               job: { ...job, task },
             } satisfies ReuseRequest);
         }
+        const large = 'large' in job;
         const full = () =>
           'from' in job
             ? JSON.stringify({
@@ -315,7 +347,7 @@ export class Devices {
             : JSON.stringify({
                 kind: 'compute',
                 jobId,
-                job,
+                job: job as DeviceRequest['job'],
                 fingerprint,
               } satisfies DeviceRequest);
         const bytes = await new Promise<ArrayBuffer | null>((resolve) => {
@@ -323,7 +355,13 @@ export class Devices {
             () => {
               finish(null);
             },
-            source === 'web' ? 2400 : 6500,
+            large
+              ? source === 'web'
+                ? 10_000
+                : 20_000
+              : source === 'web'
+                ? 2400
+                : 6500,
           );
           const finish = (data: ArrayBuffer | null) => {
             clearTimeout(timer);
@@ -341,7 +379,7 @@ export class Devices {
               finish(null);
             }
           };
-          if (compact)
+          if (compact && !large)
             lease.retry = () => {
               delete lease.retry;
               compact = undefined;
@@ -428,6 +466,10 @@ export class Devices {
       socket.serializeAttachment({ ...current, survey: true });
       return;
     }
+    if (data === 'pull:1' && current.device !== 'web') {
+      socket.serializeAttachment({ ...current, pull: true });
+      return;
+    }
     if (data === 'batch:text' && current.device !== 'web') {
       socket.serializeAttachment({ ...current, pages: true });
       return;
@@ -463,7 +505,10 @@ export class Devices {
     }
     if (typeof data === 'string' && data.startsWith('miss:')) {
       const lease = this.pending.get(data.slice(5));
-      if (lease?.socket === socket) lease.retry?.();
+      if (lease?.socket === socket) {
+        if (lease.retry) lease.retry();
+        else lease.resolve(null);
+      }
       return;
     }
     if (typeof data === 'string' && data.startsWith('ready:')) {
