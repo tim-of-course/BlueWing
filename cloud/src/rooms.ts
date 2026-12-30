@@ -1,6 +1,14 @@
 import type { DeltaVersion } from '../../src/cloud/ownership-delta';
 import { DurableObject } from 'cloudflare:workers';
 import { indexChanges } from '../../src/cloud/change-index';
+import {
+  addLine,
+  projectJson,
+  projectLimit,
+  projectLines,
+  readLines,
+  textStream,
+} from '../../src/cloud/project-stream';
 import type {
   DeviceRequest,
   Job,
@@ -19,6 +27,7 @@ import type { Project, Sheet } from '../../src/core/types';
 import type { RevisionChange } from '../../src/core/session';
 import { checkReader, checkWriter } from './access';
 import {
+  checkTree,
   fields,
   id,
   integer,
@@ -318,18 +327,86 @@ export class ProjectRoom extends DurableObject<Env> {
       return this.ledger.session.project;
     });
   }
+  /** Build a new project from lines, without a second copy as text. */
+  receive(
+    input: ReadableStream<Uint8Array>,
+    identity: Pick<Project, 'id' | 'name'>,
+    assets: string[],
+  ) {
+    return this.ledger.run(async () => {
+      if (this.ledger.revision !== undefined) {
+        await input.cancel();
+        return;
+      }
+      await command(async () => {
+        const project: Record<string, unknown> = {};
+        let length = 0;
+        for await (const line of readLines(input)) {
+          length += line.length;
+          requireThat(length <= projectLimit, 413, 'Project is too large');
+          const row: unknown = JSON.parse(line);
+          checkTree(row);
+          addLine(project, fields(row));
+        }
+        const ready = new Set<unknown>(assets);
+        requireThat(
+          Object.values(fields(project.sheets)).every((sheet) =>
+            ready.has(fields(sheet).assetId),
+          ),
+          409,
+          'Upload every referenced source PDF before publishing',
+        );
+        Object.assign(project, identity, { revision: 0 });
+        this.ledger.initialize(project as unknown as Project);
+      });
+    });
+  }
+  /** Lines for a new copy of the head, or of an earlier revision. */
+  lines(actor: Actor, revision: number, historical: boolean) {
+    return this.ledger.run(() => {
+      if (historical) this.checkVersion(actor, revision);
+      else
+        requireThat(
+          this.ledger.head === revision,
+          409,
+          'The saved project changed. Refresh before copying it.',
+        );
+      const project = historical
+        ? this.ledger.snapshot(revision)
+        : this.ledger.session.accepted;
+      return {
+        name: project.name,
+        assets: [
+          ...new Set(Object.values(project.sheets).map((s) => s.assetId)),
+        ],
+        lines: textStream(projectLines(project), '\n'),
+      };
+    });
+  }
+  /** A large project leaves as a stream. Smaller ones stay in the reply. */
+  private reply<T extends { snapshot?: Project }>({ snapshot, ...rest }: T) {
+    if (!snapshot) return rest;
+    return this.ledger.isLarge(snapshot.revision)
+      ? { ...rest, stream: textStream(projectJson(snapshot)) }
+      : { ...rest, snapshot };
+  }
   sync(actor: Actor, after: number, compact: DeltaVersion = false) {
-    return this.ledger.run(() => this.ledger.sync(actor, after, compact));
+    return this.ledger.run(() =>
+      this.reply(this.ledger.sync(actor, after, compact)),
+    );
+  }
+  private checkVersion(actor: Actor, revision: number) {
+    requireThat(
+      actor.kind === 'session' && actor.role === 'owner',
+      403,
+      'Only owners can recover earlier revisions.',
+    );
+    integer(revision, 'revision', 0, this.ledger.head);
   }
   version(actor: Actor, revision: number) {
     return this.ledger.run(() => {
-      requireThat(
-        actor.kind === 'session' && actor.role === 'owner',
-        403,
-        'Only owners can recover earlier revisions.',
-      );
-      integer(revision, 'revision', 0, this.ledger.head);
-      return { snapshot: this.ledger.snapshot(revision) };
+      this.checkVersion(actor, revision);
+      return this.reply({ snapshot: this.ledger.snapshot(revision) });
     });
   }
   query(args: Fields) {
@@ -594,6 +671,11 @@ export class ProjectRoom extends DurableObject<Env> {
       const existing = this.ledger.replay(op) as Work[] | undefined;
       if (existing) return existing;
       const revision = this.ledger.head;
+      requireThat(
+        !this.ledger.isLarge(),
+        413,
+        'This project is too large for agent drafts online. Edit the live project instead.',
+      );
       requireThat(
         expectedRevision === undefined || expectedRevision === revision,
         409,

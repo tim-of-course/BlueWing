@@ -1,5 +1,12 @@
 import { indexChanges } from '../../src/cloud/change-index';
 import {
+  addLine,
+  projectLength,
+  projectLimit,
+  projectLines,
+  textLimit,
+} from '../../src/cloud/project-stream';
+import {
   packOwnership,
   type DeltaVersion,
   type WireChange,
@@ -14,6 +21,7 @@ import {
 import {
   applyChanges,
   historyStacks,
+  ownedProject,
   ProjectConflictError,
   ProjectSession,
   type RevisionChange,
@@ -94,12 +102,11 @@ const chunk = 400_000;
 const checkpointInterval = 64;
 const historyLength = 50;
 const historyBudget = 4_000_000;
-const projectLimit = 8_000_000;
 function write(
   kv: SyncKvStorage,
   key: string,
   text: string,
-  limit = projectLimit,
+  limit = textLimit,
 ) {
   requireThat(
     text.length <= limit,
@@ -119,7 +126,7 @@ function save(
   kv: SyncKvStorage,
   key: string,
   value: unknown,
-  limit = projectLimit,
+  limit = textLimit,
 ) {
   write(kv, key, JSON.stringify(value), limit);
 }
@@ -136,14 +143,29 @@ function raw(kv: SyncKvStorage, key: string) {
     }
   return text;
 }
+interface Lines {
+  lines: number;
+  length: number;
+}
 function storedLength(kv: SyncKvStorage, key: string) {
-  const value = kv.get<number | string>(key);
+  const value = kv.get<number | string | Lines>(key);
+  if (typeof value === 'object') return value.length;
   if (typeof value !== 'number') return value?.length ?? 0;
   const last = kv.get<string>(key + ':' + String(value - 1));
   return (value - 1) * chunk + (last?.length ?? 0);
 }
 function read(kv: SyncKvStorage, key: string): unknown {
   return JSON.parse(raw(kv, key)) as unknown;
+}
+const lineKey = (key: string, index: number) => `${key}:line:${String(index)}`;
+function readSnapshot(kv: SyncKvStorage, revision: number) {
+  const key = 'snapshot:' + String(revision);
+  const value = kv.get<number | string | Lines>(key);
+  if (typeof value !== 'object') return read(kv, key);
+  const project: Record<string, unknown> = {};
+  for (let i = 0; i < value.lines; i++)
+    addLine(project, read(kv, lineKey(key, i)) as object);
+  return project;
 }
 
 interface Receipt {
@@ -212,6 +234,9 @@ export function verifyEdit(edit: Edit, agent: boolean) {
       check(fields(call) as unknown as CommandCall, true);
   }
 }
+
+const own = (project: Project) =>
+  new ProjectSession(project, undefined, undefined, ownedProject);
 
 export class Ledger {
   readonly kv: SyncKvStorage;
@@ -339,15 +364,39 @@ export class Ledger {
       409,
       'Project must start at revision zero',
     );
-    const session = new ProjectSession(project);
-    const initial = session.serializeProject();
+    const session = own(project);
     this.storage.transactionSync(() => {
-      write(this.kv, 'snapshot:0', initial);
+      this.sizeBound = this.store(session, 0);
       this.kv.put('revision', 0);
     });
-    this.sizeBound = initial.length;
     this.sizes = [];
     this.active = session;
+  }
+  /** Check the exact size, and save it as a checkpoint if one is due. */
+  private store(session: ProjectSession, checkpoint?: number) {
+    const key = 'snapshot:' + String(checkpoint);
+    const project = session.accepted;
+    const length = projectLength(project);
+    requireThat(
+      length <= projectLimit,
+      413,
+      'Project exceeds the online size limit. Split this project before adding more content.',
+    );
+    if (checkpoint === undefined) return length;
+    // Lines repeat a few characters of the text they replace.
+    if (length <= textLimit) write(this.kv, key, session.serializeProject());
+    else {
+      let lines = 0;
+      for (const line of projectLines(project))
+        write(this.kv, lineKey(key, lines++), line);
+      this.kv.put(key, { lines, length } satisfies Lines);
+    }
+    return length;
+  }
+  /** Too large to hold a second copy, or to pass to another object whole. */
+  isLarge(revision = this.head) {
+    const start = revision - (revision % checkpointInterval);
+    return storedLength(this.kv, 'snapshot:' + String(start)) > textLimit;
   }
   private changes(after: number, compact: DeltaVersion): WireChange[] {
     const updates = this.session.changesSince(after);
@@ -407,13 +456,13 @@ export class Ledger {
   }
   snapshot(revision: number) {
     if (revision === this.active?.observation.expectedRevision)
-      return this.active.project;
+      return this.active.accepted as Project;
+    // Two large projects would not fit in memory. The head can be reloaded.
+    if (this.isLarge(revision)) this.active = undefined;
     const start = revision - (revision % checkpointInterval);
     const base = start === 0 ? this.pinned : undefined;
     const project = (
-      base
-        ? (JSON.parse(base.text) as unknown)
-        : read(this.kv, 'snapshot:' + String(start))
+      base ? (JSON.parse(base.text) as unknown) : readSnapshot(this.kv, start)
     ) as Project;
     if (base) {
       requireThat(
@@ -442,12 +491,12 @@ export class Ledger {
       this.exported?.revision === revision && 'project' in this.exported
         ? this.exported.project
         : this.snapshot(revision);
-    const session = new ProjectSession(current);
+    const session = own(current);
     const groups = { ...current.groups };
     this.sizeBound =
       !revision && this.pinned
         ? this.pinned.text.length
-        : session.serializeProject().length;
+        : projectLength(session.accepted);
     this.sizes = history.sizes;
     session.restoreHistory(
       history.entries
@@ -513,7 +562,7 @@ export class Ledger {
     const session = this.active ?? this.load(stored);
     const history = own(session.history);
     return after < 0 || after > revision || revision - after > this.sizes.length
-      ? { revision, snapshot: session.project, history }
+      ? { revision, snapshot: session.accepted, history }
       : { revision, changes: this.changes(after, compact), history };
   }
   recent(after: number) {
@@ -641,15 +690,10 @@ export class Ledger {
           revision % checkpointInterval === 0 ||
           this.sizeBound > projectLimit
         ) {
-          const text = session.serializeProject();
-          requireThat(
-            text.length <= projectLimit,
-            413,
-            'Project exceeds the pilot size limit. Split this project before adding more content.',
+          this.sizeBound = this.store(
+            session,
+            revision % checkpointInterval === 0 ? revision : undefined,
           );
-          this.sizeBound = text.length;
-          if (revision % checkpointInterval === 0)
-            write(this.kv, 'snapshot:' + String(revision), text);
         }
         if (saved === 0 && this.pinned)
           this.kv.put('baseRevision', this.pinned.revision);

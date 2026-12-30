@@ -600,6 +600,11 @@ export function prepare(
         if (changes) return { ...job, from, changes };
       }
     }
+    requireThat(
+      !ledger.isLarge(),
+      413,
+      'This project is too large for agent estimates online. Open Quantities or 3D in the editor.',
+    );
     if (args.compute === 'cloud')
       ledger.sentEstimate(job.revision, job.takeoffId);
     return [{ ...job, task: { ...job.task, project: session.project } }];

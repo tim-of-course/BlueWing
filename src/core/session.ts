@@ -510,6 +510,8 @@ const loadedBranchLimit = 16;
 /** Only this many recently used branches can hold edits not yet checkpointed. */
 const unsavedBranchLimit = 8;
 const branchHead = Symbol('branch head');
+/** The caller hands over its only reference, so the session needs no copy. */
+export const ownedProject = Symbol('owned project');
 const branchLimit = 50;
 const checkpointEdits = 10;
 const checkpointMs = 60_000;
@@ -852,13 +854,15 @@ export class ProjectSession {
     project: Project,
     persistence: PersistencePort = memory,
     historyLimit = 50,
-    validation: boolean | typeof branchHead = true,
+    validation: boolean | typeof branchHead | typeof ownedProject = true,
   ) {
-    const validate = validation === true;
+    const validate = validation === true || validation === ownedProject;
     try {
       // Branch heads are private drafts over deeply frozen session records.
       this.#project =
-        validation === branchHead ? project : structuredClone(project);
+        validation === branchHead || validation === ownedProject
+          ? project
+          : structuredClone(project);
       freeze(this.#project);
     } catch (error) {
       // Preserve schema errors for malformed inputs we cannot clone or freeze.
@@ -885,6 +889,10 @@ export class ProjectSession {
 
   get project(): Project {
     return structuredClone(this.#project);
+  }
+  /** The deeply frozen accepted state, for readers in the same process. */
+  get accepted(): Readonly<Project> {
+    return this.#project;
   }
   /** Serialize the accepted state without allocating a second project graph. */
   serializeProject(): string {

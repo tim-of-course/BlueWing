@@ -566,3 +566,39 @@ test('ownership deltas are sent to version 2 readers and never saved', async () 
   assert.equal(ledger.modelChanges(0, 2)[0].format, 'members/2');
   assert.ok(!('format' in ledger.modelChanges(0, true)[0]));
 });
+
+test('a project over the text limit is stored in lines and survives eviction', async () => {
+  const storage = store();
+  const project = createProject('Large');
+  for (let i = 0; i < 9000; i++) {
+    const id = 'sheet-' + i;
+    project.sheets[id] = {
+      id,
+      assetId: 'asset',
+      pageIndex: i,
+      name: 'x'.repeat(1000),
+      width: 612,
+      height: 792,
+      rotation: 0,
+      pdfToPage: [1, 0, 0, -1, 0, 792],
+    };
+  }
+  let ledger = new Ledger(storage, true);
+  ledger.initialize(structuredClone(project));
+  assert.ok(ledger.isLarge());
+  assert.equal(typeof storage.rows.get('snapshot:0'), 'object');
+  assert.throws(
+    () => prepare(ledger, { kind: 'calculate', name: 'totals' }),
+    /too large for agent estimates/,
+  );
+  // Cross a checkpoint, so the project is written and read in lines again.
+  for (let i = 0; i < 65; i++) unwrap(await rename(ledger, i, 'Name-' + i));
+  ledger = new Ledger(storage, true);
+  const { snapshot } = ledger.sync(actor, -1);
+  assert.equal(snapshot.revision, 65);
+  assert.equal(snapshot.name, 'Name-64');
+  assert.deepEqual(snapshot.sheets, project.sheets);
+  // Reading an earlier revision releases the head, which then loads again.
+  assert.equal(ledger.snapshot(3).name, 'Name-2');
+  assert.equal(ledger.session.projectName, 'Name-64');
+}, 60_000);

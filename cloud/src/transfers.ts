@@ -3,6 +3,7 @@ import { validateProject } from '../../src/core/commands';
 import { checkWriter } from './access';
 import {
   body,
+  bytes,
   id,
   integer,
   json,
@@ -14,6 +15,7 @@ import {
   type Actor,
   type Env,
 } from './common';
+import { projectLimit, textLimit } from '../../src/cloud/project-stream';
 import { command, unwrap } from './ledger';
 import type { StorageReport } from '../../src/cloud/protocol';
 
@@ -85,19 +87,11 @@ export async function copyProject(
   const previous = await existing();
   if (previous?.ready === 1) return json({ id: target, name: previous.name });
   const live = room(env, actor, source);
-  const { snapshot } =
-    input.historical === true
-      ? unwrap(await live.version(actor, revision))
-      : unwrap(await live.sync(actor, -1));
-  requireThat(
-    snapshot?.revision === revision,
-    409,
-    'The saved project changed. Refresh before copying it.',
+  const saved = unwrap(
+    await live.lines(actor, revision, input.historical === true),
   );
-  const name = ('Copy of ' + snapshot.name).slice(0, 250).trim();
-  const files = [
-    ...new Set(Object.values(snapshot.sheets).map((sheet) => sheet.assetId)),
-  ];
+  const name = ('Copy of ' + saved.name).slice(0, 250).trim();
+  const files = saved.assets;
   if (!previous)
     await env.DIRECTORY.prepare(
       'INSERT OR IGNORE INTO projects(id,org_id,name,creator,revision,copied_from,copied_revision) VALUES (?,?,?,?,-2,?,?)',
@@ -124,12 +118,11 @@ export async function copyProject(
       .run();
   }
   unwrap(
-    await room(env, actor, target).initialize({
-      ...snapshot,
-      id: target,
-      name,
-      revision: 0,
-    }),
+    await room(env, actor, target).receive(
+      saved.lines,
+      { id: target, name },
+      files,
+    ),
   );
   await checkWriter(env, actor, source);
   const publish = await env.DIRECTORY.prepare(
@@ -199,7 +192,31 @@ export async function importProject(
     'Use a fresh project UUID',
   );
   if (request.method === 'DELETE') return cancelImport(env, actor, projectId);
-  const payload = await body(request, 8_000_000);
+  if (request.headers.get('content-type') === 'application/x-ndjson') {
+    bytes(request, projectLimit * 2);
+    const row = await env.DIRECTORY.prepare(
+      'SELECT name,ready,revision FROM projects WHERE id=? AND org_id=? AND creator=?',
+    )
+      .bind(projectId, actor.orgId, actor.id)
+      .first<{ name: string; ready: number; revision: number }>();
+    requireThat(row && request.body, 409, 'Could not reserve this import');
+    const { name } = row;
+    if (row.ready === 1) return json({ id: projectId, name });
+    requireThat(
+      row.revision === -1 && row.ready === 0,
+      409,
+      'This project already exists',
+    );
+    unwrap(
+      await room(env, actor, projectId).receive(
+        request.body as ReadableStream<Uint8Array>,
+        { id: projectId, name },
+        await readyAssets(env, projectId),
+      ),
+    );
+    return publish(env, projectId, name);
+  }
+  const payload = await body(request, textLimit);
   const name = str(payload.name, 'project name', 250);
   if (payload.begin === true) {
     await env.DIRECTORY.prepare(
@@ -230,12 +247,7 @@ export async function importProject(
     400,
     'Invalid import identity',
   );
-  const files = await env.DIRECTORY.prepare(
-    'SELECT id FROM assets WHERE project_id=? AND +ready=1',
-  )
-    .bind(projectId)
-    .all<{ id: string }>();
-  const ready = new Set(files.results.map((value) => value.id));
+  const ready = new Set(await readyAssets(env, projectId));
   for (const sheet of Object.values(project.sheets))
     requireThat(
       ready.has(id(sheet.assetId)),
@@ -243,6 +255,17 @@ export async function importProject(
       'Upload every referenced source PDF before publishing',
     );
   unwrap(await room(env, actor, projectId).initialize(project));
+  return publish(env, projectId, name);
+}
+async function readyAssets(env: Env, projectId: string) {
+  const files = await env.DIRECTORY.prepare(
+    'SELECT id FROM assets WHERE project_id=? AND +ready=1',
+  )
+    .bind(projectId)
+    .all<{ id: string }>();
+  return files.results.map((value) => value.id);
+}
+async function publish(env: Env, projectId: string, name: string) {
   const published = await env.DIRECTORY.prepare(
     'UPDATE projects SET revision=0,ready=1,updated=unixepoch() WHERE id=? AND revision=-1 AND ready=0',
   )

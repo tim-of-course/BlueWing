@@ -103,10 +103,11 @@ for (const statistics of [false, true])
       },
       PROJECTS: {
         getByName: () => ({
-          sync: async () => ({
+          lines: async () => ({
             ok: true,
-            value: { snapshot: project(source) },
+            value: { name: 'Plans', assets: ['file'] },
           }),
+          receive: async () => ({ ok: true }),
           initialize: async () => ({ ok: true }),
         }),
       },

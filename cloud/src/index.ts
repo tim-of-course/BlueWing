@@ -36,6 +36,27 @@ import { provider } from './oauth';
 export { ProjectRoom, WorkRoom } from './rooms';
 export { RenderHost } from './compute';
 
+type Reply = ReadableStream<Uint8Array> | undefined;
+/** Large projects arrive as a stream. Write the same JSON around it. */
+function projectReply(sync: object, edit?: object) {
+  const { stream, ...rest } = sync as { stream?: Reply };
+  if (!stream) return json(edit ? { ...edit, sync: rest } : rest);
+  const text = (value: object) => JSON.stringify(value).slice(0, -1);
+  const comma = Object.keys(rest).length ? ',' : '';
+  const start = `${edit ? text(edit) + ',"sync":' : ''}${text(rest)}${comma}"snapshot":`;
+  const encoder = new TextEncoder();
+  const wrap = new TransformStream<Uint8Array, Uint8Array>({
+    start(controller) {
+      controller.enqueue(encoder.encode(start));
+    },
+    flush(controller) {
+      controller.enqueue(encoder.encode(edit ? '}}' : '}'));
+    },
+  });
+  const { headers } = json(null);
+  return new Response(stream.pipeThrough(wrap), { headers });
+}
+
 async function create(env: Env, actor: Actor, request: Request) {
   requireWrite(actor);
   const input = await body(request, 2048);
@@ -253,10 +274,10 @@ async function api(request: Request, env: Env, url: URL) {
       'revision',
       -1,
     );
-    return json(unwrap(await object.sync(actor, after, compact)));
+    return projectReply(unwrap(await object.sync(actor, after, compact)));
   }
   if (method === 'GET' && /^versions\/\d+$/.test(action)) {
-    return json(
+    return projectReply(
       unwrap(
         await object.version(
           actor,
@@ -283,7 +304,7 @@ async function api(request: Request, env: Env, url: URL) {
     const sync = unwrap(
       await object.sync(actor, edit.expectedRevision, compact),
     );
-    return json({ ...reply, sync });
+    return projectReply(sync, reply);
   }
   throw new Problem(404, 'Unknown project operation');
 }
