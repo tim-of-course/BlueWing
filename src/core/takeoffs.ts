@@ -52,6 +52,25 @@ function collectionOwners(
   }
   return owners;
 }
+/** Whether a takeoff owns a record. The first to list one is its owner, and
+ * Main owns what nobody lists. */
+export function ownership(
+  project: Project,
+  collection: (typeof ownedCollections)[number],
+  id: string,
+): (key: string) => boolean {
+  const main = id === mainId(project);
+  const own = new Set(project.takeoffs[id]?.owned[collection]);
+  const others = new Set<string>();
+  let earlier = true;
+  for (const takeoff of Object.values(project.takeoffs)) {
+    if (takeoff.id === id) earlier = false;
+    else if (main || earlier)
+      for (const key of takeoff.owned[collection] ?? [])
+        if (earlier || !own.has(key)) others.add(key);
+  }
+  return (key) => (main || own.has(key)) && !others.has(key);
+}
 /** Plain-data view, shared by UI, CLI, calculations and renderers. Source sheets stay shared. */
 export function takeoffProject(
   project: Project,
@@ -76,23 +95,24 @@ export function takeoffProject(
   for (const collection of ownedCollections) {
     // Only Main can contain unlisted records. Skip the project scan for
     // empty phases, and copy Main directly when nobody lists any records.
-    const owners =
-      id === fallbackOwner || takeoff.owned[collection]?.length
-        ? collectionOwners(project, collection)
-        : undefined;
-    if (!owners?.size) {
+    const listed = Object.values(project.takeoffs).some(
+      (other) =>
+        (id === fallbackOwner || other === takeoff) &&
+        other.owned[collection]?.length,
+    );
+    const records: Record<string, unknown> = project[collection];
+    if (!listed) {
       Object.assign(view, {
-        [collection]: id === fallbackOwner ? { ...project[collection] } : {},
+        [collection]: id === fallbackOwner ? { ...records } : {},
       });
       continue;
     }
-    Object.assign(view, {
-      [collection]: Object.fromEntries(
-        Object.entries(project[collection]).filter(
-          ([key]) => (owners.get(key) ?? fallbackOwner) === id,
-        ),
-      ),
-    });
+    const owns = ownership(project, collection, id);
+    // Every edit does this on every record, so make no pair for each.
+    const own: Record<string, unknown> = {};
+    for (const key of Object.keys(records))
+      if (owns(key)) own[key] = records[key];
+    Object.assign(view, { [collection]: own });
   }
   if (takeoff.kind !== 'main') {
     delete view.construction;
@@ -104,11 +124,12 @@ export function takeoffProject(
   return view;
 }
 /** A draft that a command on one takeoff can edit in place. It shares the other
- * takeoffs' records with a frozen project, where a stray write throws. */
+ * takeoffs' records with a frozen project, where a stray write throws. So are
+ * the takeoff's own in the collections that the command only replaces. */
 export function takeoffDraft(
   project: Project,
   id = mainId(project),
-  shareGeometries = false,
+  shared: readonly (typeof ownedCollections)[number][] = [],
 ): Project {
   const view = takeoffProject(project, id);
   const main = id === mainId(project);
@@ -117,7 +138,7 @@ export function takeoffDraft(
   const draft = structuredClone({
     ...view,
     takeoffs: {},
-    ...(shareGeometries ? { geometries: {} } : {}),
+    ...Object.fromEntries(shared.map((key) => [key, {}])),
   });
   delete draft.takeoffId;
   // A phase view has its own construction and review in place of Main's.

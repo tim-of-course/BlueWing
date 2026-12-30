@@ -31,6 +31,7 @@ import {
   canDeferMerge,
   mainId,
   mergeTakeoff,
+  ownedCollections,
   takeoffDraft,
   takeoffProject,
 } from './takeoffs';
@@ -425,6 +426,12 @@ function geometryDraft(
     request.name === 'batch'
       ? (request.payload as { commands: CommandCall[] }).commands
       : [request];
+  // A new or replaced group leaves every other record as it is.
+  if (
+    calls.some(({ name }) => name === 'group.put') &&
+    calls.every(({ name }) => wholeRecords.has(name))
+  )
+    return undefined;
   let memberships = false;
   for (const call of calls) {
     switch (call.name) {
@@ -447,7 +454,7 @@ function geometryDraft(
   if (!takeoff) return undefined;
   // Membership changes can prune openings, review evidence and per-object
   // overrides. Give those operations the takeoff's records as private data.
-  if (memberships) return takeoffDraft(project, id, true);
+  if (memberships) return takeoffDraft(project, id, ['geometries']);
   // mergeTakeoff replaces ownership lists (or removes Main's) and writes
   // non-Main extensions back to the takeoff. It never edits lists in place.
   const takeoffs = {
@@ -457,6 +464,18 @@ function geometryDraft(
   return { ...project, geometries: { ...project.geometries }, takeoffs };
 }
 
+/** These replace or remove whole records. None writes into an existing one. */
+const wholeRecords = new Set([
+  'geometry.put',
+  'geometry.move',
+  'group.put',
+  'recipe.put',
+  'recipe.delete',
+  'assembly.put',
+  'assembly.delete',
+  'assignment.put',
+  'assignment.delete',
+]);
 /** A private draft for a command, or for every command of a batch. */
 function commandDraft(project: Project, request: CommandRequest): Project {
   const calls =
@@ -465,7 +484,13 @@ function commandDraft(project: Project, request: CommandRequest): Project {
       : [request];
   const id = request.takeoffId ?? mainId(project);
   return calls.every(usesTakeoffView) && Object.hasOwn(project.takeoffs, id)
-    ? takeoffDraft(project, id)
+    ? takeoffDraft(
+        project,
+        id,
+        calls.every(({ name }) => wholeRecords.has(name))
+          ? ownedCollections
+          : [],
+      )
     : structuredClone(project);
 }
 

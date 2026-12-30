@@ -6,6 +6,7 @@ import {
   mergeTakeoff,
   changedTakeoffs,
   mainId,
+  ownership,
   ownedCollections,
 } from './takeoffs';
 import {
@@ -1239,12 +1240,13 @@ function unaccepted(project: Project, accepted: Project) {
       string,
       unknown
     >[];
-    if (records && saved && typeof records === 'object')
-      rest[key] = Object.fromEntries(
-        Object.entries(records).filter(
-          ([id, value]) => !Object.hasOwn(saved, id) || saved[id] !== value,
-        ),
-      );
+    if (records && saved && typeof records === 'object') {
+      const changed: Record<string, unknown> = {};
+      for (const id of Object.keys(records))
+        if (!Object.hasOwn(saved, id) || saved[id] !== records[id])
+          changed[id] = records[id];
+      rest[key] = changed;
+    }
   }
   rest.takeoffs = Object.fromEntries(
     Object.entries(rest.takeoffs as Project['takeoffs']).map(
@@ -1342,7 +1344,19 @@ function validateTakeoffView(project: Project, accepted?: Project): void {
       throw new Error(`Category ${name} has two colors`);
     categories.add(name.toLowerCase());
   }
-  validateDetailed(project);
+  // A record can be checked again only for what its own takeoff changed.
+  const id = project.takeoffId ?? mainId(project);
+  const wasOwn = accepted && ownership(accepted, 'assignments', id);
+  const sameLevels =
+    accepted &&
+    sameValue(project.construction?.levels, takeoffContextLevels(accepted, id));
+  const unchanged = (entry: Assignment) =>
+    !!sameLevels &&
+    !!wasOwn?.(entry.id) &&
+    accepted.assignments[entry.id] === entry &&
+    accepted.recipes[entry.recipeId] === project.recipes[entry.recipeId] &&
+    accepted.groups[entry.groupId] === project.groups[entry.groupId];
+  validateDetailed(project, unchanged, accepted);
   if (!Number.isInteger(project.revision) || project.revision < 0)
     throw new Error('Unsupported project format or revision');
   for (const key of ['sheets', 'annotations', ...ownedCollections] as const) {
@@ -1380,20 +1394,8 @@ function validateTakeoffView(project: Project, accepted?: Project): void {
   for (const entry of Object.values(project.recipes))
     if (accepted?.recipes[entry.id] !== entry)
       validateAssemblyDefinition(entry);
-  const sameLevels =
-    accepted &&
-    sameValue(
-      project.construction?.levels,
-      takeoffContextLevels(accepted, project.takeoffId),
-    );
   for (const entry of Object.values(project.assignments)) {
-    if (
-      sameLevels &&
-      accepted.assignments[entry.id] === entry &&
-      accepted.recipes[entry.recipeId] === project.recipes[entry.recipeId] &&
-      accepted.groups[entry.groupId] === project.groups[entry.groupId]
-    )
-      continue;
+    if (unchanged(entry)) continue;
     requireEntity(project.groups, entry.groupId, 'Group');
     if (
       entry.direction === 'deduct' &&
@@ -1998,17 +2000,15 @@ function pruneObjectInputs(project: Project): void {
     const members = new Set(
       project.groups[assignment.groupId]?.geometryIds ?? [],
     );
-    if (assignment.geometryDetails)
-      assignment.geometryDetails = Object.fromEntries(
-        Object.entries(assignment.geometryDetails).filter(([id]) =>
-          members.has(id),
-        ),
-      );
-    if (assignment.geometryInputs)
-      assignment.geometryInputs = Object.fromEntries(
-        Object.entries(assignment.geometryInputs).filter(([id]) =>
-          members.has(id),
-        ),
-      );
+    // Replace only a record that loses something, which a draft may share.
+    const pruned: Partial<Assignment> = {};
+    for (const key of ['geometryDetails', 'geometryInputs'] as const) {
+      const entries = Object.entries(assignment[key] ?? {});
+      const kept = entries.filter(([id]) => members.has(id));
+      if (kept.length < entries.length)
+        Object.assign(pruned, { [key]: Object.fromEntries(kept) });
+    }
+    if (Object.keys(pruned).length)
+      project.assignments[assignment.id] = { ...assignment, ...pruned };
   }
 }

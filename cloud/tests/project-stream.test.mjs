@@ -41,3 +41,15 @@ test('lines rebuild the project across arbitrary byte boundaries', async () => {
   for await (const line of readLines(pieces)) addLine(copy, JSON.parse(line));
   assert.deepEqual(copy, project);
 });
+
+test('empty pieces are never sent, because Workers refuse them', async () => {
+  const pieces = ['', 'a', '', '', 'b', ''];
+  const reader = textStream(pieces.values()).getReader();
+  const sent = [];
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    sent.push(new TextDecoder().decode(value));
+  }
+  assert.deepEqual(sent, ['a', 'b']);
+});

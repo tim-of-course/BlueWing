@@ -106,10 +106,11 @@ export function materialSettings(
 export function resolveConstruction(
   project: Project,
   mode: 'detached' | 'read' = 'detached',
+  include?: Parameters<typeof resolveApplications>[1],
 ): ConstructionData {
   return {
     ...structuredClone(project.construction ?? emptyConstructionContext()),
-    ...resolveApplications(project, undefined, mode),
+    ...resolveApplications(project, include, mode),
   };
 }
 
@@ -121,7 +122,7 @@ export function resolveConstruction(
  */
 export function resolveApplications(
   project: Project,
-  include?: (id: string, geometryId: string) => boolean,
+  include?: (id: string, geometryId: string, assignment: Assignment) => boolean,
   mode: 'detached' | 'read' = 'read',
 ): Required<Omit<ConstructionData, keyof ConstructionContext>> {
   // Even a selective lookup must reject duplicate IDs in draft order.
@@ -171,7 +172,7 @@ export function resolveApplications(
       if (recipe.wallTemplate) checkId('wall', id, result.walls);
       if (recipe.ceilingTemplate) checkId('ceiling', id, result.ceilings);
       if (recipe.materialTemplate) checkId('material', id, result.materials);
-      if (include && !include(id, geometryId)) continue;
+      if (include && !include(id, geometryId, assignment)) continue;
       const source: ConstructionSource = {
         assignmentId: assignment.id,
         recipeId: recipe.id,

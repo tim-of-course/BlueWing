@@ -86,7 +86,9 @@ export function textStream(source: Iterator<string>, end = '') {
   return new ReadableStream({
     type: 'bytes',
     pull(controller) {
-      const next = source.next();
+      let next = source.next();
+      // Workers refuse an empty chunk in a byte stream.
+      while (!next.done && !next.value && !end) next = source.next();
       if (!next.done) controller.enqueue(encoder.encode(next.value + end));
       else {
         controller.close();
