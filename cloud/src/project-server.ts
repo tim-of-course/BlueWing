@@ -13,6 +13,7 @@ import type {
 } from '../../src/cloud/jobs';
 import type { WireChange } from '../../src/cloud/ownership-delta';
 import type { Edit } from '../../src/cloud/protocol';
+import { validateProject } from '../../src/core/commands';
 import { unpackRevision } from '../../src/core/membership-delta';
 import {
   draftProject,
@@ -175,6 +176,8 @@ export class ProjectServer {
   private readonly bases = new Map<string, Project>();
   /** Many drafts start from one revision. Measure it once. */
   private readonly lengths = new WeakMap<Project, number>();
+  /** The first revision of each project that passed the whole check. */
+  private readonly checked = new Map<string, number>();
   /** Estimates in flight keep their exact revision through later edits. */
   private readonly models = new Map<string, Project>();
 
@@ -234,6 +237,19 @@ export class ProjectServer {
   private keep(projectId: string, project: Project) {
     this.remember(this.bases, baseKey(projectId, project.revision), project, 8);
   }
+  /** Whether today's rules accept the whole project. A saved one can predate a
+   * rule. Later revisions only add edits that passed. */
+  private sound(projectId: string, project: Project) {
+    if ((this.checked.get(projectId) ?? Infinity) <= project.revision)
+      return true;
+    try {
+      validateProject(project);
+    } catch {
+      return false;
+    }
+    this.remember(this.checked, projectId, project.revision, 200);
+    return true;
+  }
   private find(head: Head): Open | Missing {
     const { projectId, workId, revision, token, base } = head;
     const key = keyOf(projectId, workId);
@@ -261,6 +277,7 @@ export class ProjectServer {
     const outbox = new Outbox();
     const ledger = new Ledger(outbox, true, {
       pin: (job) => this.pin(head, entry, job),
+      sound: () => this.sound(head.projectId, session.accepted),
     });
     ledger.adopt(session, sizes, base, length);
     outbox.take();
@@ -278,7 +295,7 @@ export class ProjectServer {
       project,
       undefined,
       undefined,
-      draftProject,
+      this.sound(projectId, from) ? draftProject : trustedProject,
     );
     session.restoreHistory(history);
     let length = this.lengths.get(from);

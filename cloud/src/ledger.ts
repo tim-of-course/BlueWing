@@ -250,6 +250,8 @@ export interface Accepted {
 /** Keeps an exact project open for an estimate, in place of sending it. */
 export interface ModelPins {
   pin(job: Omit<ModelUpdate, 'from' | 'changes'>): ModelReference;
+  /** Whether the open project passes every check, not only an edit of it. */
+  sound(): boolean;
 }
 
 export class Ledger {

@@ -323,7 +323,7 @@ export async function reviewWork(
   const live = session.accepted as Project;
   const warnings = await reviewPatch(live, work, proposal);
   const changed = await command(() =>
-    session.previewChanges(proposal.patch, !!ledger.server),
+    session.previewChanges(proposal.patch, ledger.server?.sound()),
   );
   const offset = recordPage?.offset ?? 0;
   const { total, records } = indexChanges(
