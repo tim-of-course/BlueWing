@@ -7,7 +7,6 @@ import { unpackRevision, type JournalChange } from '../core/membership-delta';
 import { sameValue } from '../core/merge';
 import { ownedCollections } from '../core/takeoffs';
 import type { Project, Takeoff } from '../core/types';
-import { addLine } from './project-stream';
 
 type Owned = (typeof ownedCollections)[number];
 /** The newest delta a reader accepts. True is the original group-only form. */
@@ -198,21 +197,6 @@ export function advance(project: Project, updates: WireChange[]) {
     next.revision = change.revision;
   }
   return next;
-}
-/** Rebuild a project from its saved lines, and the `[edit]` lines after them. */
-export async function readProject(
-  lines: AsyncIterable<string> | Iterable<string>,
-) {
-  const project: Record<string, unknown> = {};
-  const edits: WireChange[] = [];
-  for await (const line of lines) {
-    const value = JSON.parse(line) as object;
-    if (Array.isArray(value)) edits.push(...(value as WireChange[]));
-    else addLine(project, value);
-  }
-  const model = project as unknown as Project;
-  catchUp(model, edits);
-  return model;
 }
 /** Bring a private copy of a project up to date with later saved edits. */
 export function catchUp(project: Project, updates: WireChange[]) {

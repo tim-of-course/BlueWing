@@ -3,6 +3,7 @@ import {
   type Job,
   type ModelBase,
   type ModelReference,
+  type ModelTask,
   type ModelUpdate,
   type ConstructionOptions,
   frame,
@@ -508,18 +509,21 @@ export function initialPlan(ledger: Ledger, work: Work, args: Fields) {
   return jobs;
 }
 
-/** Name the project for the renderer, which usually needs only the edits since
- * its last estimate. */
+/** Name an estimate's project, for a renderer that has it or an earlier one. */
 export function estimateReference(
   ledger: Ledger,
   args: Fields,
-  workId?: string,
-  base?: { model: string; revision: number },
+  live?: string,
 ): ModelReference | undefined {
-  if (args.kind !== 'calculate' || args.compute !== 'cloud') return;
+  if (
+    args.kind !== 'calculate' ||
+    args.compute !== 'cloud' ||
+    args.name === 'preview' ||
+    args.name === 'construction.render'
+  )
+    return;
   const job = modelRequest(ledger.session, args);
-  const { model, from } = ledger.modelSteps(workId, base);
-  return { ...job, model, from };
+  return { ...job, ...ledger.modelSteps(live) };
 }
 
 /** Resolve the whole batch against one observation. Renders can outlive a later commit. */
@@ -604,7 +608,9 @@ export function prepare(
       }
     }
     if (ledger.server) return { reference: ledger.server.pin(job) };
-    return [{ ...job, task: { ...job.task, project: session.project } }];
+    const task: ModelTask = { ...job.task, project: session.project };
+    if (args.compute === 'cloud') task.model = ledger.modelName(job.revision);
+    return [{ ...job, task }];
   }
   if (args.kind === 'search') {
     const sheets = orderedSheets(session);

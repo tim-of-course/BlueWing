@@ -300,7 +300,6 @@ test('a cloud estimate names its revision and the edits since earlier ones', asy
   const args = { kind: 'calculate', name: 'pieces', compute: 'cloud' };
   const first = estimateReference(ledger, args);
   assert.deepEqual(first.from.held, []);
-  assert.equal(first.from.load.model, first.model);
   const later = estimateReference(ledger, { ...args, offset: 50 });
   assert.equal(later.model, first.model);
   assert.equal(later.task.offset, 50);

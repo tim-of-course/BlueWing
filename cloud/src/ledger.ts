@@ -5,7 +5,6 @@ import {
   projectLimit,
   projectLines,
   textLimit,
-  textStream,
 } from '../../src/cloud/project-stream';
 import {
   journalEntry,
@@ -33,6 +32,7 @@ import type {
   ModelReference,
   ModelSteps,
   ModelUpdate,
+  NamedModel,
 } from '../../src/cloud/jobs';
 import type { Edit, EditResult, ProjectSync } from '../../src/cloud/protocol';
 import {
@@ -110,12 +110,10 @@ const chunk = 400_000;
 const checkpointInterval = 64;
 const historyLength = 50;
 const historyBudget = 4_000_000;
-/** Saved edits an estimate can step over, and their characters to read and to
- * send. It can always step over the latest one. */
+/** Saved edits an estimate can step over, and their characters. It can always
+ * step over the latest one. */
 const namedStates = 16;
-const stepBudget = 2_000_000;
 const stepLength = 64_000;
-type Named = ModelSteps['held'][number];
 /** The project server has room for one far larger edit, such as a merge. */
 const largeOperation = 24_000_000;
 /** The parts of Durable Object storage a ledger uses. The project server gives
@@ -347,7 +345,7 @@ export class Ledger {
   /** Names of the latest accepted edits, saved with each one. A name is random,
    * so an edit that was never saved cannot pass for a later one. */
   private get names() {
-    return this.kv.get<Named[]>('model-names') ?? [];
+    return this.kv.get<NamedModel[]>('model-names') ?? [];
   }
   // Names of older revisions, and of a first one. Losing these is only a miss.
   private issued = new Map<number, string>();
@@ -356,80 +354,37 @@ export class Ledger {
     const saved = this.names.find((state) => state.revision === revision);
     if (saved) return saved.model;
     const model = this.issued.get(revision) ?? uid();
+    if (this.issued.size >= 64) this.issued.clear();
     this.issued.set(revision, model);
     return model;
   }
-  private steps?: {
-    revision: number;
-    base: string | undefined;
-    model: string;
-    from: ModelSteps;
-  };
   /** Name the head for the renderer, with the edits that lead to it. A draft
    * can also start from the live revision it began with. */
-  modelSteps(workId?: string, base?: Named) {
+  modelSteps(live?: string): { model: string; from: ModelSteps } {
     const revision = this.session.observation.expectedRevision;
-    // A burst of estimates after one edit packs its changes once.
-    if (this.steps?.revision === revision && this.steps.base === base?.model)
-      return this.steps;
     const model = this.modelName(revision);
-    const issued = Array.from(this.issued, ([revision, model]) => ({
-      model,
-      revision,
-    }));
-    const held = [...issued, ...this.names]
-      .filter((state) => state.revision < revision)
-      .sort((a, b) => b.revision - a.revision);
-    // A draft needs every edit since its live base. A project starts from any
-    // earlier state, so leave out old ones that would cost more to send.
-    const whole = base && this.modelChanges(0, 2);
-    let changes = whole;
+    let after = 0;
+    let changes = live === undefined ? undefined : this.modelChanges(0, 2);
+    const base = changes && live;
     if (!changes) {
       let count = 0;
       let length = 0;
       for (const size of this.sizes.slice(-namedStates).reverse()) {
         length += size;
-        if (count && length > stepBudget) break;
-        count++;
-      }
-      const recent = this.modelChanges(revision - count, 2) ?? [];
-      count = length = 0;
-      for (const change of recent.slice().reverse()) {
-        length += JSON.stringify(change).length;
         if (count && length > stepLength) break;
         count++;
       }
-      changes = recent.slice(recent.length - count);
+      after = revision - count;
+      changes = this.modelChanges(after, 2) ?? [];
     }
-    const after = revision - changes.length;
-    const from: ModelSteps = {
-      held: held.filter((state) => state.revision >= after),
-      changes,
-      load: { model, revision, ...(workId ? { workId } : {}) },
-    };
-    if (whole) {
-      from.held.push({ model: base.model, revision: 0 });
-      from.load = base;
-    }
-    this.steps = { revision, base: base?.model, model, from };
-    return this.steps;
-  }
-  /** The lines of one named revision. An edit cannot change them. */
-  namedLines(revision: number, model: string) {
-    const start = snapshotKey(this.checkpoint(revision));
-    const saved = this.kv.get(start) !== undefined;
-    requireThat(
-      (saved || this.pinned) && this.modelName(revision) === model,
-      404,
-      'Revision is not available',
-    );
-    // A draft has no saved copy of its own until its first checkpoint.
-    return textStream(
-      saved
-        ? this.modelLines(revision, 0)
-        : projectLines(this.snapshot(revision)),
-      '\n',
-    );
+    const held = [
+      ...this.names,
+      ...Array.from(this.issued, ([revision, model]) => ({ model, revision })),
+    ]
+      .filter((state) => state.revision >= after && state.revision < revision)
+      .sort((a, b) => b.revision - a.revision);
+    if (base) held.push({ model: base, revision: 0 });
+    return { model, from: { revision, held, changes } };
   }
   seedWorkspace(base: Project | string, revision: number, link: boolean) {
     const fresh = this.revision === undefined;

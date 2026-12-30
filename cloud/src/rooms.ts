@@ -70,7 +70,6 @@ import {
   checkWorkArea,
   requireWork,
   type Address,
-  type Quantities,
   type Submission,
   type Submitted,
   type Work,
@@ -428,10 +427,6 @@ export class ProjectRoom extends DurableObject<Env> {
     return attempt(() =>
       textStream(this.ledger.modelLines(this.ledger.head, 0), '\n'),
     );
-  }
-  /** One saved revision, for the renderer to load by the name it was given. */
-  namedModel(revision: number, model: string) {
-    return attempt(() => this.ledger.namedLines(revision, model));
   }
   /** Give the project server the revision that a draft started from. */
   serveBase(revision: number) {
@@ -838,15 +833,13 @@ export class ProjectRoom extends DurableObject<Env> {
           ? this.ledger.exportBase(work.baseRevision)
           : this.ledger.snapshot(work.baseRevision)
         : undefined;
-      const { baseRevision } = work;
-      const model = this.ledger.modelName(baseRevision);
-      return { work, base, live: { model, revision: baseRevision } };
+      return { work, base, live: this.ledger.modelName(work.baseRevision) };
     });
   }
   review(
     actor: Actor,
     proposal: Submission,
-    quantities?: Quantities,
+    quantities?: { limit: number; offset: number },
     recordPage?: { limit: number; offset: number },
   ) {
     return this.ledger.run(async () => {
@@ -1066,10 +1059,6 @@ export class WorkRoom extends DurableObject<Env> {
         : textStream(projectLines(this.ledger.session.accepted), '\n');
     });
   }
-  /** See ProjectRoom.namedModel. */
-  namedModel(revision: number, model: string) {
-    return attempt(() => this.ledger.namedLines(revision, model));
-  }
   changedRecords(
     actor: Actor,
     address: Address,
@@ -1117,8 +1106,7 @@ export class WorkRoom extends DurableObject<Env> {
       if (this.ledger.remote)
         return (await this.remote.run('prepare', scoped, from ?? null, work))
           .value;
-      const reference =
-        reuse && estimateReference(this.ledger, scoped, work.id, live);
+      const reference = reuse && estimateReference(this.ledger, scoped, live);
       if (reference) return { reference };
       return prepare(this.ledger, scoped, from, work);
     });
@@ -1327,7 +1315,7 @@ export class WorkRoom extends DurableObject<Env> {
     address: Address,
     expectedRevision: number,
     expectedLiveRevision?: number,
-    quantities?: Quantities,
+    quantities?: { limit: number; offset: number },
     recordPage?: { limit: number; offset: number },
   ) {
     return this.ledger.run(async () => {

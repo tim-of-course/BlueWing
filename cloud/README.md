@@ -80,7 +80,7 @@ node --test cloud/renderer/test.mjs cloud/renderer/heartbeat.test.mjs cloud/scri
 bun run test:cloud
 ```
 
-`estimate-changes` compares cloud estimates, previews and quantity reviews with a fresh calculation over random edits. For these, the project's object sends the renderer a random name for the saved revision and the edits since recent ones. The renderer steps from a revision it still holds. If it holds none, the render object loads that revision, or a draft's live base, once for everyone waiting. Names of the latest 16 revisions are saved in one `model-names` row, which adds one row write to each edit. An older renderer or Worker still exchanges whole projects.
+`estimate-changes` compares cloud estimates with a fresh calculation over random edits. The project's object sends the renderer a random name for the saved revision and the edits since recent ones, and the renderer steps from a revision it still holds. After any miss, the Worker sends the whole project as before, and only an answer is charged. Names of the latest 16 revisions are saved in one `model-names` row, which adds one row write to each edit. Earlier releases ignore the row.
 
 Run `bun test cloud/tests/previews.test.mjs` for shared page previews. These 640-pixel images sit under `.pdf.preview/` beside a PDF over 4 MiB, with the same access rules. Only the web editor reads them, and they can be deleted at any time.
 

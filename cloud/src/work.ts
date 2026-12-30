@@ -6,7 +6,7 @@ import {
   type RevisionChange,
 } from '../../src/core/session';
 import type { Project, Geometry, Sheet } from '../../src/core/types';
-import type { Box, Job, ModelReference, ModelTask } from '../../src/cloud/jobs';
+import type { Box, Job, ModelTask } from '../../src/cloud/jobs';
 import { indexChanges } from '../../src/cloud/change-index';
 import { sheetBounds } from './queries';
 import { takeoffProject } from '../../src/core/takeoffs';
@@ -311,16 +311,12 @@ interface Page {
   limit: number;
   offset: number;
 }
-export interface Quantities extends Page {
-  /** Cloud compute can calculate from a project the renderer holds. */
-  cloud?: boolean;
-}
 /** Check a draft against the live project without changing either. */
 export async function reviewWork(
   ledger: Ledger,
   work: Work,
   proposal: Submission,
-  quantities?: Quantities | null,
+  quantities?: Page | null,
   recordPage?: Page | null,
 ) {
   const { session } = ledger;
@@ -357,28 +353,24 @@ export async function reviewWork(
     409,
     'Quantity impact requires the reviewed takeoff to still exist.',
   );
-  const { limit, offset: from, cloud } = quantities;
   const task: Omit<ModelTask, 'project'> = {
     kind: 'calculate',
     takeoffId: work.takeoffId,
     command: { name: 'impact' },
     impact: proposal.patch,
-    limit,
-    offset: from,
+    ...quantities,
   };
   const job = {
     projectId: proposal.address.projectId,
     revision: summary.liveRevision,
     takeoffId: work.takeoffId,
   };
-  let reference: ModelReference | undefined;
-  if (ledger.server) reference = ledger.server.pin({ ...job, task });
-  else if (cloud) {
-    const { model, from } = ledger.modelSteps();
-    reference = { ...job, task, model, from };
-  }
-  return reference
-    ? { summary, jobs: [] as Job[], reference }
+  return ledger.server
+    ? {
+        summary,
+        jobs: [] as Job[],
+        reference: ledger.server.pin({ ...job, task }),
+      }
     : { summary, jobs: [{ ...job, task: { ...task, project: live } }] };
 }
 /** Apply a draft to the live project. The caller commits the receipt. */

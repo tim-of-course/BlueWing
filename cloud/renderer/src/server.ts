@@ -14,7 +14,7 @@ import {
   type At,
   type ServerRequest,
 } from '../../src/project-server';
-import { NotOpen, Pool, RendererBusy, type Reference } from './pool';
+import { Pool, RendererBusy, type Reference } from './pool';
 
 // This port is private to the render object. It has no bucket credentials,
 // project API token, public route, arbitrary file path or Internet access.
@@ -46,12 +46,6 @@ async function answer(request: IncomingMessage, response: ServerResponse) {
         ),
         response,
       );
-  } else if (request.url === '/hold') {
-    const lines: string[] = [];
-    const input = Readable.toWeb(request) as ReadableStream<Uint8Array>;
-    for await (const line of readLines(input)) lines.push(line);
-    await pool.hold(String(request.headers['x-bluewing-model']), lines);
-    response.end();
   } else if (request.url === '/model') {
     const task = (await json(request)) as Reference;
     // A project this process holds, or a calculation that is still open. The
@@ -59,17 +53,11 @@ async function answer(request: IncomingMessage, response: ServerResponse) {
     const text = projects.modelText(task.model, task);
     try {
       const bytes = await (text ? pool.open(task, text) : pool.reuse(task));
-      if (bytes.length > 8_000_000)
-        throw new Error('Result is too large. Request a smaller crop or page.');
+      if (bytes.length > 8_000_000) throw new Error('Result is too large');
       response.setHeader('x-bluewing-model', task.model).end(bytes);
     } catch (error) {
-      // The name tells the host that this renderer can load a project by name.
-      if (task.from) response.setHeader('x-bluewing-model', task.model);
-      const busy = error instanceof RendererBusy;
-      const missing = !text && (!task.from || error instanceof NotOpen);
-      response
-        .writeHead(busy ? 429 : missing ? 404 : 422)
-        .end(error instanceof Error && task.from ? error.message : undefined);
+      const status = error instanceof RendererBusy ? 429 : 422;
+      response.writeHead(text ? status : 404).end();
     }
   } else response.end('ready');
 }

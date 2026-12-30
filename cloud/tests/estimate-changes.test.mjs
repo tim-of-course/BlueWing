@@ -1,73 +1,76 @@
 import { afterEach, beforeEach, test } from 'bun:test';
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { agent, owner, rooms } from './rooms.mjs';
 import { Models } from '../renderer/src/models.ts';
-import { NotOpen, Pool } from '../renderer/src/pool.ts';
+import { Pool } from '../renderer/src/pool.ts';
 import { room, workspace } from '../src/env.ts';
 import { unwrap } from '../src/ledger.ts';
 import { createProject } from '../../src/core/geometry.ts';
 import { createLibrary } from '../../src/core/assemblies.ts';
 import { calculate } from '../../src/cloud/calculate.ts';
-import {
-  projectLines,
-  readLines,
-  textStream,
-} from '../../src/cloud/project-stream.ts';
-const { RenderHost } = await import('../src/compute.ts');
+import { projectLines, textStream } from '../../src/cloud/project-stream.ts';
+const { RenderHost, compute, tryReference } = await import('../src/compute.ts');
 
 const plain = (value) => JSON.parse(JSON.stringify(value));
 const same = (a, b, what) =>
   assert.equal(JSON.stringify(a), JSON.stringify(b), what);
 const realFetch = globalThis.fetch;
-let world, host, renderer, charged, reserved;
+let world, host, renderer, reserved;
 
-/** The renderer's routes over its real cache, without threads or HTTP. */
+/** The renderer's two routes over its real cache, without threads or HTTP. */
 function render() {
-  const state = {
-    models: new Models(),
-    asks: 0,
-    holds: 0,
-    whole: 0,
-    old: false,
-    tail: Promise.resolve(),
+  const state = { models: new Models(), hits: 0, whole: 0, old: false };
+  const run = async (work) => {
+    const { project, session } = state.models.open(work);
+    return JSON.stringify(await calculate({ ...work, project }, session));
   };
-  state.answer = async (path, { body, headers }) => {
-    if (path === '/') return new Response('ready');
-    if (path === '/hold') {
-      assert.equal(state.old, false, 'an older renderer cannot hold a project');
-      state.holds++;
-      const lines = [];
-      for await (const line of readLines(body)) lines.push(line);
-      await state.models.hold(headers['x-bluewing-model'], lines);
-      return new Response();
-    }
-    assert.equal(path, '/model');
-    state.asks++;
-    if (state.old) return new Response(null, { status: 404 });
-    const task = { ...JSON.parse(body), project: '' };
-    const kept = state.models.open(task);
-    const named = { 'x-bluewing-model': task.model };
-    if (!kept) return new Response(null, { status: 404, headers: named });
+  state.model = async ({ body }) => {
+    const task = JSON.parse(body);
     try {
-      const value = await calculate(
-        { ...task, project: kept.project },
-        kept.session,
-      );
-      return new Response(JSON.stringify(value), { headers: named });
-    } catch (error) {
-      return new Response(error.message, { status: 422, headers: named });
+      if (state.old) throw new Error('an older renderer has no such name');
+      const result = await run({ ...task, project: '' });
+      state.hits++;
+      return new Response(result, {
+        headers: { 'x-bluewing-model': task.model },
+      });
+    } catch {
+      return new Response(null, { status: 404 });
     }
   };
-  // One request at a time, as on one thread.
-  state.fetch = (url, request = {}) =>
-    (state.tail = state.tail
-      .catch(() => {})
-      .then(() => state.answer(new URL(url).pathname, request)));
+  state.fetch = (url, request) => {
+    const path = new URL(url).pathname;
+    if (path === '/model') return state.model(request);
+    assert.equal(path, '/compute');
+    const on = {};
+    const webSocket = {
+      accept() {},
+      close() {},
+      addEventListener: (type, listen) => (on[type] = listen),
+      send: async (text) => {
+        state.whole++;
+        const { task } = JSON.parse(text);
+        const project = JSON.stringify(task.project);
+        const model = createHash('sha256').update(project).digest('hex');
+        const work = { ...task, project };
+        work.model = (state.old ? undefined : task.model) ?? model;
+        const data = await run(work).then(
+          (value) => new TextEncoder().encode(value).buffer,
+          (error) => JSON.stringify({ error: error.message }),
+        );
+        on.message({ data });
+      },
+    };
+    return Promise.resolve({ webSocket });
+  };
   return state;
 }
-function start() {
+function restartHost() {
+  host = new RenderHost({ id: { name: 'render-0' } }, world.env);
+}
+beforeEach(() => {
   world = rooms();
-  charged = reserved = 0;
+  reserved = 0;
   const { prepare } = world.env.DIRECTORY;
   world.env.DIRECTORY.prepare = (sql) => {
     if (sql.includes('INSERT INTO render_allowances')) reserved++;
@@ -75,28 +78,13 @@ function start() {
   };
   Object.assign(world.env, {
     LOCAL_RENDERER: 'http://renderer',
-    CLOUD_LIMIT: {
-      limit: () => (charged++, Promise.resolve({ success: true })),
-    },
+    CLOUD_LIMIT: { limit: () => Promise.resolve({ success: true }) },
+    RENDER: { getByName: () => host },
   });
   renderer = render();
   globalThis.fetch = (...args) => renderer.fetch(...args);
   restartHost();
-}
-function restartHost() {
-  host = new RenderHost({ id: { name: 'render-0' } }, world.env);
-  // Only this route needs a socket. Calculate exactly what it would send.
-  host.run = async ({ task, charged: paid }) => {
-    assert.equal(paid, true, 'one calculation is charged once');
-    renderer.whole++;
-    const value = await calculate(plain(task));
-    return {
-      source: 'cloud',
-      bytes: new TextEncoder().encode(JSON.stringify(value)).buffer,
-    };
-  };
-}
-beforeEach(start);
+});
 afterEach(() => {
   globalThis.fetch = realFetch;
 });
@@ -124,6 +112,13 @@ const areaAt = (id, x, y) => ({
     { x, y: y + 90 },
   ],
 });
+/** The same assembly with another stud spacing and waste. */
+function framing(studSpacing, wastePercent) {
+  const recipe = structuredClone(library.assemblies['steel-framing']);
+  recipe.wallTemplate.studSpacing = studSpacing;
+  recipe.wallTemplate.stud.wastePercent = wastePercent;
+  return recipe;
+}
 function source(id) {
   const project = createProject('Job', id);
   // Edits are only worth sending when they are smaller than the project.
@@ -201,24 +196,31 @@ const query = (name = 'totals', rest = {}) => ({
   limit: 150,
   ...rest,
 });
-const refer = async (args = query(), id = 'job') =>
-  unwrap(await live(id).prepare(agent, args, undefined, false, true)).reference;
-const ask = async (reference) => {
-  const { bytes, source: from } = unwrap(
-    await host.reuse('org', plain(reference)),
-  );
-  assert.equal(from, 'cloud');
+const prepareLive = (args, reuse, id = 'job') =>
+  live(id).prepare(agent, args, undefined, false, reuse);
+/** What the Worker does with one request: ask, then send the whole project. */
+async function estimate(prepare, args = query()) {
+  const prepared = plain(unwrap(await prepare(args, true)));
+  if (prepared.reference) {
+    const reply = await tryReference(world.env, agent, prepared.reference);
+    if (reply) return JSON.parse(new TextDecoder().decode(reply.bytes));
+  }
+  const [job] = plain(unwrap(await prepare(args, false)));
+  const { bytes } = await compute(world.env, agent, job, 'cloud');
   return JSON.parse(new TextDecoder().decode(bytes));
-};
+}
 const accepted = (target) => plain(target.ledger.session.accepted);
-const fresh = (task, project) =>
-  calculate({ ...plain(task), project }).then(plain);
-const check = async (reference, target, what) =>
+/** Compare with a calculation that never saw an earlier state. */
+async function check(prepare, target, args = query(), what = args.name) {
+  const [{ task }] = plain(unwrap(await prepare(args, false)));
+  const project = accepted(target);
   same(
-    await ask(reference),
-    await fresh(reference.task, accepted(target)),
+    await estimate(prepare, args),
+    plain(await calculate({ ...task, project })),
     what,
   );
+}
+const checkLive = (args, what) => check(prepareLive, live(), args, what);
 async function begin(count, id = 'job') {
   const work = unwrap(
     await live(id).start(
@@ -234,115 +236,120 @@ async function begin(count, id = 'job') {
   return work.map(({ id: workId }) => {
     const address = { projectId: id, workId };
     const head = () => workspace(world.env, agent, id, workId);
+    const prepare = (args, reuse) =>
+      head().prepare(agent, address, args, undefined, reuse);
     return {
-      workId,
       head,
+      prepare,
+      check: (args, what) => check(prepare, head(), args, what),
       edit: async (revision, ...call) =>
         unwrap(await head().edit(agent, address, edit(revision, ...call))),
-      refer: async (args = query()) =>
-        unwrap(await head().prepare(agent, address, args, undefined, true))
-          .reference,
-      review: async (revision) =>
-        unwrap(
-          await head().review(agent, address, revision, undefined, {
-            limit: 150,
-            offset: 0,
-            cloud: true,
-          }),
-        ),
-      submit: async (revision) =>
-        unwrap(
-          await head().submit(agent, address, 'submit-' + workId, revision),
-        ),
     };
   });
 }
+const refer = async (prepare = prepareLive, args = query()) =>
+  unwrap(await prepare(args, true)).reference;
 
-test('a burst after each edit sends the project once and then only the edits', async () => {
+test('a burst after each edit sends only the edits, and each answer is charged once', async () => {
   await publish();
-  const names = [
-    'totals',
-    'outputs',
-    'purchases',
-    'pieces',
-    'surfaces',
-    'coverage',
-  ];
-  const burst = async () => {
-    const references = await Promise.all(
-      names.flatMap((name) =>
-        [0, 5].map((offset) => refer(query(name, { offset }))),
-      ),
-    );
-    await Promise.all(
-      references.map((reference) =>
-        check(reference, live(), reference.task.command.name),
-      ),
-    );
-  };
-  await burst();
-  assert.deepEqual(
-    [renderer.holds, renderer.whole, charged, reserved],
-    [1, 0, 12, 12],
-  );
+  const names = ['totals', 'outputs', 'purchases', 'pieces', 'surfaces'];
+  await checkLive();
+  assert.deepEqual([renderer.whole, renderer.hits, reserved], [1, 0, 1]);
   for (let i = 0; i < 4; i++) {
     unwrap(await live().edit(owner, edit(i, ...move('g' + i))));
-    await burst();
+    await Promise.all(names.map((name) => checkLive(query(name))));
   }
-  assert.deepEqual([renderer.holds, renderer.whole], [1, 0]);
+  assert.deepEqual([renderer.whole, renderer.hits, reserved], [1, 20, 21]);
   // The same question at the same moment is one calculation.
-  const reference = await refer(query('diagnostics'));
-  await Promise.all([ask(reference), ask(reference)]);
-  assert.deepEqual([charged, reserved], [61, 61]);
+  const reference = await refer(prepareLive, query('diagnostics'));
+  const { model } = renderer;
+  renderer.model = (request) =>
+    new Promise((resolve) => setTimeout(resolve, 20)).then(() =>
+      model(request),
+    );
+  await Promise.all(
+    [1, 2, 3].map(() => tryReference(world.env, agent, plain(reference))),
+  );
+  assert.deepEqual([renderer.whole, renderer.hits, reserved], [1, 21, 22]);
+  // Only cloud estimates use names. The rest keep their earlier paths.
+  for (const args of [
+    query('totals', { compute: undefined }),
+    query('preview', { commands: [] }),
+  ])
+    assert.equal(
+      await refer(prepareLive, args).catch(() => undefined),
+      undefined,
+    );
 });
 
-test('drafts whose base is not held load it once, and reviews use the live project', async () => {
+test('drafts step from their live base, also after the live project moves on', async () => {
   await publish();
   unwrap(await live().edit(owner, edit(0, ...move('g1'))));
+  await checkLive();
   const drafts = await begin(12);
-  // The live project moves on past every name it keeps.
-  for (let i = 1; i < 20; i++)
-    unwrap(await live().edit(owner, edit(i, ...move('g2', 1))));
   await Promise.all(
     drafts.map((draft, i) => draft.edit(0, ...move('g' + (i + 3)))),
   );
-  const references = await Promise.all(drafts.map((draft) => draft.refer()));
-  await Promise.all(
-    references.map((reference, i) =>
-      check(reference, drafts[i].head(), 'draft'),
-    ),
-  );
-  assert.deepEqual([renderer.holds, renderer.whole], [1, 0]);
-  const reviews = await Promise.all(drafts.map((draft) => draft.review(1)));
-  for (const { jobs, reference } of reviews) {
-    assert.deepEqual(jobs, []);
-    await check(reference, live(), 'review');
-  }
-  assert.deepEqual([renderer.holds, renderer.whole], [2, 0]);
+  for (let i = 1; i < 13; i++)
+    unwrap(await live().edit(owner, edit(i, ...move('g2', 1))));
+  for (const draft of drafts) await draft.check();
+  assert.equal(renderer.whole, 1);
+  // Its base is gone: each draft goes once as a whole, then by its edits.
+  renderer.models = new Models();
+  const [first, second] = drafts;
+  await first.check();
+  await second.check();
+  assert.equal(renderer.whole, 3);
+  await first.edit(1, ...move('g3'));
+  await first.check();
+  await checkLive();
+  assert.equal(renderer.whole, 4);
   // An untouched draft is its live base at revision zero, under its own name.
   const [untouched] = await begin(1);
-  const own = await untouched.refer();
-  assert.notEqual(own.model, (await refer()).model);
-  await check(own, untouched.head(), 'untouched');
+  assert.notEqual(
+    (await refer(untouched.prepare)).model,
+    (await refer()).model,
+  );
+  await untouched.check();
 });
 
 test('one name never stands for two states', async () => {
   await publish();
   await publish('other');
   const seen = new Map();
-  const note = async (reference, target) => {
+  const note = async (prepare, target) => {
+    const { model } = await refer(prepare);
     const text = JSON.stringify(target.ledger.session.accepted);
-    assert.equal(seen.get(reference.model) ?? text, text);
-    for (const [model, other] of seen)
-      if (other === text) assert.equal(model, reference.model);
-    seen.set(reference.model, text);
-    await check(reference, target, 'named');
+    assert.equal(seen.get(model) ?? text, text);
+    for (const [name, other] of seen)
+      if (other === text) assert.equal(name, model);
+    seen.set(model, text);
+    await check(prepare, target);
+    return model;
   };
-  await note(await refer(), live());
-  await note(await refer(query(), 'other'), live('other'));
-  const { model } = await refer();
+  const model = await note(prepareLive, live());
+  await note((args, reuse) => prepareLive(args, reuse, 'other'), live('other'));
+  // The same project ID and content in another organization has another name.
+  const peer = { ...owner, orgId: 'peer' };
+  const theirs = room(world.env, peer, 'job');
+  unwrap(
+    await theirs.receive(
+      textStream(projectLines(source('job')), '\n'),
+      { id: 'job', name: 'Job' },
+      ['asset'],
+      false,
+    ),
+  );
+  const { reference } = unwrap(
+    await theirs.prepare(peer, query(), undefined, false, true),
+  );
+  assert.equal(seen.has(reference.model), false);
+  assert.equal(
+    reference.from.held.some((state) => seen.has(state.model)),
+    false,
+  );
   // Fail the commit after the session already made the edit.
-  const { kv } = world.saved.get('org:job');
+  const { kv, rows } = world.saved.get('org:job');
   const { put } = kv;
   kv.put = (key, value) => {
     if (key.startsWith('op:')) throw new Error('storage failed');
@@ -353,138 +360,179 @@ test('one name never stands for two states', async () => {
     false,
   );
   kv.put = put;
-  assert.equal((await refer()).model, model);
-  await note(await refer(), live());
+  assert.equal(await note(prepareLive, live()), model);
   unwrap(await live().edit(owner, edit(0, ...move('g1', 1))));
-  await note(await refer(), live());
+  await note(prepareLive, live());
   // Undo returns to an earlier drawing at a later revision.
   unwrap(await live().edit(owner, edit(1, 'history.undo', {})));
-  await note(await refer(), live());
+  await note(prepareLive, live());
   unwrap(await live().edit(owner, edit(2, 'history.redo', {})));
-  await note(await refer(), live());
+  const before = await note(prepareLive, live());
   const [one, two] = await begin(2);
   await one.edit(0, ...move('g3', 7));
   await two.edit(0, ...move('g3', 8));
-  await note(await one.refer(), one.head());
-  await note(await two.refer(), two.head());
+  await note(one.prepare, one.head());
+  await note(two.prepare, two.head());
   // Names of saved edits survive a restart, so the renderer still matches.
-  const { holds } = renderer;
-  const before = (await refer()).model;
+  const { whole } = renderer;
   world.evict();
-  assert.equal((await refer()).model, before);
-  await ask(await refer(query('pieces')));
-  assert.equal(renderer.holds, holds);
-  // A release without names adds a revision. Its state gets a new one.
+  assert.equal(await note(prepareLive, live()), before);
+  assert.equal(renderer.whole, whole);
+  // Rolled back, the earlier release saves edits and leaves the names alone.
+  kv.put = (key, value) => {
+    if (key !== 'model-names') put(key, value);
+  };
   unwrap(await live().edit(owner, edit(3, ...move('g4', 1))));
-  const rows = world.saved.get('org:job').rows;
-  rows.set('model-names', rows.get('model-names').slice(0, -1));
+  unwrap(await live().edit(owner, edit(4, ...move('g4', 1))));
+  kv.put = put;
   world.evict();
-  await note(await refer(), live());
-  // A name asks only for its own revision and room.
-  assert.equal((await live().namedModel(1, before)).status, 404);
-  assert.equal((await live('other').namedModel(4, before)).status, 404);
+  assert.equal(rows.get('model-names').at(-1).revision, 3);
+  await note(prepareLive, live());
+  unwrap(await live().edit(owner, edit(5, ...move('g4', 1))));
+  await note(prepareLive, live());
 });
 
-test('a lost, older or confused renderer still answers, charged once', async () => {
+test('every miss gets the answer of a whole project, charged once', async () => {
   await publish();
-  const [draft] = await begin(1);
-  await draft.edit(0, ...move('g5', 9));
-  await check(await refer(), live(), 'first');
-  // Evicted or restarted: one more load.
-  renderer.models = new Models();
+  await checkLive();
+  let revision = 0;
+  const { model } = renderer;
+  const reply = (body, headers = {}) => new Response(body, { headers });
+  const named = (request) => ({
+    'x-bluewing-model': JSON.parse(request.body).model,
+  });
+  const failures = {
+    'evicted or restarted renderer': () => {
+      renderer.models = new Models();
+    },
+    'connection lost': () => {
+      renderer.model = () => Promise.reject(new Error('connection lost'));
+    },
+    'stopped during the reply': () => {
+      renderer.model = (request) => {
+        const body = new ReadableStream({
+          pull(controller) {
+            controller.enqueue(new TextEncoder().encode('{"rows":['));
+            controller.error(new Error('container stopped'));
+          },
+        });
+        return Promise.resolve(reply(body, named(request)));
+      };
+    },
+    'truncated reply': () => {
+      renderer.model = async (request) => {
+        const text = await (await model(request)).text();
+        return reply(text.slice(0, -9), named(request));
+      };
+    },
+    'empty reply': () => {
+      renderer.model = (request) => Promise.resolve(reply('', named(request)));
+    },
+    'renderer error': () => {
+      renderer.model = () => Promise.resolve(new Response('', { status: 500 }));
+    },
+    'older renderer': () => {
+      renderer.old = true;
+    },
+    'renderer that answers anything': () => {
+      renderer.model = () => Promise.resolve(reply('ready'));
+    },
+    'gap in the edits': () => {
+      renderer.model = (request) => {
+        const task = JSON.parse(request.body);
+        task.from.changes.splice(-1);
+        return model({ body: JSON.stringify(task) });
+      };
+    },
+    'full queue': () => {
+      for (let i = 0; i < 16; i++)
+        host.inflight.set('busy-' + i, new Promise(() => {}));
+      renderer.model = () => assert.fail('the queue is full');
+    },
+  };
+  for (const [what, fail] of Object.entries(failures)) {
+    unwrap(await live().edit(owner, edit(revision++, ...move('g1'))));
+    const before = [renderer.whole, reserved];
+    fail();
+    await checkLive(query('pieces'), what);
+    assert.deepEqual(
+      [renderer.whole, reserved],
+      before.map((n) => n + 1),
+      what,
+    );
+    renderer.model = model;
+    renderer.old = false;
+    restartHost();
+    await checkLive();
+    // That whole project is the start for the next edit.
+    unwrap(await live().edit(owner, edit(revision++, ...move('g1'))));
+    const { whole } = renderer;
+    await checkLive(query(), 'after ' + what);
+    assert.equal(renderer.whole, whole, 'after ' + what);
+  }
+});
+
+test('a failure that can follow the charge is final', async () => {
+  await publish();
+  await checkLive();
   unwrap(await live().edit(owner, edit(0, ...move('g1'))));
-  await Promise.all(
-    ['totals', 'pieces', 'outputs'].map(async (name) =>
-      check(await refer(query(name)), live(), name),
-    ),
-  );
-  assert.deepEqual([renderer.holds, renderer.whole], [2, 0]);
-  // A gap in the edits is a miss, never a wrong project.
-  unwrap(await live().edit(owner, edit(1, ...move('g1'))));
-  const gap = await refer();
-  gap.from.changes = [];
-  same(await ask(gap), await fresh(gap.task, accepted(live())), 'gap');
-  // More edits than the names reach.
-  for (let i = 2; i < 25; i++)
-    unwrap(await live().edit(owner, edit(i, ...move('g2', 1))));
-  await check(await refer(), live(), 'far behind');
-  // Too old to know a name, or unreachable. It receives whole projects.
-  renderer.old = true;
-  let before = [charged, reserved];
-  for (const [reference, target] of [
-    [await refer(query('pieces')), live()],
-    [await draft.refer(), draft.head()],
-    [(await draft.review(1)).reference, live()],
-  ])
-    await check(reference, target, 'old renderer');
-  assert.equal(renderer.whole, 3);
-  assert.deepEqual([charged, reserved], [before[0] + 3, before[1] + 3]);
-  renderer.old = false;
-  const { answer } = renderer;
-  renderer.answer = (path, request) =>
-    path === '/'
-      ? answer(path, request)
-      : Promise.reject(new Error('connection lost'));
-  await check(await refer(query('surfaces')), live(), 'crashed');
-  assert.equal(renderer.whole, 4);
-  renderer.answer = answer;
-  // A bad preview reports its own error, and is not sent again.
-  before = renderer.whole;
-  const bad = await refer(
-    query('preview', {
-      commands: [{ name: 'geometry.delete', payload: { id: 'none' } }],
-    }),
-  );
-  const reply = await host.reuse('org', plain(bad));
-  assert.equal(reply.status, 422);
-  assert.match(reply.message, /commands\[0\]/);
-  assert.equal(renderer.whole, before);
-});
-
-test('estimates keep their own bounded queue, and an exhausted allowance starts no work', async () => {
-  await publish();
-  const { task, ...reference } = await refer();
-  let release;
-  const gate = new Promise((resolve) => (release = resolve));
-  const { answer } = renderer;
-  renderer.answer = (...args) => gate.then(() => answer(...args));
-  const waiting = Array.from({ length: 48 }, (_, offset) =>
-    host.reuse('org', { ...reference, task: { ...task, offset } }),
-  );
-  assert.equal(
-    (await host.reuse('org', { ...reference, task: { ...task, offset: 48 } }))
-      .status,
-    429,
-  );
-  assert.equal(host.inflight.size, 0, 'a crop is not refused by estimates');
-  release();
-  for (const reply of await Promise.all(waiting)) unwrap(reply);
-  assert.equal(renderer.holds, 1);
-  const { asks } = renderer;
+  const { limit } = world.env.CLOUD_LIMIT;
+  const { prepare } = world.env.DIRECTORY;
+  const refuse = async (status, pattern, charges) => {
+    const before = reserved;
+    await assert.rejects(estimate(prepareLive), (error) => {
+      assert.equal(error.status, status);
+      assert.match(error.message, pattern);
+      return true;
+    });
+    assert.equal(renderer.whole, 1);
+    assert.equal(reserved - before, charges);
+    world.env.CLOUD_LIMIT.limit = limit;
+    world.env.DIRECTORY.prepare = prepare;
+  };
+  const directory = (run) => {
+    world.env.DIRECTORY.prepare = (sql) =>
+      sql.includes('render_allowances')
+        ? (reserved++, { bind: () => ({ run }) })
+        : prepare(sql);
+  };
+  // The database may have counted it before the connection failed.
+  directory(() => Promise.reject(new Error('D1 connection lost')));
+  await refuse(502, /Could not count/, 1);
+  directory(() => Promise.resolve({ meta: { changes: 0 } }));
+  await refuse(403, /job limit reached/, 1);
   world.env.CLOUD_LIMIT.limit = () => Promise.resolve({ success: false });
-  assert.equal(
-    (await host.reuse('org', { ...reference, task: { ...task, limit: 9 } }))
-      .status,
-    429,
-  );
-  assert.equal(renderer.asks, asks);
+  await refuse(429, /render limit reached/, 0);
+  // A calculation that never ends is not started a second time.
+  const { timeout } = AbortSignal;
+  const { model } = renderer;
+  AbortSignal.timeout = () => AbortSignal.abort();
+  renderer.model = ({ signal }) => Promise.reject(signal.reason);
+  await refuse(429, /busy/, 0);
+  AbortSignal.timeout = timeout;
+  renderer.model = model;
+  // The object answered and was charged, then its reply was lost.
+  const { reuse } = host;
+  host.reuse = async (...args) => {
+    await reuse.apply(host, args);
+    throw new Error('Network connection lost');
+  };
+  const before = reserved;
+  await assert.rejects(estimate(prepareLive), /connection lost/);
+  assert.deepEqual([renderer.whole, reserved - before], [1, 1]);
 });
 
-test('requests go to a thread that can reach the project, and a miss keeps it running', async () => {
+test('a page goes to a thread that can step to its project', async () => {
   const pool = new Pool(2);
   const from = {
-    held: [
-      { model: 'two', revision: 2 },
-      { model: 'one', revision: 1 },
-    ],
+    revision: 1,
+    held: [{ model: 'one', revision: 1 }],
     changes: [],
-    load: { model: 'three', revision: 3 },
   };
-  const task = { kind: 'calculate', takeoffId: 'main', model: 'three', from };
-  await assert.rejects(pool.reuse(task), NotOpen);
-  const near = { key: 'a', size: 0, busy: false, models: ['two'] };
-  const ready = { key: 'b', size: 0, busy: false, models: ['three'] };
-  pool.slots.push(near, ready);
+  const task = { kind: 'calculate', takeoffId: 'main', model: 'two', from };
+  const cold = { key: 'a', size: 0, busy: false, models: ['other'] };
+  const near = { key: 'b', size: 0, busy: false, models: ['one'] };
+  pool.slots.push(cold, near);
   const started = [];
   pool.start = (slot, item) => {
     slot.busy = true;
@@ -492,40 +540,33 @@ test('requests go to a thread that can reach the project, and a miss keeps it ru
     item.resolve(new Uint8Array());
   };
   await pool.reuse(task);
-  assert.deepEqual(started, [ready], 'prefer the finished calculation');
-  ready.models = [];
-  await pool.reuse(task);
-  assert.deepEqual(started, [ready, near]);
+  assert.deepEqual(started, [near]);
+  near.models = [];
+  await assert.rejects(pool.reuse(task), /not open/);
 });
 
-test('kept states are bounded by bytes and share their unedited records', async () => {
+test('kept states are bounded by count and bytes', () => {
   const models = new Models();
-  const base = JSON.stringify({
-    ...source('job'),
-    notes: 'x'.repeat(8_000_000),
-  });
-  const work = (model, held, changes = []) => ({
+  const sent = JSON.stringify({ ...source('job'), notes: 'x'.repeat(8e6) });
+  const work = (model, project = '', held = []) => ({
     kind: 'calculate',
     takeoffId: 'main',
     model,
-    project: '',
-    from: { held, changes, load: held[0] },
+    project,
+    from: { revision: 0, held, changes: [] },
   });
-  await models.hold('base', [base]);
+  models.open(work('base', sent));
   const one = models.bytes;
   const held = [{ model: 'base', revision: 0 }];
-  for (let i = 0; i < 12; i++) assert.ok(models.open(work('draft-' + i, held)));
-  assert.equal(models.ids.length, 13);
+  for (let i = 0; i < 20; i++) models.open(work('draft-' + i, '', held));
+  assert.equal(models.ids.length, 8);
+  assert.ok(models.ids.includes('base'), 'a base in use stays');
   assert.ok(models.bytes < one * 1.5, 'drafts share the base');
   // Separate projects do not. The newest always stays.
-  for (let i = 0; i < 6; i++) await models.hold('other-' + i, [base]);
+  for (let i = 0; i < 6; i++) models.open(work('other-' + i, sent));
   assert.ok(models.bytes <= 192 * 1024 * 1024 + one);
   assert.equal(models.ids.at(-1), 'other-5');
-  assert.equal(
-    models.open(work('late', held)),
-    undefined,
-    'an evicted base is a miss',
-  );
+  assert.throws(() => models.open(work('late', '', held)), /not open/);
 });
 
 /** A small seeded generator, so a failure can be repeated. */
@@ -600,7 +641,7 @@ for (const seed of [1, 2, 3])
         () => [
           'recipe.put',
           {
-            ...library.assemblies['steel-framing'],
+            ...framing(1 + int(3), int(20)),
             id: pick(mine('recipes')) ?? id,
             name: 'Recipe ' + id,
           },
@@ -681,38 +722,9 @@ for (const seed of [1, 2, 3])
     let last;
     let draft;
     let draftHead = 0;
-    const compare = async (target, make, takeoffId, all) => {
-      const project = accepted(target);
+    const compare = async (compareOne, takeoffId, all) => {
       for (const name of all ? names : [pick(names), pick(names)])
-        await check(
-          await make(query(name, { takeoffId })),
-          target,
-          `${name} ${takeoffId}`,
-        );
-      const commands = [
-        { name: 'geometry.put', payload: wallAt('preview', 50, 50) },
-        {
-          name: 'geometry.delete',
-          payload: {
-            id: pick(
-              Object.keys(project.geometries).filter((g) => g !== 'room'),
-            ),
-          },
-        },
-      ];
-      const preview = await make(query('preview', { takeoffId, commands }));
-      const reply = await host.reuse('org', plain(preview));
-      const expected = await fresh(preview.task, project).then(
-        (value) => ({ value }),
-        (error) => ({ error }),
-      );
-      if (expected.error) assert.equal(reply.message, expected.error.message);
-      else
-        same(
-          JSON.parse(new TextDecoder().decode(unwrap(reply).bytes)),
-          expected.value,
-          'preview',
-        );
+        await compareOne(query(name, { takeoffId }), `${name} ${takeoffId}`);
     };
     for (let i = 0; i < 400; i++) {
       const project = accepted(live());
@@ -734,7 +746,7 @@ for (const seed of [1, 2, 3])
         draftHead = 0;
       }
       if (draft && i % 3 === 0) {
-        await draft.refer();
+        unwrap(await draft.prepare(query(), true));
         const work = accepted(draft.head());
         const [draftName, draftPayload] = command(work, 'main');
         if (!/^(history|sheet|takeoff)/.test(draftName))
@@ -745,19 +757,12 @@ for (const seed of [1, 2, 3])
       }
       if (i % 4 === 0)
         await compare(
-          live(),
-          refer,
+          checkLive,
           pick(Object.keys(accepted(live()).takeoffs)),
           i % 40 === 0,
         );
-      if (draft && i % 9 === 0) {
-        await compare(draft.head(), draft.refer, 'main', i % 45 === 0);
-        const review = await draft.review(draftHead).catch(() => undefined);
-        if (review?.reference) {
-          done.review = (done.review ?? 0) + 1;
-          await check(review.reference, live(), 'impact review');
-        }
-      }
+      if (draft && i % 9 === 0)
+        await compare(draft.check, 'main', i % 45 === 0);
       if (i % 37 === 0) world.evict();
       if (i % 71 === 0) {
         renderer.models = new Models();
@@ -777,17 +782,15 @@ for (const seed of [1, 2, 3])
       'takeoff.copyItems',
       'history.undo',
       'history.redo',
-      'review',
     ];
     for (const name of needed)
       assert.ok(
         done[name],
         `${name} never ran: ${JSON.stringify({ done, fails })}`,
       );
-    // Loads follow only the resets above, a new project, or an evicted base.
+    // Most answers must come by edits, or this compared nothing.
     assert.ok(
-      renderer.asks > 400 && renderer.holds < renderer.asks / 5,
-      `${renderer.holds} of ${renderer.asks}`,
+      renderer.hits > 200 && renderer.whole < renderer.hits / 3,
+      `${renderer.whole} whole, ${renderer.hits} by edits`,
     );
-    assert.equal(renderer.whole, 0, 'names were enough');
   }, 120_000);

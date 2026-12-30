@@ -1,5 +1,5 @@
 import { parentPort } from 'node:worker_threads';
-import type { Reply, Work } from './pool';
+import type { Work } from './pool';
 import { Models } from './models';
 import { createCanvas, ImageData, Path2D } from '@napi-rs/canvas';
 import { PdfiumDocument } from '../../../src/pdf/pdfium-document';
@@ -42,7 +42,6 @@ async function open(size: number) {
 const models = new Models();
 async function report(work: Extract<Work, { kind: 'calculate' }>) {
   const model = models.open(work);
-  if (!model) return;
   const task = { ...work, project: model.project };
   if (task.render)
     return renderModel(
@@ -61,10 +60,6 @@ async function report(work: Extract<Work, { kind: 'calculate' }>) {
 }
 async function perform(task: Work, size: number) {
   if (task.kind === 'calculate') return report(task);
-  if (task.kind === 'hold') {
-    await models.hold(task.model, task.lines);
-    return new Uint8Array();
-  }
   const { sheet, bounds, dimension } = task;
   if (task.kind === 'lines') {
     if (!task.probe) throw new Error('Missing vector query');
@@ -141,17 +136,12 @@ port.on(
     if (!document && message.directory) directory = message.directory;
     void perform(message.task, message.size).then(
       (data) => {
-        if (!data) {
-          port.postMessage({ models: models.ids } satisfies Reply);
-          return;
-        }
         const bytes = Uint8Array.from(data);
         port.postMessage({ bytes, models: models.ids }, [bytes.buffer]);
       },
       (error: unknown) => {
         port.postMessage({
           error: error instanceof Error ? error.message : 'Renderer error',
-          ...(message.task.kind === 'calculate' ? { models: models.ids } : {}),
         });
       },
     );

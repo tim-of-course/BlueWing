@@ -16,9 +16,7 @@ type NamedTask = Omit<ModelTask, 'project'> & {
   model: string;
   from?: ModelSteps;
 };
-/** Open a named state, as saved lines, for the calculations that follow. */
-type HoldTask = { kind: 'hold'; model: string; lines: string[] };
-export type Work = SheetTask | NamedTask | HoldTask;
+export type Work = SheetTask | NamedTask;
 export type Reference = Omit<NamedTask, 'project'>;
 /** The whole head, or a range of the separately stored page entries. */
 export type ReadDirectory = (
@@ -48,26 +46,18 @@ interface Slot {
 }
 export type Reply =
   | { range: Range }
-  | { bytes?: Uint8Array; models: string[]; error?: string }
+  | { bytes: Uint8Array; models: string[] }
   | { error: string };
 
 // A saturated pool can recover without changing the drawing or the crop.
 export class RendererBusy extends Error {}
-/** No thread holds the project. The caller has to send it. */
-export class NotOpen extends Error {
-  constructor() {
-    super('Calculation is not open');
-  }
-}
 
 // Later requests that can start before any one request.
 const maxPasses = 16;
 const largeFile = 128 * 1024 * 1024;
-const exact = (slot: Slot, { task }: Item) =>
-  task.kind === 'calculate' && slot.models.includes(task.model);
-const reaches = (slot: Slot, { model, from }: Reference) =>
-  slot.models.includes(model) ||
-  !!from?.held.some((state) => slot.models.includes(state.model));
+const reaches = ({ models }: Slot, { model, from }: Reference) =>
+  models.includes(model) ||
+  !!from?.held.some((state) => models.includes(state.model));
 const opened = (slot: Slot, { task, key }: Item) =>
   task.kind === 'calculate' ? reaches(slot, task) : slot.key === key;
 
@@ -90,36 +80,37 @@ export class Pool {
       return Promise.reject<Uint8Array>(
         new RendererBusy('Renderer is busy. Retry shortly.'),
       );
-    // Hash the exact snapshot sent to the thread. Equal revisions can be different drafts.
+    // Without a name, hash the exact snapshot sent to the thread. Equal
+    // revisions can be different drafts.
     let work: Work;
     if (task.kind === 'calculate') {
       const project = JSON.stringify(task.project);
-      const model = createHash('sha256')
-        .update(JSON.stringify(task.takeoffId))
-        .update(project)
-        .digest('hex');
+      const model =
+        task.model ??
+        createHash('sha256')
+          .update(JSON.stringify(task.takeoffId))
+          .update(project)
+          .digest('hex');
       work = { ...task, project, model };
     } else work = task;
     return this.submit(key, size, work, read, directory);
   }
-  /** Answer from a project a thread still has, or can reach, or fail. */
+  /** Answer from a project a thread still has, or can step to, or fail. */
   reuse(task: Reference) {
-    if (!this.slots.some((s) => reaches(s, task)))
-      return Promise.reject<Uint8Array>(new NotOpen());
-    return this.open(task);
-  }
-  hold(model: string, lines: string[]) {
-    return this.enqueue({ kind: 'hold', model, lines });
+    const work = { ...task, kind: 'calculate' as const, project: '' };
+    if (this.queue.length >= 48 || !this.slots.some((s) => reaches(s, task)))
+      return Promise.reject<Uint8Array>(new Error('Calculation is not open'));
+    return this.submit('model', 0, work, () =>
+      Promise.reject(new Error('Expected no PDF')),
+    );
   }
   /** Calculate from a project that this process holds. */
-  open(task: Reference, text?: () => string) {
-    return this.enqueue({ ...task, kind: 'calculate', project: '' }, text);
-  }
-  private enqueue(work: Work, text?: () => string) {
+  open(task: Reference, text: () => string) {
     if (this.queue.length >= 48)
       return Promise.reject<Uint8Array>(
         new RendererBusy('Renderer is busy. Retry shortly.'),
       );
+    const work = { ...task, kind: 'calculate' as const, project: '' };
     const read = () => Promise.reject(new Error('Expected no PDF'));
     return this.submit('model', 0, work, read, undefined, text);
   }
@@ -171,8 +162,7 @@ export class Pool {
       }
       const idle = this.slots.filter((s) => !s.busy);
       if (!idle.length && this.slots.length >= this.capacity) return;
-      const warm = (item: Item) =>
-        idle.find((s) => exact(s, item)) ?? idle.find((s) => opened(s, item));
+      const warm = (item: Item) => idle.find((s) => opened(s, item));
       // Prefer work a free thread already has open. Stop at a request that
       // has been passed often enough, so nothing waits long for its turn.
       // Moving work off a busy thread repeats it, so that takes twice as long.
@@ -185,7 +175,7 @@ export class Pool {
       let slot = warm(item);
       if (!slot && isReference(item)) {
         this.queue.splice(this.queue.indexOf(item), 1);
-        item.reject(new NotOpen());
+        item.reject(new Error('Calculation is not open'));
         continue;
       }
       // PDFium keeps a bounded range cache even on very large plans.
@@ -248,15 +238,13 @@ export class Pool {
               provide(range);
             },
           );
-      } else if ('models' in message) {
-        // A bad request leaves the thread's projects as they were.
+      } else if ('error' in message) finish(new Error(message.error));
+      else {
         slot.models = message.models;
-        const { error, bytes } = message;
-        if (error !== undefined) finish(new Error(error), undefined, true);
-        else finish(bytes ? undefined : new NotOpen(), bytes, true);
-      } else finish(new Error(message.error));
+        finish(undefined, message.bytes);
+      }
     };
-    const finish = (error?: Error, bytes?: Uint8Array, keep = false) => {
+    const finish = (error?: Error, bytes?: Uint8Array) => {
       if (finished) return;
       finished = true;
       clearTimeout(timer);
@@ -264,7 +252,7 @@ export class Pool {
       slot.busy = false;
       slot.last = Date.now();
       if (error || !bytes) {
-        if (!keep) this.remove(slot);
+        this.remove(slot);
         item.reject(error ?? new Error('No result'));
       } else item.resolve(bytes);
       this.pump();
