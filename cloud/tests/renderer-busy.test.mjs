@@ -1,10 +1,13 @@
-import { test } from 'bun:test';
+import { afterEach, test } from 'bun:test';
 import assert from 'node:assert/strict';
 import { Pool, RendererBusy } from '../renderer/src/pool.ts';
 import { Models } from '../renderer/src/models.ts';
 import { createProject } from '../../src/core/geometry.ts';
 import { createLibrary } from '../../src/core/assemblies.ts';
 import { populate } from './wall-model.mjs';
+import { agent } from './rooms.mjs';
+
+const { compute, RenderHost } = await import('../src/compute.ts');
 
 test('renderer saturation and queue expiry are retryable without starting another thread', async () => {
   // Zero slots make the queue deterministic. No PDF, worker or real wait.
@@ -125,4 +128,132 @@ test('a named calculation waits for its own thread and fails once it is dropped'
   pool.pump();
   await assert.rejects(second, /not open/);
   assert.equal(started.length, 2);
+});
+
+/** Two real render hosts with a renderer that answers only when told to. */
+function hosts(limit = 600) {
+  const live = new Map();
+  const used = { tokens: 0, jobs: 0 };
+  const open = [];
+  const env = {
+    LOCAL_RENDERER: 'http://renderer',
+    CLOUD_LIMIT: {
+      limit: async () => {
+        const success = ++used.tokens <= limit;
+        await new Promise((resolve) => setImmediate(resolve));
+        return { success };
+      },
+    },
+    DIRECTORY: {
+      prepare: () => ({
+        bind: () => ({
+          run: () => {
+            used.jobs++;
+            return Promise.resolve({ meta: { changes: 1 } });
+          },
+        }),
+      }),
+    },
+    FILES: { get: () => Promise.resolve(null), put: () => Promise.resolve() },
+    PROJECTS: { getByName: () => ({ device: () => Promise.resolve(null) }) },
+    RENDER: {
+      getByName(name) {
+        let host = live.get(name);
+        if (!host) {
+          host = new RenderHost({ id: { name }, waitUntil() {} }, env);
+          live.set(name, host);
+        }
+        return host;
+      },
+    },
+  };
+  globalThis.fetch = () => {
+    const on = {};
+    return Promise.resolve({
+      webSocket: {
+        addEventListener: (name, listener) => (on[name] = listener),
+        accept() {},
+        close() {},
+        send(text) {
+          const { task } = JSON.parse(text);
+          open.push({
+            task,
+            finish: () =>
+              on.message({ data: new TextEncoder().encode('{}').buffer }),
+          });
+        },
+      },
+    });
+  };
+  return { env, used, open, host: env.RENDER.getByName('render-0') };
+}
+const realFetch = globalThis.fetch;
+afterEach(() => {
+  globalThis.fetch = realFetch;
+});
+const settle = () => new Promise((resolve) => setTimeout(resolve, 2));
+const input = (key, more) => ({
+  key,
+  source: null,
+  orgId: 'org',
+  characters: 1,
+  task: { kind: 'calculate', key },
+  ...more,
+});
+/** Answer every render, including those that start later. */
+async function drain({ open }) {
+  let count = 0;
+  for (let idle = 0; idle < 3; idle++) {
+    await settle();
+    for (const job of open.splice(0)) {
+      job.finish();
+      count++;
+      idle = 0;
+    }
+  }
+  return count;
+}
+
+test('identical cold requests use one token, and 601 different ones are refused at the limit', async () => {
+  const cloud = hosts();
+  const job = (takeoffId) => ({
+    projectId: 'job',
+    task: { kind: 'calculate', takeoffId, project: {} },
+  });
+  const ask = (name) => compute(cloud.env, agent, job(name), 'cloud');
+  const same = Array.from({ length: 12 }, () => ask('same'));
+  assert.equal(await drain(cloud), 1);
+  for (const { source } of await Promise.all(same))
+    assert.equal(source, 'cloud');
+  assert.deepEqual(cloud.used, { tokens: 1, jobs: 1 });
+  for (let i = 1; i < 600; i += 16) {
+    const batch = Array.from({ length: Math.min(16, 600 - i) }, (_, n) =>
+      ask(String(i + n)),
+    );
+    await drain(cloud);
+    await Promise.all(batch);
+  }
+  assert.deepEqual(cloud.used, { tokens: 600, jobs: 600 });
+  // Everyone who joined the refused job learns why. It costs no allowance.
+  const refused = await Promise.allSettled([ask('last'), ask('last')]);
+  for (const { reason } of refused) {
+    assert.equal(reason.status, 429);
+    assert.match(reason.message, /Wait a minute/);
+  }
+  assert.deepEqual(cloud.used, { tokens: 601, jobs: 600 });
+  await assert.rejects(
+    compute(cloud.env, { ...agent, noCloudJobs: 1 }, job('own'), 'cloud'),
+    { status: 403 },
+  );
+  assert.equal(cloud.used.tokens, 601);
+});
+
+test('a job sent to the other host is counted once', async () => {
+  const cloud = hosts();
+  const jobs = Array.from({ length: 20 }, (_, i) =>
+    cloud.host.render(input(String(i)), 1),
+  );
+  assert.equal(await drain(cloud), 20);
+  for (const reply of await Promise.all(jobs)) assert.ok(reply.ok);
+  assert.deepEqual(cloud.used, { tokens: 20, jobs: 20 });
 });

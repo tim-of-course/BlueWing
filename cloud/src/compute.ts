@@ -377,13 +377,6 @@ export async function compute(
     if (hot) return hot;
   }
   requireCloud(actor);
-  // Meter only misses that would use a container. A busy organization can
-  // still read, edit and run private device jobs during a cloud burst.
-  requireThat(
-    (await env.CLOUD_LIMIT.limit({ key: actor.orgId })).success,
-    429,
-    'Organization cloud render limit reached. Wait a minute, or use a device or team helper.',
-  );
   // Keep the organization's PDFs and quantity jobs on one warm instance.
   // Document identity is still part of the render and PDFium cache keys.
   const { host, spare } = await preferred(env, actor.orgId);
@@ -507,7 +500,7 @@ export class RenderHost extends DurableObject<Env> {
     const [size, assetKey] = await Promise.all([
       source ? this.sizeOf(source) : 0,
       source ? hash(source) : 'model',
-      reserve(this.env, orgId),
+      this.meter(orgId),
     ]);
     requireThat(size !== undefined, 404, 'PDF no longer available');
     const socket = await this.openRenderer();
@@ -719,11 +712,13 @@ export class RenderHost extends DurableObject<Env> {
     if (!large) await this.meter(orgId);
     return { source: 'cloud' as const, bytes };
   }
+  /** Count one container job. Only the host doing the work calls this, after
+   * it has merged identical requests and checked its recent results. */
   private async meter(orgId: string) {
     requireThat(
       (await this.env.CLOUD_LIMIT.limit({ key: orgId })).success,
       429,
-      'Organization cloud render limit reached.',
+      'Organization cloud render limit reached. Wait a minute, or use a device or team helper.',
     );
     await reserve(this.env, orgId);
   }

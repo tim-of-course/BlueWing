@@ -488,7 +488,7 @@ An owner can open **Settings → Team → Cloud jobs today** to view the count a
 
 The two cloud renderers have two processing threads each. The organization ID selects the same preferred renderer for PDF and quantity requests. When it already has 16 distinct local jobs, the controller can send up to 16 more jobs to the other renderer. This can happen at most once per job. The request keeps its normal per-organization storage and cache keys. A busy pool can still decline work.
 
-The renderer controller joins simultaneous requests with the same key before reserving a job in D1. A short, bounded memory cache also covers the interval while trusted results are being written to R2. An agent that receives `CLOUD_JOB_LIMIT` can use a device, use cached results or wait for a new allowance. Reads, edits, storage and identity checks still use Cloudflare. A daily job count cannot guarantee a dollar amount. Job duration, idle time, requests, storage and other account activity affect the bill.
+The renderer controller joins simultaneous requests with the same key before it counts one job against the organization's limit of about 600 a minute and its daily allowance in D1. A short, bounded memory cache also covers the interval while trusted results are being written to R2. An agent that receives `CLOUD_JOB_LIMIT` can use a device, use cached results or wait for a new allowance. Reads, edits, storage and identity checks still use Cloudflare. A daily job count cannot guarantee a dollar amount. Job duration, idle time, requests, storage and other account activity affect the bill.
 
 ## Cost model
 
