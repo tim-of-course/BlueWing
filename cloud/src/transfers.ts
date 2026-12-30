@@ -30,10 +30,11 @@ export async function storageReport(env: Env, actor: Actor) {
   const [files, staged] = await env.DIRECTORY.batch([
     env.DIRECTORY.prepare(
       `SELECT
-        COALESCE(sum(a.bytes) FILTER (WHERE a.source_project_id IS NULL AND p.ready=1 AND a.ready=1),0) AS originals,
+        COALESCE(sum(a.bytes) FILTER (WHERE a.source_project_id IS NULL AND p.ready IN (1,4) AND a.ready=1),0) AS originals,
         COALESCE(sum(a.bytes) FILTER (WHERE a.source_project_id IS NOT NULL AND p.ready=1 AND a.ready=1),0) AS reused,
         COALESCE(sum(a.bytes) FILTER (WHERE a.source_project_id IS NULL AND p.ready=1 AND a.ready=0),0) AS uploading,
-        COALESCE(sum(a.bytes) FILTER (WHERE a.source_project_id IS NULL AND p.ready<>1),0) AS importing,
+        COALESCE(sum(a.bytes) FILTER (WHERE a.source_project_id IS NULL AND p.ready IN (0,3)),0) AS importing,
+        COALESCE(sum(a.bytes) FILTER (WHERE a.source_project_id IS NULL AND p.ready=2),0) AS trashed,
         (SELECT COALESCE(sum(f.bytes),0) FROM attachments f JOIN projects p2 ON f.project_id=p2.id WHERE p2.org_id=?) AS attachments
       FROM projects p JOIN assets a ON p.id=a.project_id
       WHERE p.org_id=? AND (a.ready=1 OR a.created>unixepoch()-604800)`,

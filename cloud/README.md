@@ -75,7 +75,7 @@ bun run test:platform
 bun x --no-install tsc --noEmit -p cloud
 bun x --no-install tsc --noEmit -p cloud/client
 bun x --no-install tsc --noEmit -p cloud/renderer
-bun test cloud/tests/ledger.test.mjs cloud/tests/directory-plans.test.mjs cloud/tests/sign-in.test.mjs cloud/tests/identity.test.mjs cloud/tests/skills.test.mjs cloud/tests/renderer-busy.test.mjs cloud/tests/pdf-index.test.mjs
+bun test cloud/tests/ledger.test.mjs cloud/tests/directory-plans.test.mjs cloud/tests/sign-in.test.mjs cloud/tests/identity.test.mjs cloud/tests/skills.test.mjs cloud/tests/trash.test.mjs cloud/tests/renderer-busy.test.mjs cloud/tests/pdf-index.test.mjs
 node --test cloud/renderer/test.mjs cloud/renderer/heartbeat.test.mjs cloud/scripts/rates.test.mjs
 bun run test:cloud
 ```
@@ -112,6 +112,7 @@ With the two local processes running, use `node cloud/tests/NAME.mjs` for the fo
 | `copies`                                | Independent project copies, pinned historical recovery, immutable source sharing, scoped access and pagination                                                                                                                                                                                                 |
 | `storage`                               | Accounted bytes for uploads, attachment and original storage, linked savings and stopped imports. Verifies access after a member is removed. Run alone on a QA organization.                                                                                                                                   |
 | `transfers`                             | Quota reservations, failed import cleanup, ownership checks and protection of published sources                                                                                                                                                                                                                |
+| `trash`                                 | Local server only. Trash ends every access, recovery is exact, and permanent deletion keeps a shared PDF until its last project is gone. It backdates its own projects and runs the hourly job.                                                                                                                |
 | `shift`                                 | Twelve MCP clients inspect and trace a synthetic plan, lose the personal helper for four rounds, verify quantities, then review and merge. Run with `bun scripts/heavy.ts -- node cloud/tests/shift.mjs`.                                                                                                      |
 | `device`, `bridge`, `team`              | Outbound compute, loopback MCP, multiple agents, team isolation and fallback                                                                                                                                                                                                                                   |
 | `auth`, `tenant`                        | OAuth, consent, permission checks, cross-organization isolation and revocation                                                                                                                                                                                                                                 |
@@ -209,6 +210,8 @@ The checked-in bindings target the existing pilot. Use a Workers paid account wi
 ### Journal and source compatibility
 
 Before enabling compact group records on a deployment that still runs the original ledger, deploy this version with `--var MEMBERSHIP_JOURNAL:read --var SOURCE_REUSE:read --var WORKSPACE_STORAGE:read`. That release reads both formats, keeps writing full records and can serve both generations of client. Run `node cloud/tests/member-delta.mjs prepare`. Deploy normally to enable compact writes, then run `node cloud/tests/member-delta.mjs verify`. Repeat across another restart to exercise persisted deltas. A reader-only deployment remains safe for rollback. **Avoid any version that predates the decoder once compact writes begin.** Removing the variable or setting it to `read` stops new compact writes without rewriting history.
+
+Migration 0010 adds the project trash. Apply it before deploying this Worker. An hourly trigger erases projects that were trashed 14 days ago. `ready` is 2 for a trashed project and 4 for an erased one. Its empty row keeps the ID from being used again and holds any original that another project links to. An older version hides trashed projects but cannot recover or erase them.
 
 Migration 0006 adds a compute policy to each MCP grant and token. Apply it before deploying this Worker. Existing credentials allow normal routing. Older versions ignore a device-only credential's restriction, so do not roll back to those versions with restricted connections active. A daily allowance of zero can suspend new hosted jobs for the organization during recovery. The `auth --draft` test checks the restricted OAuth grant through refresh.
 

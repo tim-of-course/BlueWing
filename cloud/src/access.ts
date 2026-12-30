@@ -1,6 +1,7 @@
 import { createLibrary, validateLibrary } from '../../src/core/assemblies';
 import { allowance, configure } from './allowance';
 import { email, emailSignIn } from './identity';
+import { listTrash } from './trash';
 import type {
   Account,
   Connection,
@@ -263,30 +264,33 @@ async function uniqueEmail<T>(write: Promise<T>) {
   }
 }
 async function directory(env: Env, actor: Actor): Promise<Directory> {
-  const [projects, members, connections, storage, usage] = await Promise.all([
-    listProjects(env, actor),
-    env.DIRECTORY.prepare(
-      'SELECT id,name,role,email FROM members WHERE org_id=? AND disabled=0 ORDER BY created',
-    )
-      .bind(actor.orgId)
-      .all<Member>(),
-    env.DIRECTORY.prepare(
-      "SELECT id,kind,label,project_id AS projectId,writable,compute_only AS computeOnly,no_cloud_jobs AS noCloudJobs,expires FROM credentials WHERE member_id=? AND parent_id IS NULL AND kind IN ('token','grant') AND expires>unixepoch() ORDER BY created DESC",
-    )
-      .bind(actor.id)
-      .all<Connection>(),
-    // Bind the organization in the view too, or SQLite totals every file.
-    env.DIRECTORY.prepare(
-      `SELECT o.storage_limit AS "limit",(SELECT COALESCE(sum(bytes),0) FROM stored_bytes WHERE org_id=?1) AS bytes FROM organizations o WHERE o.id=?1`,
-    )
-      .bind(actor.orgId)
-      .first<Directory['storage']>(),
-    allowance(env, actor),
-  ]);
+  const [projects, trashed, members, connections, storage, usage] =
+    await Promise.all([
+      listProjects(env, actor),
+      listTrash(env, actor),
+      env.DIRECTORY.prepare(
+        'SELECT id,name,role,email FROM members WHERE org_id=? AND disabled=0 ORDER BY created',
+      )
+        .bind(actor.orgId)
+        .all<Member>(),
+      env.DIRECTORY.prepare(
+        "SELECT id,kind,label,project_id AS projectId,writable,compute_only AS computeOnly,no_cloud_jobs AS noCloudJobs,expires FROM credentials WHERE member_id=? AND parent_id IS NULL AND kind IN ('token','grant') AND expires>unixepoch() ORDER BY created DESC",
+      )
+        .bind(actor.id)
+        .all<Connection>(),
+      // Bind the organization in the view too, or SQLite totals every file.
+      env.DIRECTORY.prepare(
+        `SELECT o.storage_limit AS "limit",(SELECT COALESCE(sum(bytes),0) FROM stored_bytes WHERE org_id=?1) AS bytes FROM organizations o WHERE o.id=?1`,
+      )
+        .bind(actor.orgId)
+        .first<Directory['storage']>(),
+      allowance(env, actor),
+    ]);
   requireThat(storage, 404, 'Organization not found');
   return {
     user: account(actor),
     projects,
+    trashed,
     members: members.results,
     connections: connections.results,
     storage,

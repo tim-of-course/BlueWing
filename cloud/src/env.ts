@@ -1,5 +1,4 @@
 import type { OAuthHelpers } from '@cloudflare/workers-oauth-provider';
-import type { Actor } from './common';
 import type { ProjectRoom, WorkRoom } from './rooms';
 import type { RenderHost } from './compute';
 
@@ -40,7 +39,7 @@ export const room = (env: Env, actor: { orgId: string }, projectId: string) =>
   ) as unknown as RoomClient<ProjectRoom> & Pick<Fetcher, 'fetch'>;
 export const workspace = (
   env: Env,
-  actor: Actor,
+  actor: { orgId: string },
   projectId: string,
   workId: string,
 ) =>

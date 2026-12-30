@@ -19,9 +19,9 @@ const create = async (role, pilot) => {
 };
 const report = async (pilot = owner) => {
   const view = await pilot.api('/api/storage');
-  const { originals, attachments, uploading, importing } = view.totals;
+  const { originals, attachments, uploading, importing, trashed } = view.totals;
   assert.equal(
-    originals + attachments + uploading + importing,
+    originals + attachments + uploading + importing + trashed,
     (await pilot.api('/api/account')).storage.bytes,
   );
   return view;

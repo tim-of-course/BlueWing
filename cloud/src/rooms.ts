@@ -36,7 +36,7 @@ import {
   type Actor,
   type Fields,
 } from './common';
-import { room, type Env } from './env';
+import { room, workspace, type Env } from './env';
 import { Devices, type DeviceRoute } from './devices';
 import type { ExtractedPage, PageLookup } from './compute';
 import { append, conversation, paused, unread, chatOnly } from './chat';
@@ -982,6 +982,18 @@ export class ProjectRoom extends DurableObject<Env> {
   override webSocketMessage(ws: WebSocket, data: string | ArrayBuffer) {
     this.devices.message(ws, data);
   }
+  /** Close open tabs and helpers. They find out why when they reconnect. */
+  disconnect() {
+    for (const socket of this.ctx.getWebSockets()) this.devices.close(socket);
+  }
+  /** Permanently remove this project and its drafts. */
+  async erase() {
+    const [orgId = '', projectId = ''] = this.ctx.id.name?.split(':') ?? [];
+    for (const { id } of active(this.ledger))
+      await workspace(this.env, { orgId }, projectId, id).erase();
+    this.disconnect();
+    await this.ctx.storage.deleteAll();
+  }
   override webSocketClose(ws: WebSocket) {
     this.devices.close(ws);
   }
@@ -1439,7 +1451,10 @@ export class WorkRoom extends DurableObject<Env> {
       return value;
     });
   }
-  override async alarm() {
+  override alarm() {
+    return this.erase();
+  }
+  async erase() {
     await this.ctx.storage.deleteAll();
   }
 }

@@ -130,6 +130,8 @@ export interface WorkspaceController {
   openProject(): Promise<void>;
   recentProjects: Accessor<{ path: string; name: string }[]>;
   openRecentProject(path: string): Promise<void>;
+  /** Drop a deleted project from the recent list. */
+  forgetProject(path: string): void;
   closeProject(): Promise<void>;
   renameProject(name: string): Promise<void>;
   importPdf(): Promise<void>;
