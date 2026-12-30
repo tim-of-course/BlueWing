@@ -17,10 +17,8 @@ interface Attachment {
   key: string;
   ready: boolean;
   capacity: number;
-  since: number;
-  /** Last message seen from a socket that had gone quiet. */
-  heard?: number;
-  /** When a job got no answer. The next message or ping ends it. */
+  since?: number;
+  /** When it was found not to be answering. The next message or ping ends it. */
   silent?: number;
   pages?: boolean;
   pull?: boolean;
@@ -33,6 +31,8 @@ interface Lease {
   socket: WebSocket;
   resolve: (bytes: ArrayBuffer | null) => void;
   retry?: () => void;
+  /** When the device was asked if it is there. Removed by any message. */
+  asked?: number;
 }
 export interface DeviceReply {
   source: 'web' | 'helper' | 'team';
@@ -50,8 +50,6 @@ type DeviceJob = DeviceRequest['job'] | ModelUpdate | ReuseRequest['job'];
 const attachment = (socket: WebSocket) =>
   socket.deserializeAttachment() as Attachment;
 const online = (socket: WebSocket) => socket.readyState === WebSocket.OPEN;
-// Two and a half of the 25 second pings in src/cloud/heartbeat.ts.
-const quietLimit = 62_500;
 
 const isReference = (
   job: Exclude<DeviceJob, ModelUpdate>,
@@ -74,14 +72,7 @@ export class Devices {
   // All fields are supplied by the authenticated Worker, never by a socket message.
   connect(actor: Pick<Actor, 'id' | 'key'>, device: Device) {
     const tag = device === 'team' ? 'team' : 'member:' + actor.id;
-    let open = this.ctx.getWebSockets(tag);
-    if (open.length >= 20) {
-      // Each network change can leave a dead connection behind. Do not let
-      // them lock out the device that is trying to return.
-      for (const socket of open) if (this.stale(socket)) this.close(socket);
-      open = open.filter(online);
-    }
-    if (open.length >= 20)
+    if (this.ctx.getWebSockets(tag).length >= 20)
       return new Response('Too many connections', { status: 429 });
     const pair = new WebSocketPair();
     this.ctx.acceptWebSocket(pair[1], tag === device ? [tag] : [tag, device]);
@@ -96,26 +87,33 @@ export class Devices {
     return new Response(null, { status: 101, webSocket: pair[0] });
   }
   private pinged(socket: WebSocket) {
-    return this.ctx.getWebSocketAutoResponseTimestamp(socket)?.getTime();
+    return this.ctx.getWebSocketAutoResponseTimestamp(socket)?.getTime() ?? 0;
   }
-  /** Its pings stopped. An older helper that never pings is never stale. */
-  private stale(socket: WebSocket) {
-    const ping = this.pinged(socket);
-    const { heard = 0 } = attachment(socket);
-    return (
-      ping !== undefined && Date.now() - Math.max(ping, heard) > quietLimit
-    );
-  }
-  /** It let a job time out and has not been heard from since. */
   private silent(socket: WebSocket) {
     const { silent } = attachment(socket);
-    return silent !== undefined && (this.pinged(socket) ?? 0) <= silent;
-  }
-  private reachable(socket: WebSocket) {
-    return online(socket) && attachment(socket).ready && !this.stale(socket);
+    return silent !== undefined && this.pinged(socket) <= silent;
   }
   private usable(socket: WebSocket) {
-    return this.reachable(socket) && !this.silent(socket);
+    return online(socket) && attachment(socket).ready && !this.silent(socket);
+  }
+  /** Tell a slow device from one that is gone. Every helper and tab that has
+   * named a model answers at once if it lacks the one in a request, even while
+   * it works on a job. No device has this one. */
+  private ask(lease: Lease) {
+    const { bases, model } = attachment(lease.socket);
+    if (!bases && !model) return;
+    lease.asked = Date.now();
+    try {
+      lease.socket.send(
+        JSON.stringify({
+          kind: 'model',
+          jobId: uid(),
+          job: { workId: 'none' },
+        }),
+      );
+    } catch {
+      delete lease.asked;
+    }
   }
   private async valid(socket: WebSocket) {
     const { key, member } = attachment(socket);
@@ -203,8 +201,11 @@ export class Devices {
   ready(actor: Actor) {
     return this.ctx
       .getWebSockets('member:' + actor.id)
-      .some((s) =>
-        actor.noCloudJobs === 1 ? this.reachable(s) : this.usable(s),
+      .some(
+        (s) =>
+          online(s) &&
+          attachment(s).ready &&
+          (actor.noCloudJobs === 1 || !this.silent(s)),
       );
   }
   batches(actor: Actor, team: boolean) {
@@ -259,13 +260,15 @@ export class Devices {
     const hasHelper =
       !team &&
       (!deviceOnly || modelCharacters > 0) &&
-      this.ctx
-        .getWebSockets('member:' + actor.id)
-        .some(
-          (s) =>
-            attachment(s).device === 'helper' &&
-            (deviceOnly ? this.reachable(s) : this.usable(s)),
+      this.ctx.getWebSockets('member:' + actor.id).some((s) => {
+        const { device, ready } = attachment(s);
+        return (
+          device === 'helper' &&
+          ready &&
+          online(s) &&
+          (deviceOnly || !this.silent(s))
         );
+      });
     const weight = !small && (hasHelper || team) ? modelCharacters : 0;
     const result = this.dispatch(
       actor,
@@ -299,26 +302,29 @@ export class Devices {
     // Never lend a coworker's machine or trust their pixels. A helper can stay
     // awake independently of the browser and gets first refusal.
     const queue = team ? 'team' : actor.id;
-    // Newest first. After a network change, the same helper's old connection
-    // can stay open here with nobody behind it.
     const sockets = this.ctx
       .getWebSockets(team ? 'team' : 'member:' + actor.id)
-      .map((socket) => ({ socket, ...attachment(socket) }))
-      .sort(
-        (a, b) =>
-          Number(a.device === 'web') - Number(b.device === 'web') ||
-          b.since - a.since,
-      );
+      .map((socket) => ({ socket, ...attachment(socket) }));
+    // After a network change, a helper's old connection can stay open with
+    // nobody behind it. If its pings stopped before a newer device of the same
+    // kind connected, it goes last. A working one pings again within seconds.
+    const last = ({ socket, device }: (typeof sockets)[number]) => {
+      const ping = this.pinged(socket);
+      const replaced =
+        ping > 0 &&
+        sockets.some((s) => s.device === device && (s.since ?? 0) > ping);
+      return Number(device === 'web') * 2 + Number(replaced);
+    };
+    sockets.sort((a, b) => last(a) - last(b));
     let saturated = false;
-    // A job that must stay on a device can still try one that missed its last
-    // job, such as a cold helper, when no other device can take it.
+    // A job that must stay on a device can still try a silent one, when no
+    // other device can take it.
     for (const silent of required ? [false, true] : [false]) {
       if (silent && saturated) break;
       for (const { socket, device: source } of sockets) {
-        const eligible = () =>
-          this.reachable(socket) && this.silent(socket) === silent;
-        if (source === 'watch' || !eligible()) continue;
-        const { capacity, pages, survey } = attachment(socket);
+        const { ready, capacity, pages, survey } = attachment(socket);
+        if (source === 'watch' || !ready || !online(socket)) continue;
+        if (this.silent(socket) !== silent) continue;
         if ('additionalPages' in job && !pages) continue;
         if (job.task.kind === 'image' && job.task.survey && !survey) continue;
         if (
@@ -332,8 +338,9 @@ export class Devices {
           continue;
         }
         if (!(await this.valid(socket))) continue;
-        if (!eligible()) continue;
         const current = attachment(socket);
+        if (!current.ready || !online(socket)) continue;
+        if (this.silent(socket) !== silent) continue;
         if (this.busy(socket) >= current.capacity) {
           saturated = true;
           continue;
@@ -405,23 +412,27 @@ export class Devices {
                 fingerprint,
               } satisfies DeviceRequest);
         const bytes = await new Promise<ArrayBuffer | null>((resolve) => {
-          const timer = setTimeout(
-            () => {
+          const limit = large
+            ? source === 'web'
+              ? 10_000
+              : 20_000
+            : source === 'web'
+              ? 2400
+              : 6500;
+          const question = setTimeout(() => {
+            this.ask(lease);
+          }, limit / 2);
+          const timer = setTimeout(() => {
+            const { asked } = lease;
+            if (asked !== undefined && this.pinged(socket) < asked)
               socket.serializeAttachment({
                 ...attachment(socket),
                 silent: Date.now(),
               } satisfies Attachment);
-              finish(null);
-            },
-            large
-              ? source === 'web'
-                ? 10_000
-                : 20_000
-              : source === 'web'
-                ? 2400
-                : 6500,
-          );
+            finish(null);
+          }, limit);
           const finish = (data: ArrayBuffer | null) => {
+            clearTimeout(question);
             clearTimeout(timer);
             this.pending.delete(jobId);
             resolve(data);
@@ -520,9 +531,11 @@ export class Devices {
   message(socket: WebSocket, data: string | ArrayBuffer) {
     let current = attachment(socket);
     if (current.device === 'watch') return;
-    // Anything it says proves it is back, even an answer that came too late.
-    if (current.silent !== undefined || this.stale(socket)) {
-      current = { ...current, heard: Date.now() };
+    // Anything it says proves it is there, even an answer that came too late.
+    for (const lease of this.pending.values())
+      if (lease.socket === socket) delete lease.asked;
+    if (current.silent !== undefined) {
+      current = { ...current };
       delete current.silent;
       socket.serializeAttachment(current);
     }
