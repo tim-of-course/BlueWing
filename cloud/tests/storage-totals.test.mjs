@@ -6,6 +6,7 @@ import { partSize } from '../../src/cloud/protocol.ts';
 import { assetApi } from '../src/assets.ts';
 import * as chat from '../src/chat.ts';
 import { hash } from '../src/common.ts';
+import { terminalApi } from '../src/terminal.ts';
 import { copyProject, importProject, storageReport } from '../src/transfers.ts';
 import { emptyTrash, recoverProject, trashProject } from '../src/trash.ts';
 
@@ -66,6 +67,7 @@ function setup() {
   });
   const env = {
     SOURCE_REUSE: 'verified',
+    API_LIMIT: { limit: async () => ({ success: true }) },
     DIRECTORY: {
       prepare: (sql) => statement(sql),
       batch: async (list) => {
@@ -95,6 +97,8 @@ function setup() {
     PROJECTS: {
       getByName: (name) => ({
         disconnect: async () => {},
+        contact: async () => ({ stopped: false }),
+        initialize: async () => ({ ok: true, value: {} }),
         erase: async () => {},
         receive: async () => ({ ok: true }),
         lines: async () => ({
@@ -544,4 +548,67 @@ test('the hourly count waits for the migration', async () => {
   log.mockRestore();
   t.migrate();
   assert.equal(t.total('a'), 5);
+});
+
+test('uploads and projects from a terminal keep the totals', async () => {
+  const t = setup();
+  t.project('a', uuid(1));
+  const [lead, second] = ['x', 'y'].map((c) => 'bwm_' + c.repeat(43));
+  t.db
+    .query(
+      "INSERT INTO credentials(id,member_id,kind,digest,label,project_id,writable,expires,terminal) VALUES('lead','ma','token',?,'T',?,1,unixepoch()+9999,1)",
+    )
+    .run(await hash(lead), uuid(1));
+  const check = (bytes) => {
+    for (const sql of [kept, added]) assert.equal(t.total('a', sql), bytes);
+    assert.equal(t.total('b'), 0);
+  };
+  const call = async (key, path, data, method = 'POST') => {
+    const request = method === 'POST' ? t.post(data) : t.send('', '', method);
+    request.headers.set('authorization', 'Bearer ' + key);
+    return (await terminalApi(t.env, request, '/api/terminal/' + path)).json();
+  };
+  const start = (key, file, bytes) =>
+    call(key, `assets/${file}/start`, { name: 'N', bytes });
+  const complete = (key, file) =>
+    call(key, `assets/${file}/complete`, {
+      parts: [{ partNumber: 1, etag: 'e' }],
+    });
+
+  await start(lead, 'early', 10);
+  await complete(lead, 'early');
+  await start(lead, 'open', 20);
+  check(30);
+  t.migrate();
+  check(30);
+  await complete(lead, 'open');
+  await complete(lead, 'open');
+  assert.equal((await start(lead, 'open', 20)).ready, true);
+  check(30);
+  // Starting an abandoned file again first removes its expired reservation.
+  await start(lead, 'late', 40);
+  check(70);
+  t.db.exec("UPDATE assets SET created=unixepoch()-604800 WHERE id='late'");
+  check(30);
+  await start(lead, 'late', 50);
+  check(80);
+  await complete(lead, 'late');
+  await start(lead, 'dropped', 5);
+  await call(lead, 'assets/dropped', undefined, 'DELETE');
+  check(80);
+  for (let i = 0; i < 2; i++)
+    await call(lead, 'projects', {
+      id: uuid(2),
+      connection: 'second',
+      name: 'New',
+      token: second,
+    });
+  check(80);
+  await start(second, 'plan', 7);
+  await complete(second, 'plan');
+  check(87);
+  assert.equal(t.db.query('SELECT bytes FROM org_storage').get().bytes, 87);
+  t.db.exec("UPDATE organizations SET storage_limit=90 WHERE id='a'");
+  await assert.rejects(start(second, 'big', 5), /limit/);
+  check(87);
 });

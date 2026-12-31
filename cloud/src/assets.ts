@@ -121,7 +121,7 @@ async function start(
     const row = await findAsset(env, project, asset);
     requireThat(row, 413, 'Organization storage limit would be exceeded');
     requireThat(
-      row.creator === actor.id &&
+      (row.ready || row.creator === actor.id) &&
         row.bytes === size &&
         row.name === name &&
         (!lookup || !row.verifiedKey || lookup === row.verifiedKey),
