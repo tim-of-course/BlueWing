@@ -18,6 +18,7 @@ import {
   type Edit,
   type EditResult,
   type DraftReview,
+  type LiveNotice,
   type Usage,
   type JobSource,
   type SharedPlan,
@@ -37,7 +38,7 @@ import {
   type Fields,
 } from './common';
 import { room, workspace, type Env } from './env';
-import { Devices, type DeviceRoute } from './devices';
+import { Devices, type DeviceRoute, type LiveEdit } from './devices';
 import type { ExtractedPage, PageLookup } from './compute';
 import { append, conversation, paused, unread, chatOnly } from './chat';
 import {
@@ -45,6 +46,7 @@ import {
   command,
   Ledger,
   operation,
+  ownHistory,
   unwrap,
   type Operation,
 } from './ledger';
@@ -55,6 +57,7 @@ import {
   pull,
   queuePage,
   queueProgress,
+  Standbys,
   type QueueView,
   workPage,
   type Next,
@@ -70,6 +73,8 @@ import {
   checkWorkArea,
   requireWork,
   type Address,
+  type Quantities,
+  type Reviewed,
   type Submission,
   type Submitted,
   type Work,
@@ -116,6 +121,9 @@ function estimateKey(args: Fields, revision: number | undefined) {
   ]);
 }
 
+/** Larger edits are fetched, when each tab is ready for them. */
+const maxLiveEdit = 32_000;
+
 export class ProjectRoom extends DurableObject<Env> {
   private estimates = new Map<string, string>();
   private estimateChars = 0;
@@ -157,18 +165,53 @@ export class ProjectRoom extends DurableObject<Env> {
     member: string;
     messages: boolean;
     messagesOnly?: boolean;
+    batch?: string | undefined;
     listening?: boolean;
     finish: (reason: string) => void;
   }>();
-  private wake(reason: string, member?: string) {
+  private wake(reason: string, member?: string, queue?: string) {
     for (const watcher of this.watchers)
       if (
         (!member || watcher.member === member) &&
         (!watcher.listening || reason === 'message' || reason === 'control') &&
         (reason !== 'message' || watcher.messages) &&
-        !(watcher.messagesOnly && ['revision', 'work'].includes(reason))
+        !(watcher.messagesOnly && ['revision', 'work'].includes(reason)) &&
+        // Only an approval from its own queue matters to a batch wait.
+        !(
+          watcher.batch !== undefined &&
+          reason === 'revision' &&
+          watcher.batch !== queue
+        )
       )
         watcher.finish(reason);
+    if (reason === 'work') this.standbys.check();
+    else if (reason !== 'revision' && member)
+      this.standbys.end(member, reason === 'message');
+  }
+  private standbys = new Standbys(this.ledger);
+  /** Sleep after an empty pull until it is worth pulling again. */
+  standby(actor: Actor, queue: string, worker: string, waitSeconds: number) {
+    return attempt(async () => {
+      const ended =
+        paused(this.ledger, actor) || unread(this.ledger, actor)
+          ? undefined
+          : await this.standbys.wait(actor, queue, worker, waitSeconds);
+      await checkWriter(this.env, actor, this.projectId, 'draft');
+      this.checkPause(actor);
+      // An error, so two agents with one name cannot keep waking each other.
+      requireThat(
+        ended !== 'replaced',
+        409,
+        'A newer call is waiting as this worker. Use a unique worker name.',
+      );
+      return {
+        assignment: null,
+        ...queueProgress(this.ledger, actor, queue),
+        workCursor: workCursor(this.ledger),
+        // With no place left, answer as an ordinary empty pull does.
+        ...(ended === 'full' ? {} : { waiting: true }),
+      };
+    });
   }
 
   private privateNotice(
@@ -467,7 +510,7 @@ export class ProjectRoom extends DurableObject<Env> {
       if (cached) return { cached };
       const { remote } = this.ledger;
       const reference =
-        reuse && !remote && (await estimateReference(this.ledger, args));
+        reuse && !remote && estimateReference(this.ledger, args);
       if (reference) return { reference };
       const jobs = remote
         ? (await this.remote.run('prepare', args, from ?? null, null)).value
@@ -519,9 +562,9 @@ export class ProjectRoom extends DurableObject<Env> {
       while (
         waitSeconds &&
         (messagesOnly ||
+          waitForBatch ||
           (this.ledger.revision === after &&
-            (waitForBatch ||
-              filter.afterWork === undefined ||
+            (filter.afterWork === undefined ||
               workCursor(this.ledger) === filter.afterWork))) &&
         !paused(this.ledger, actor) &&
         !unread(this.ledger, actor)
@@ -556,6 +599,7 @@ export class ProjectRoom extends DurableObject<Env> {
             member: actor.id,
             messages: !actor.parentId,
             messagesOnly,
+            batch: waitForBatch ? queue : undefined,
             finish: (event: string) => {
               clearTimeout(timeout);
               this.watchers.delete(watch);
@@ -647,8 +691,13 @@ export class ProjectRoom extends DurableObject<Env> {
       'Upload the PDF to this project before attaching its sheets',
     );
   }
-  private notify(actor: Actor, type: 'revision' | 'work', label: string) {
-    this.wake(type);
+  private notify(
+    actor: Actor,
+    type: 'revision' | 'work',
+    label: string,
+    queue?: string,
+  ) {
+    this.wake(type, undefined, queue);
     const revision = this.ledger.head;
     if (type === 'revision') {
       this.estimates.clear();
@@ -661,15 +710,50 @@ export class ProjectRoom extends DurableObject<Env> {
           .run(),
       );
     }
+    const notice = {
+      kind: type,
+      revision,
+      command: label,
+      by: actor.name,
+      at: now(),
+    };
     this.ctx.waitUntil(
-      this.devices.broadcast({
-        kind: type,
-        revision,
-        command: label,
-        by: actor.name,
-        at: now(),
-      }),
+      this.devices.broadcast(
+        notice,
+        undefined,
+        type === 'revision' ? this.withEdit(notice) : undefined,
+      ),
     );
+  }
+  /** Put the edit just saved in its notice, so open tabs need not ask for it.
+   * This runs before the next edit can move the head. */
+  private withEdit(notice: LiveNotice): LiveEdit | undefined {
+    if (!this.devices.viewers().length) return;
+    try {
+      const { changes, history } = this.ledger.syncAll(notice.revision - 1, 2);
+      if (!changes || JSON.stringify({ changes, history }).length > maxLiveEdit)
+        return;
+      // Members differ only in whether they can undo or redo.
+      const texts = new Map<string, string>();
+      const text = (member: string) => {
+        const own = ownHistory(history, member);
+        const key = `${String(own.undo.length)}:${String(own.redo.length)}`;
+        let value = texts.get(key);
+        if (value === undefined) {
+          value = JSON.stringify({
+            ...notice,
+            sync: { changes, history: own },
+          });
+          texts.set(key, value);
+        }
+        return value;
+      };
+      return { projectId: this.projectId, text };
+    } catch (error) {
+      // The edit is saved. Tabs can still ask for it.
+      console.warn('Notice sent without its edit', diagnostic(error));
+      return;
+    }
   }
   edit(actor: Actor, edit: Edit) {
     return this.ledger.run(async () => {
@@ -780,6 +864,51 @@ export class ProjectRoom extends DurableObject<Env> {
       return active(this.ledger).filter((item) => item.owner === actor.id);
     });
   }
+  private claims?: {
+    key: string;
+    turn: number;
+    size: number;
+    started: boolean;
+    check?: Promise<void> | undefined;
+  };
+  /** Claims queued back to back with one credential share a write check. As for
+   * any other write, it starts when the first of them reaches the front of the
+   * queue. The rest then commit without waiting on the network, and nothing
+   * else in the queue comes between. A claim that arrives later needs another check.
+   * After a failed check, the next claim makes its own. */
+  private claimCheck(actor: Actor) {
+    const key = JSON.stringify([
+      actor.orgId,
+      actor.id,
+      actor.key,
+      actor.role,
+      actor.writable,
+      actor.draftOnly,
+    ]);
+    const turn = this.ledger.turns;
+    let claims = this.claims;
+    if (
+      !claims ||
+      claims.started ||
+      claims.key !== key ||
+      claims.turn !== turn ||
+      claims.size >= 32
+    )
+      claims = this.claims = { key, turn, size: 0, started: false };
+    const shared = claims;
+    shared.size++;
+    shared.turn = turn + 1;
+    return async () => {
+      shared.started = true;
+      shared.check ??= checkWriter(this.env, actor, this.projectId, 'draft');
+      try {
+        await shared.check;
+      } catch (error) {
+        shared.check = undefined;
+        throw error;
+      }
+    };
+  }
   next(
     actor: Actor,
     operationId: string,
@@ -788,9 +917,10 @@ export class ProjectRoom extends DurableObject<Env> {
     handoff?: string,
     finish?: { op: Operation; saved: Finished },
   ) {
+    const check = this.claimCheck(actor);
     return this.ledger.run(async () => {
       this.checkPause(actor);
-      await checkWriter(this.env, actor, this.projectId, 'draft');
+      await check();
       const op =
         finish?.op ?? (await operation(actor, operationId, { next: input }));
       const { value, changed } = pull(
@@ -845,13 +975,18 @@ export class ProjectRoom extends DurableObject<Env> {
       const checked =
         typeof base === 'string' &&
         this.ledger.checkedBase(work.baseRevision, base, release);
-      return { work, base, checkedBy: checked ? release : undefined };
+      return {
+        work,
+        base,
+        live: this.ledger.modelName(work.baseRevision),
+        checkedBy: checked ? release : undefined,
+      };
     });
   }
   review(
     actor: Actor,
     proposal: Submission,
-    quantities?: { limit: number; offset: number },
+    quantities?: Quantities,
     recordPage?: { limit: number; offset: number },
   ) {
     return this.ledger.run(async () => {
@@ -906,7 +1041,12 @@ export class ProjectRoom extends DurableObject<Env> {
         'projectName' in accepted ? accepted : undefined,
       );
       if ('checkpoint' in accepted) this.checkpoint(accepted.checkpoint);
-      this.notify(actor, value.merged ? 'revision' : 'work', 'branch.merge');
+      this.notify(
+        actor,
+        value.merged ? 'revision' : 'work',
+        'branch.merge',
+        work.ticket?.queue,
+      );
       return value;
     });
   }
@@ -1107,7 +1247,7 @@ export class WorkRoom extends DurableObject<Env> {
       // saved rows must reload its private journal, including after eviction.
       const first =
         args.kind !== 'calculate' && this.ledger.revision === undefined;
-      const { work, jobs } = await this.open(
+      const { work, jobs, live } = await this.open(
         actor,
         address,
         undefined,
@@ -1120,7 +1260,7 @@ export class WorkRoom extends DurableObject<Env> {
       if (this.ledger.remote)
         return (await this.remote.run('prepare', scoped, from ?? null, work))
           .value;
-      const reference = reuse && (await estimateReference(this.ledger, scoped));
+      const reference = reuse && estimateReference(this.ledger, scoped, live);
       if (reference) return { reference };
       return prepare(this.ledger, scoped, from, work);
     });
@@ -1329,7 +1469,7 @@ export class WorkRoom extends DurableObject<Env> {
     address: Address,
     expectedRevision: number,
     expectedLiveRevision?: number,
-    quantities?: { limit: number; offset: number },
+    quantities?: Quantities,
     recordPage?: { limit: number; offset: number },
   ) {
     return this.ledger.run(async () => {
@@ -1400,7 +1540,7 @@ export class WorkRoom extends DurableObject<Env> {
     address: Address,
     operationId: string,
     expectedRevision: number,
-    expectedLiveRevision?: number,
+    expectedLiveRevision?: Reviewed,
     rejectDuplicates?: boolean,
     assignment?: number,
   ) {

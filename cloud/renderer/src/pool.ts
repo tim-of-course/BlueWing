@@ -5,6 +5,7 @@ import { SourceReads } from './reads';
 import { smallFile } from '../../../src/pdf/seek-index';
 import type {
   ComputeTask,
+  ModelSteps,
   ModelTask,
   SheetTask,
 } from '../../../src/cloud/jobs';
@@ -13,6 +14,7 @@ export type Read = (begin: number, end: number) => Promise<Uint8Array>;
 type NamedTask = Omit<ModelTask, 'project'> & {
   project: string;
   model: string;
+  from?: ModelSteps;
 };
 export type Work = SheetTask | NamedTask;
 export type Reference = Omit<NamedTask, 'project'>;
@@ -23,6 +25,7 @@ export type ReadDirectory = (
 ) => Promise<Uint8Array>;
 interface Item {
   key: string;
+  scope: string | undefined;
   size: number;
   task: Work;
   read: Read;
@@ -36,15 +39,21 @@ interface Item {
 }
 interface Slot {
   worker: Worker;
+  /** The only owner whose PDFs this thread may open. */
+  scope: string | undefined;
   key: string;
   size: number;
+  /** PDFium found no damage in the open PDF. */
+  sound: boolean;
+  /** This thread has opened an earlier PDF. */
+  reused: boolean;
   models: string[];
   busy: boolean;
   last: number;
 }
 export type Reply =
-  | { range: Range }
-  | { bytes: Uint8Array; models: string[] }
+  | { range: Range; key: string }
+  | { bytes: Uint8Array; models: string[]; sound: boolean }
   | { error: string };
 
 // A saturated pool can recover without changing the drawing or the crop.
@@ -53,10 +62,16 @@ export class RendererBusy extends Error {}
 // Later requests that can start before any one request.
 const maxPasses = 16;
 const largeFile = 128 * 1024 * 1024;
+// PDFium's memory grows but never shrinks. Above this total for the process,
+// start a new thread for the next PDF, which returns the old one's memory.
+const reuseLimit = 1024 * 1024 * 1024;
+// Repeat a failure in a reused thread only while the caller still waits.
+const retryLimit = 10_000;
+const reaches = ({ models }: Slot, { model, from }: Reference) =>
+  models.includes(model) ||
+  !!from?.held.some((state) => models.includes(state.model));
 const opened = (slot: Slot, { task, key }: Item) =>
-  task.kind === 'calculate'
-    ? slot.models.includes(task.model)
-    : slot.key === key;
+  task.kind === 'calculate' ? reaches(slot, task) : slot.key === key;
 
 const isReference = ({ task, text }: Item) =>
   task.kind === 'calculate' && !task.project && !text;
@@ -65,37 +80,44 @@ export class Pool {
   private readonly reads = new SourceReads();
   private slots: Slot[] = [];
   private queue: Item[] = [];
-  constructor(private readonly capacity: number) {}
+  constructor(
+    private readonly capacity: number,
+    private readonly memory = () => process.memoryUsage.rss(),
+  ) {}
+  /** The next PDF of the same scope can use the runtime a thread already has.
+   * Another scope's never does, because a damaged PDF could affect it. Without
+   * a scope, a new thread opens every PDF. The order of jobs never changes. */
   run(
     key: string,
     size: number,
     task: ComputeTask,
     read: Read,
     directory?: ReadDirectory,
+    scope?: string,
   ) {
     if (this.queue.length >= 48)
       return Promise.reject<Uint8Array>(
         new RendererBusy('Renderer is busy. Retry shortly.'),
       );
-    // Hash the exact snapshot sent to the thread. Equal revisions can be different drafts.
+    // Without a name, hash the exact snapshot sent to the thread. Equal
+    // revisions can be different drafts.
     let work: Work;
     if (task.kind === 'calculate') {
       const project = JSON.stringify(task.project);
-      const model = createHash('sha256')
-        .update(JSON.stringify(task.takeoffId))
-        .update(project)
-        .digest('hex');
+      const model =
+        task.model ??
+        createHash('sha256')
+          .update(JSON.stringify(task.takeoffId))
+          .update(project)
+          .digest('hex');
       work = { ...task, project, model };
     } else work = task;
-    return this.submit(key, size, work, read, directory);
+    return this.submit(key, size, work, read, directory, undefined, scope);
   }
-  /** Answer from a calculation a thread still has, or fail. */
+  /** Answer from a project a thread still has, or can step to, or fail. */
   reuse(task: Reference) {
     const work = { ...task, kind: 'calculate' as const, project: '' };
-    if (
-      this.queue.length >= 48 ||
-      !this.slots.some((s) => s.models.includes(task.model))
-    )
+    if (this.queue.length >= 48 || !this.slots.some((s) => reaches(s, task)))
       return Promise.reject<Uint8Array>(new Error('Calculation is not open'));
     return this.submit('model', 0, work, () =>
       Promise.reject(new Error('Expected no PDF')),
@@ -118,10 +140,12 @@ export class Pool {
     read: Read,
     directory?: () => Promise<Uint8Array>,
     text?: () => string,
+    scope?: string,
   ) {
     return new Promise<Uint8Array>((resolve, reject) => {
       this.queue.push({
         key,
+        scope,
         size,
         task,
         read,
@@ -138,6 +162,35 @@ export class Pool {
   private remove(slot: Slot) {
     this.slots = this.slots.filter((s) => s !== slot);
     void slot.worker.terminate();
+  }
+  private reusable(slot: Slot, { scope }: Item) {
+    return (
+      !!scope &&
+      scope === slot.scope &&
+      slot.sound &&
+      this.memory() < reuseLimit
+    );
+  }
+  private add({ key, scope, size }: Item) {
+    const slot: Slot = {
+      key,
+      scope,
+      size,
+      sound: true,
+      reused: false,
+      models: [],
+      worker: new Worker(new URL('./engine.mjs', import.meta.url)),
+      busy: false,
+      last: 0,
+    };
+    this.slots.push(slot);
+    // A thread can also stop between jobs. Nothing should wait for it then.
+    slot.worker
+      .on('error', () => {})
+      .once('exit', () => {
+        this.slots = this.slots.filter((s) => s !== slot);
+      });
+    return slot;
   }
   private pump() {
     while (this.queue.length) {
@@ -180,24 +233,20 @@ export class Pool {
       // without disturbing its current page, ranges or vector index.
       if (!slot && item.size === 0 && this.slots.length >= this.capacity)
         slot = idle[0];
-      if (!slot && this.slots.length >= this.capacity) {
-        const victim = idle.sort((a, b) => a.last - b.last)[0];
-        if (!victim) return;
-        this.remove(victim);
-      }
       if (!slot) {
+        if (this.slots.length >= this.capacity) {
+          const victim = idle.sort((a, b) => a.last - b.last)[0];
+          if (!victim) return;
+          if (this.reusable(victim, item)) slot = victim;
+          else this.remove(victim);
+        }
         if (item.size > largeFile)
           for (const other of idle)
-            if (other.size > largeFile) this.remove(other);
-        slot = {
-          key: item.key,
-          size: item.size,
-          models: [],
-          worker: new Worker(new URL('./engine.mjs', import.meta.url)),
-          busy: false,
-          last: 0,
-        };
-        this.slots.push(slot);
+            if (other !== slot && other.size > largeFile) this.remove(other);
+        if (slot) {
+          const { key, size } = item;
+          Object.assign(slot, { key, size, models: [], last: 0, reused: true });
+        } else slot = this.add(item);
       }
       this.queue.splice(this.queue.indexOf(item), 1);
       this.start(slot, item);
@@ -206,6 +255,7 @@ export class Pool {
   private start(slot: Slot, item: Item) {
     const { worker } = slot;
     slot.busy = true;
+    const started = Date.now();
     let finished = false;
     const timer = setTimeout(() => {
       finish(new Error('Renderer timed out'));
@@ -219,6 +269,11 @@ export class Pool {
     const receive = (message: Reply) => {
       if ('range' in message) {
         const { range } = message;
+        // Never answer one PDF's read with another's bytes.
+        if (message.key !== item.key) {
+          provide(range);
+          return;
+        }
         const { begin, end, pages } = range;
         const read = (pages && item.directory) || item.read;
         void this.reads
@@ -238,6 +293,7 @@ export class Pool {
       } else if ('error' in message) finish(new Error(message.error));
       else {
         slot.models = message.models;
+        slot.sound = message.sound;
         finish(undefined, message.bytes);
       }
     };
@@ -250,6 +306,15 @@ export class Pool {
       slot.last = Date.now();
       if (error || !bytes) {
         this.remove(slot);
+        // An earlier PDF could have caused this. Try once in a new thread.
+        if (
+          slot.reused &&
+          !isReference(item) &&
+          Date.now() - started < retryLimit
+        ) {
+          this.start(this.add(item), item);
+          return;
+        }
         item.reject(error ?? new Error('No result'));
       } else item.resolve(bytes);
       this.pump();
@@ -259,7 +324,8 @@ export class Pool {
     if (item.text && task.kind === 'calculate' && !opened(slot, item))
       task = { ...task, project: item.text() };
     const start = (directory?: Uint8Array) => {
-      if (!finished) worker.postMessage({ task, size: item.size, directory });
+      if (!finished)
+        worker.postMessage({ task, key: item.key, size: item.size, directory });
     };
     if (!slot.last && item.size > smallFile && item.directory)
       void this.reads

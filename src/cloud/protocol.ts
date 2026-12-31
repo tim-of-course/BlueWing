@@ -143,6 +143,9 @@ export interface ProjectSync {
 export interface Edit extends CommandCall {
   operationId: string;
   expectedRevision: number;
+  /** Only add the pages of an uploaded PDF, after the sheets already there.
+   * Pages already in the project are left alone, so a retry is safe. */
+  addSheets?: true;
 }
 export interface EditResult {
   result: Omit<CommandResult, 'project'>;
@@ -173,6 +176,9 @@ export interface LiveNotice {
   command: string;
   at: number;
   visual?: SharedPlan;
+  /** The edit itself, when it is small. It continues from the revision before,
+   * exactly as a sync from there would. Older tabs ignore it and ask. */
+  sync?: Pick<ProjectSync, 'changes' | 'history'>;
 }
 export const partSize = 8 * 1024 * 1024;
 export const apiVersion = '1';

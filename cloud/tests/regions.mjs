@@ -140,6 +140,7 @@ try {
   const wrong = await change(0, [trace('rollback', 20), wall], true);
   assert.equal(wrong.status, 409);
   assert.equal(wrong.details.geometryId, 'seam');
+  assert.deepEqual(wrong.details.geometryIds, ['seam']);
   const check = await run('project_read', { workId: work[0].workId });
   assert.equal(check.revision, 0);
   assert.equal(check.counts.geometries, 0);
