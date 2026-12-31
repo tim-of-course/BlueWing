@@ -37,42 +37,108 @@ function transform([a, b, c, d, e, f]: Matrix, x: number, y: number): Point {
 
 // Intersect by parameter so a long diagonal crossing a crop is kept even
 // when both of its endpoints are outside. Keep its original endpoints.
-function intersects(a: Point, b: Point, box: Probe['bounds']) {
+// Most strokes are far away, so this uses plain numbers and leaves early.
+function intersects(
+  ax: number,
+  ay: number,
+  bx: number,
+  by: number,
+  { x, y, width, height }: Probe['bounds'],
+) {
   let low = 0,
     high = 1;
-  for (const axis of ['x', 'y'] as const) {
-    const min = box[axis],
-      max = min + (axis === 'x' ? box.width : box.height);
-    const delta = b[axis] - a[axis];
-    if (delta === 0) {
-      if (a[axis] < min || a[axis] > max) return false;
-      continue;
-    }
-    const start = (min - a[axis]) / delta,
-      end = (max - a[axis]) / delta;
+  const dx = bx - ax,
+    dy = by - ay;
+  if (dx === 0) {
+    if (ax < x || ax > x + width) return false;
+  } else {
+    const start = (x - ax) / dx,
+      end = (x + width - ax) / dx;
     low = Math.max(low, Math.min(start, end));
     high = Math.min(high, Math.max(start, end));
     if (high < low) return false;
   }
-  return true;
+  if (dy === 0) return ay >= y && ay <= y + height;
+  const start = (y - ay) / dy,
+    end = (y + height - ay) / dy;
+  low = Math.max(low, Math.min(start, end));
+  high = Math.min(high, Math.max(start, end));
+  return !(high < low);
 }
 const round = (v: number) => Math.round(v * 1000) / 1000;
+
+const names = [
+  'FPDFPage_CountObjects',
+  'FPDFPage_GetObject',
+  'FPDFFormObj_CountObjects',
+  'FPDFFormObj_GetObject',
+  'FPDFPageObj_GetType',
+  'FPDFPageObj_GetMatrix',
+  'FPDFPath_GetDrawMode',
+  'FPDFPath_CountSegments',
+  'FPDFPath_GetPathSegment',
+  'FPDFPathSegment_GetPoint',
+  'FPDFPathSegment_GetType',
+  'FPDFPathSegment_GetClose',
+] as const;
+type Calls = Record<(typeof names)[number], (...args: number[]) => number>;
+/** What a line scan needs from Emscripten's module object. */
+export interface Native {
+  readonly wasmExports: Calls;
+  readonly HEAP32: Int32Array;
+  readonly HEAPF32: Float32Array;
+}
+function isNative(module: Partial<Native>): module is Native {
+  return (
+    module.HEAP32 instanceof Int32Array &&
+    module.HEAPF32 instanceof Float32Array &&
+    names.every((name) => typeof module.wasmExports?.[name] === 'function')
+  );
+}
+
+/** The runtime turns every pointer into a BigInt and back, which costs far more
+ * than the calls of a scan. Call PDFium's exports with plain numbers instead,
+ * or go through the runtime if the module lacks anything a scan needs. */
+function pathAccess(
+  { fn, mem }: PdfRuntimeModule,
+  module: Partial<Native>,
+  buffer: Ptr,
+) {
+  if (isNative(module)) {
+    const at = Number(buffer) / 4;
+    // Emscripten replaces these views when its memory grows, so look up the
+    // current one for every read.
+    return {
+      fn: module.wasmExports,
+      float: (index: number) => module.HEAPF32[at + index] ?? 0,
+      int: (index: number) => module.HEAP32[at + index] ?? 0,
+    };
+  }
+  return {
+    fn: Object.fromEntries(
+      names.map((name) => {
+        const call = fn[name] as (...args: unknown[]) => unknown;
+        return [name, (...args: number[]) => Number(call(...args))];
+      }),
+    ) as Calls,
+    float: (index: number) => Number(mem.peek(buffer, 'f32', index * 4)),
+    int: (index: number) => Number(mem.peek(buffer, 'i32', index * 4)),
+  };
+}
 
 /** PDFium paths are expressed in object coordinates. Compose nested form
  * matrices with the same PDF-to-page transform used to render this sheet.
  * Raw strokes are clues only, since clip paths and later paint can hide them. */
 export function indexLines(
-  runtime: PdfRuntimeModule,
+  { runtime, heap }: { runtime: PdfRuntimeModule; heap: Partial<Native> },
   page: Ptr,
   sheet: Sheet,
   check: () => void,
 ): LineIndex {
-  const fn = runtime.fn,
-    mem = runtime.mem;
-  const buffer = mem.alloc(24);
-  if (!buffer) throw new Error('Could not allocate path coordinates');
-  const at = (bytes: number) => (buffer + BigInt(bytes)) as Ptr;
-  const read = (index: number) => Number(mem.peek(buffer, 'f32', index * 4));
+  const memory = runtime.mem.alloc(24);
+  if (!memory) throw new Error('Could not allocate path coordinates');
+  const buffer = Number(memory);
+  const { fn, float, int } = pathAccess(runtime, heap, memory);
   let scanned = 0,
     objects = 0,
     scanLimited = false;
@@ -90,7 +156,7 @@ export function indexLines(
     values[used++] = b.x;
     values[used++] = b.y;
   }
-  function visit(parent: Ptr, basis: Matrix, depth: number) {
+  function visit(parent: number, basis: Matrix, depth: number) {
     if (depth > 10) {
       scanLimited = true;
       return;
@@ -112,21 +178,18 @@ export function indexLines(
       if (type !== 2 && type !== 5) continue;
       if (!fn.FPDFPageObj_GetMatrix(object, buffer)) continue;
       const matrix = compose(basis, [
-        read(0),
-        read(1),
-        read(2),
-        read(3),
-        read(4),
-        read(5),
+        float(0),
+        float(1),
+        float(2),
+        float(3),
+        float(4),
+        float(5),
       ]);
       if (type === 5) {
         visit(object, matrix, depth + 1);
         continue;
       }
-      if (
-        !fn.FPDFPath_GetDrawMode(object, buffer, at(4)) ||
-        !mem.peek(buffer, 'i32', 4)
-      )
+      if (!fn.FPDFPath_GetDrawMode(object, buffer, buffer + 4) || !int(1))
         continue;
       const n = fn.FPDFPath_CountSegments(object);
       let first: Point | undefined, previous: Point | undefined;
@@ -137,11 +200,11 @@ export function indexLines(
         }
         if (scanned % 512 === 0) check();
         const part = fn.FPDFPath_GetPathSegment(object, j);
-        if (!part || !fn.FPDFPathSegment_GetPoint(part, buffer, at(4))) {
+        if (!part || !fn.FPDFPathSegment_GetPoint(part, buffer, buffer + 4)) {
           first = previous = undefined;
           continue;
         }
-        const point = transform(matrix, read(0), read(1));
+        const point = transform(matrix, float(0), float(1));
         const kind = fn.FPDFPathSegment_GetType(part);
         if (kind === 2) first = point;
         if (kind === 0 && previous) consider(previous, point);
@@ -155,11 +218,11 @@ export function indexLines(
   }
   try {
     check();
-    visit(page, sheet.pdfToPage ?? [1, 0, 0, -1, 0, sheet.height], 0);
+    visit(Number(page), sheet.pdfToPage ?? [1, 0, 0, -1, 0, sheet.height], 0);
     check();
     return { values: values.slice(0, used), scanLimited };
   } finally {
-    mem.free(buffer);
+    runtime.mem.free(memory);
   }
 }
 
@@ -182,7 +245,6 @@ export function queryLines(
       return;
     if (probe.axis === 'horizontal' && Math.abs(y) > length * 0.002) return;
     if (probe.axis === 'vertical' && Math.abs(x) > length * 0.002) return;
-    if (!intersects(a, b, probe.bounds)) return;
     matched++;
     let rank = -length;
     if (probe.near) {
@@ -202,10 +264,12 @@ export function queryLines(
   check();
   for (let i = 0; i < values.length; i += 4) {
     if (i % 8192 === 0) check();
-    consider(
-      { x: values[i] ?? 0, y: values[i + 1] ?? 0 },
-      { x: values[i + 2] ?? 0, y: values[i + 3] ?? 0 },
-    );
+    const ax = values[i] ?? 0,
+      ay = values[i + 1] ?? 0,
+      bx = values[i + 2] ?? 0,
+      by = values[i + 3] ?? 0;
+    if (intersects(ax, ay, bx, by, probe.bounds))
+      consider({ x: ax, y: ay }, { x: bx, y: by });
   }
   return {
     segments: best.map((v) => v.segment),

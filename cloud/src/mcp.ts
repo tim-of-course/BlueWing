@@ -1363,7 +1363,9 @@ function createServer(
           address,
           integer(args.expectedRevision, 'expectedRevision'),
           args.expectedLiveRevision as number | undefined,
-          args.quantities ? page : undefined,
+          args.quantities
+            ? { ...page, cloud: args.compute === 'cloud' }
+            : undefined,
           args.quantities ? undefined : page,
         ),
       );
