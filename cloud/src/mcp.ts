@@ -4,7 +4,6 @@ import {
   type CallToolResult,
 } from '@modelcontextprotocol/server';
 import { z } from 'zod';
-import { commandRegistry } from '../../src/core/commands';
 import {
   isToolProfile,
   toolProfiles,
@@ -56,6 +55,7 @@ import {
 import { readImage } from './chat';
 import { attempt, unwrap } from './ledger';
 import { listSkills, readSkill } from './skills';
+import { commandGuide } from './command-guide';
 import { takeoffGuide } from '../../src/app/takeoff-guide';
 import type { Next, QueueView } from './queue';
 import { collections, modelCommands, readCommands } from './queries';
@@ -307,9 +307,13 @@ function createServer(
           const known = error instanceof Problem;
           if (!known)
             console.error('MCP tool failure', name, diagnostic(error));
+          // A full queue moves sooner than a limit per minute.
+          const { retryAfterSeconds = 60 } = (
+            known ? (error.details ?? {}) : {}
+          ) as { retryAfterSeconds?: number };
           const failure = {
             status: known ? error.status : 500,
-            ...(known && error.status === 429 ? { retryAfterSeconds: 60 } : {}),
+            ...(known && error.status === 429 ? { retryAfterSeconds } : {}),
             error: known
               ? error.message
               : 'Unable to finish. Retry with the same operation ID.',
@@ -551,6 +555,7 @@ function createServer(
             workId && !review ? { ...job, workId } : job,
             args.compute,
             sources,
+            started,
           );
           routes.push(result.source);
           const key = wholePage(job.task) && keys.get(job);
@@ -649,25 +654,13 @@ function createServer(
     'command_guide',
     'Discover available edit commands, then pass names for exact payload schemas and examples. Use the same payload in preview and edit.',
     { names: z.array(key).max(10).optional(), search: key.optional() },
-    (args) => {
-      const names = args.names as string[] | undefined;
-      const filter =
-        typeof args.search === 'string' ? args.search.toLowerCase() : '';
-      const list = commandRegistry.filter(
-        (c) =>
-          c.mutates &&
-          !c.name.startsWith('history.') &&
-          !c.name.startsWith('branch.') &&
-          !['batch', 'sheet.put'].includes(c.name) &&
-          (!names || names.includes(c.name)) &&
-          (c.name + ' ' + c.description).toLowerCase().includes(filter),
-      );
-      return result(
-        names
-          ? list
-          : list.map(({ name, description }) => ({ name, description })),
-      );
-    },
+    (args) =>
+      result(
+        commandGuide(
+          args.names as string[] | undefined,
+          args.search as string | undefined,
+        ),
+      ),
   );
   tool(
     'skill_read',
@@ -925,7 +918,7 @@ function createServer(
   );
   tool(
     'activity',
-    'Read claims, devices, job counts, pause status and edits. For one queue use queueView counts for progress, tickets for ready and blocked revisions. Page using nextWorkOffset as workOffset. One coordinator can pass revision as after, workCursor as afterWork and waitSeconds up to 25. Set waitForBatch to skip routine queue updates until settled, blocked or a lease is due. A live edit or message can wake it sooner. Set messagesOnly to sleep through edits and queue updates until a message, a pause or waitSeconds.',
+    'Read claims, devices, job counts, pause status and edits. For one queue use queueView counts for progress, tickets for ready and blocked revisions. Page using nextWorkOffset as workOffset. One coordinator can pass revision as after, workCursor as afterWork and waitSeconds up to 25. Set waitForBatch to sleep through edits and routine queue updates until settled, blocked, a lease is due or a message. Set messagesOnly to sleep through edits and queue updates until a message, a pause or waitSeconds.',
     {
       ...project,
       after: z.int().nonnegative().optional(),
@@ -1363,7 +1356,9 @@ function createServer(
           address,
           integer(args.expectedRevision, 'expectedRevision'),
           args.expectedLiveRevision as number | undefined,
-          args.quantities ? page : undefined,
+          args.quantities
+            ? { ...page, cloud: args.compute === 'cloud' }
+            : undefined,
           args.quantities ? undefined : page,
         ),
       );

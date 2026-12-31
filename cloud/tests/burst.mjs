@@ -62,9 +62,26 @@ try {
       digests.slice(i, i + 8),
     );
   assert.equal((await used()) - start, count);
+  // Far more jobs than places. They wait in line and none is refused.
+  const many = 100;
+  const again = Date.now();
+  await Promise.all(
+    Array.from({ length: many }, (_, i) =>
+      call(clients[i % clients.length], 'sheet_render', {
+        projectId,
+        revision: 1,
+        compute: 'cloud',
+        regions: [{ sheetId: 'sheet', maxDimension: 500 + i }],
+      }),
+    ),
+  );
+  const waited = Date.now() - again;
+  assert.equal((await used()) - start, count + many);
   console.log(
     '32 distinct regions, 8 simultaneous duplicates and 32 exact repeats used 32 cloud slots. First burst ms',
     elapsed,
+    '100 different images at once ms',
+    waited,
   );
 } finally {
   await Promise.all(clients.map((c) => c.close()));
