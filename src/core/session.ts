@@ -9,6 +9,15 @@ import {
 } from './commands';
 import { emptyConstructionContext } from './applied-assemblies';
 import { rememberGeometry } from './accepted-geometry';
+import {
+  keepsOrder,
+  narrowPatch,
+  sliceProject,
+  touchedByCalls,
+  touchedByPatch,
+  widenChanges,
+  type Slice,
+} from './affected';
 import { constructionSchema, reviewSchema } from './detailed-commands';
 import { emptyReview } from './review';
 import {
@@ -34,6 +43,7 @@ import {
   ownedCollections,
   takeoffDraft,
   takeoffProject,
+  untouchedTakeoffs,
 } from './takeoffs';
 import type {
   BranchInfo,
@@ -238,11 +248,11 @@ export function changesBetween(before: Project, after: Project): Changes {
     const previous = before[collection];
     const next = after[collection];
     if (previous === next) continue;
-    for (const id of new Set([
-      ...Object.keys(previous),
-      ...Object.keys(next),
-    ])) {
-      if (previous[id] === next[id]) continue;
+    // Revisions share most records, so do not list every ID.
+    const ids: string[] = [];
+    for (const id in previous) if (previous[id] !== next[id]) ids.push(id);
+    for (const id in next) if (!Object.hasOwn(previous, id)) ids.push(id);
+    for (const id of ids) {
       const oldValue = Object.hasOwn(previous, id) ? previous[id] : undefined;
       const newValue = Object.hasOwn(next, id) ? next[id] : undefined;
       const change =
@@ -494,22 +504,40 @@ function commandDraft(project: Project, request: CommandRequest): Project {
     : structuredClone(project);
 }
 
+/** Faster than a spread for the maps of a large project. */
+function copyRecords<T>(records: Record<string, T>): Record<string, T> {
+  const copy: Record<string, T> = {};
+  for (const id in records) copy[id] = records[id] as T;
+  return copy;
+}
 /** The project one edit away. It shares every untouched record, so freeze
  * both sides or keep the result private. */
 export function stepProject(
   project: Project,
   changes: Changes,
   direction: 'before' | 'after',
+  /** Copies made by earlier steps whose results nobody else can see. */
+  owned = new Set<object>(),
 ): Project {
+  const own = <T extends object>(value: T, copy: (value: T) => T): T => {
+    if (owned.has(value)) return value;
+    const result = copy(value);
+    owned.add(result);
+    return result;
+  };
   const next = { ...project };
   for (const key of new Set(changes.records.map((row) => row.collection)))
-    Object.assign(next, { [key]: { ...project[key] } });
+    Object.assign(next, {
+      [key]: own<Record<string, Entity>>(project[key], copyRecords),
+    });
   // Nested changes write through the extension maps.
   const detach = (target: Project | Takeoff, nested: NestedExtensions) => {
     if (nested.construction && target.construction)
-      target.construction = structuredClone(target.construction);
+      target.construction = own(target.construction, (value) =>
+        structuredClone(value),
+      );
     if (nested.review && target.review)
-      target.review = structuredClone(target.review);
+      target.review = own(target.review, (value) => structuredClone(value));
   };
   detach(next, changes);
   for (const { id, nested } of changes.records) {
@@ -518,6 +546,34 @@ export function stepProject(
   }
   applyChanges(next, changes, direction);
   return next;
+}
+
+/** The project after an edit that was checked on a slice of it. The order of
+ * fields is saved and hashed, so take it from the edited slice. */
+function stepSlice(
+  project: Project,
+  slice: Project,
+  result: Project,
+  changes: Changes,
+): Project {
+  const next = stepProject(project, changes, 'after');
+  const inOrder = <T extends object>(value: T, like: object) =>
+    Object.fromEntries(
+      Object.keys(like)
+        .filter((key) => Object.hasOwn(value, key))
+        .map((key) => [key, Reflect.get(value, key) as unknown]),
+    ) as T;
+  for (const [id, takeoff] of Object.entries(result.takeoffs)) {
+    const [live, changed] = [project.takeoffs[id], next.takeoffs[id]];
+    if (takeoff === slice.takeoffs[id] || !live || !changed) continue;
+    if (next.takeoffs === project.takeoffs)
+      next.takeoffs = { ...project.takeoffs };
+    next.takeoffs[id] = {
+      ...inOrder(changed, takeoff),
+      owned: inOrder(changed.owned, takeoff.owned),
+    };
+  }
+  return inOrder(next, result);
 }
 
 /**
@@ -556,6 +612,11 @@ const branchHead = Symbol('branch head');
 export const ownedProject = Symbol('owned project');
 /** An owned project that a session already validated and saved. */
 export const trustedProject = Symbol('trusted project');
+/** A private draft of a trusted project. Its edits are checked on the records
+ * they can affect. Its merge is checked against the whole live project. */
+export const draftProject = Symbol('draft project');
+/** Records of a valid project, for checking one edit. */
+const validSlice = Symbol('valid slice');
 const branchLimit = 50;
 const checkpointEdits = 10;
 const checkpointMs = 60_000;
@@ -893,6 +954,7 @@ export class ProjectSession {
   readonly #persistence: PersistencePort;
   readonly #historyLimit: number;
   readonly #sharesRecords: boolean;
+  readonly #draft: boolean;
   /** A branch can hold a project that does not pass until it is edited. */
   #checked: boolean;
 
@@ -904,7 +966,9 @@ export class ProjectSession {
       | boolean
       | typeof branchHead
       | typeof ownedProject
-      | typeof trustedProject = true,
+      | typeof trustedProject
+      | typeof draftProject
+      | typeof validSlice = true,
   ) {
     const validate = validation === true || validation === ownedProject;
     try {
@@ -925,7 +989,12 @@ export class ProjectSession {
     this.#persistence = persistence;
     this.#historyLimit = historyLimit;
     this.#sharesRecords = typeof validation === 'symbol';
-    this.#checked = validate || validation === trustedProject;
+    this.#draft = validation === draftProject;
+    this.#checked =
+      validate ||
+      this.#draft ||
+      validation === trustedProject ||
+      validation === validSlice;
   }
   /** The accepted project, if edits can rely on its earlier checks. */
   get #valid(): Project | undefined {
@@ -1000,21 +1069,17 @@ export class ProjectSession {
     let next = this.#project;
     let invalidate = !Array.isArray(update);
     if (Array.isArray(update)) {
-      for (const [index, record] of update.entries()) {
+      const owned = new Set<object>();
+      for (const record of update) {
         if (record.revision <= next.revision) continue;
         if (record.revision !== next.revision + 1)
           throw new Error('Missing project revision');
         const change = unpackRevision(record, next.groups);
         // Older journals may omit the flag. Only explicit false permits reuse.
         invalidate ||= !Object.is(change.changes.calculationChanged, false);
-        // Share untouched records on a single commit. For longer catch-ups,
-        // make one private copy rather than copying each map for every step.
-        if (next === this.#project && index === update.length - 1)
-          next = stepProject(next, change.changes, change.direction);
-        else {
-          if (next === this.#project) next = structuredClone(next);
-          applyChanges(next, change.changes, change.direction);
-        }
+        // Untouched records stay shared with the frozen project. The steps in
+        // between are private, so each touched map is copied only once.
+        next = stepProject(next, change.changes, change.direction, owned);
         next.revision = change.revision;
       }
     } else {
@@ -1037,9 +1102,10 @@ export class ProjectSession {
   /** A record-only proposal whose touched rows still match its base needs
    * neither a reconstructed pair of projects nor a three-way traversal.
    * The candidate is private because unchanged records share live references. */
-  #candidate(patch: Changes): Project | null {
+  #candidate(patch: Changes, merge = false): Project | null {
     const live = this.#project;
     if (
+      !merge &&
       patch.beforeName === patch.afterName &&
       !patch.allowSpecialOrderStuds &&
       !patch.standardSizes &&
@@ -1080,9 +1146,85 @@ export class ProjectSession {
     validateProject(project, false, this.#valid);
     return sameValue(project, live) ? null : project;
   }
+  /** Whether a proposal changes the records it can affect. Undefined asks for
+   * the whole project, which also words every refusal. */
+  #previewSlice(patch: Changes): boolean | undefined {
+    const live = this.#valid;
+    const touched = live && touchedByPatch(live, patch);
+    const slice =
+      touched &&
+      sliceProject(
+        live,
+        touched,
+        patch.records.flatMap(({ collection, id }) =>
+          collection === 'takeoffs' ? [id] : [],
+        ),
+      );
+    if (!slice) return;
+    const narrow = narrowPatch(live, slice, patch);
+    const session = new ProjectSession(slice.project, memory, 1, validSlice);
+    try {
+      const result = session.#candidate(narrow.patch, narrow.later);
+      if (!result) return false;
+      const changes = changesBetween(slice.project, result);
+      return widenChanges(live, slice, result, changes) && true;
+    } catch {
+      return;
+    }
+  }
+  /** Run a request on the records it can affect, in the same way.
+   * Only in a draft. The live project always gets the whole check. */
+  async #executeSlice(request: CommandRequest) {
+    const live = this.#valid;
+    if (!this.#draft || !live) return;
+    const calls =
+      request.name === 'batch'
+        ? (request.payload as { commands: CommandCall[] }).commands
+        : [request];
+    const takeoffId = request.takeoffId ?? mainId(live);
+    if (!Object.hasOwn(live.takeoffs, takeoffId)) return;
+    const touched = touchedByCalls(live, takeoffId, calls);
+    const slice = touched && sliceProject(live, touched, [takeoffId]);
+    if (!slice) return;
+    const session = new ProjectSession(slice.project, memory, 1, validSlice);
+    try {
+      const [, reply] = await session.#execute(request);
+      const change = session.#changes[0];
+      if (!change) return;
+      const result = session.#project;
+      const entry = widenChanges(live, slice, result, change.changes);
+      return entry && { slice, result, entry, reply };
+    } catch {
+      return;
+    }
+  }
+  async #saveSlice(
+    { project: slice }: Slice,
+    result: Project,
+    entry: HistoryEntry,
+  ): Promise<void> {
+    const next = stepSlice(this.#project, slice, result, entry);
+    keepsOrder(next, entry);
+    await this.#save(
+      next,
+      entry,
+      entry.calculationChanged,
+      undefined,
+      undefined,
+      true,
+    );
+    this.#accepted(entry);
+  }
   /** Validate a server-produced diff without changing the accepted project. */
-  previewChanges(patch: Changes): boolean {
-    return !!this.#candidate(patch);
+  previewChanges(
+    patch: Changes,
+    /** Look only at the records it can affect. The merge checks them all. */
+    narrow = false,
+  ): boolean {
+    return (
+      (narrow ? this.#previewSlice(patch) : undefined) ??
+      !!this.#candidate(patch)
+    );
   }
   /** Read-only calculation on a compute device or renderer. The candidate
    * shares the exact merge rules used by the authoritative project. */
@@ -1134,6 +1276,29 @@ export class ProjectSession {
       this.#takeoffCalculations.set(id, result);
     }
     return result;
+  }
+  /** Results finished so far. A later state can share them. */
+  get finishedCalculations(): CalculationSnapshot[] {
+    return [
+      ...(this.#calculation ? [this.#calculation] : []),
+      ...this.#takeoffCalculations.values(),
+    ];
+  }
+  /** Keep results of takeoffs that no edit since an earlier state touched. */
+  keepCalculations(
+    earlier: ProjectSession,
+    fits: (result: CalculationSnapshot) => boolean,
+  ): void {
+    const main = mainId(this.#project);
+    for (const id of untouchedTakeoffs(this.#project, earlier.#project)) {
+      const result =
+        id === main
+          ? earlier.#calculation
+          : earlier.#takeoffCalculations.get(id);
+      if (!result || !fits(result)) continue;
+      if (id === main) this.#calculation = result;
+      else this.#takeoffCalculations.set(id, result);
+    }
   }
   takeoffName(id: string): string | undefined {
     return this.#project.takeoffs[id]?.name;
@@ -1330,6 +1495,11 @@ export class ProjectSession {
     const definition = validateCommand(request);
     if (request.name === 'history.undo' || request.name === 'history.redo')
       return this.#travel(request.name === 'history.undo');
+    const small = base ? undefined : await this.#executeSlice(request);
+    if (small) {
+      await this.#saveSlice(small.slice, small.result, small.entry);
+      return [this.#project, small.reply];
+    }
 
     let next = base ?? this.#project;
     const preview = request.name === 'preview';
@@ -1629,10 +1799,19 @@ export class ProjectSession {
     calculationChanged: boolean,
     calculation?: CalculationSnapshot,
     branches?: BranchWrite[],
+    /** It came from the accepted project and these changes alone. */
+    stepped = false,
   ): Promise<void> {
     next.revision = this.#project.revision + 1;
-    if (this.#sharesRecords && changes)
+    if (this.#sharesRecords && changes && !stepped)
       shareRecords(next, this.#project, changes);
+    // Only these can be new. Do not look at every record to find them.
+    if (stepped)
+      for (const { collection, id } of changes?.records ?? []) {
+        const records: Record<string, Entity> = next[collection];
+        if (Object.hasOwn(records, id)) freeze(records[id]);
+        Object.freeze(records);
+      }
     freeze(next);
     if (this.#persistence !== memory) {
       // Keep accepted state and history isolated from the adapter.
@@ -1658,7 +1837,15 @@ export class ProjectSession {
         storageSaves.delete(copy);
       }
     }
-    if (next.geometries !== this.#project.geometries) rememberGeometry(next);
+    if (next.geometries !== this.#project.geometries)
+      rememberGeometry(
+        next,
+        stepped
+          ? changes?.records.flatMap(({ collection, id }) =>
+              collection === 'geometries' ? [id] : [],
+            )
+          : undefined,
+      );
     // A reader may have warmed the accepted cache while persistence was pending.
     if (calculationChanged) {
       const main = this.#calculation;

@@ -79,10 +79,47 @@ export interface Computed {
 }
 interface RenderInput {
   orgId: string;
+  member?: string;
   characters: number;
   key: string;
   source: string | null;
   task: ComputeTask;
+  /** Milliseconds this job may wait for a place, and has waited so far. */
+  patience?: number;
+  waited?: number;
+}
+interface Waiting extends RenderInput {
+  spare: number | undefined;
+  result: Promise<Computed>;
+  start: () => void;
+  refuse: (error?: Error) => void;
+}
+// All running and waiting jobs on a host share this memory bound.
+const maxCharacters = 12_000_000;
+const line = { jobs: 256, characters: 4_000_000 };
+// Room is always left for other organizations, and for other members.
+const orgShare = 5 / 8;
+const memberShare = 3 / 8;
+const maxWait = 10_000;
+// The queue moves within seconds. Only the limit per minute needs a minute.
+const busy = { code: 'RENDERER_BUSY', retryAfterSeconds: 10 };
+const queueFull = 'Renderer queue is full. Retry shortly.';
+function notBusy(
+  condition: unknown,
+  message = 'Renderer is busy. Retry shortly.',
+): asserts condition {
+  requireThat(condition, 429, message, busy);
+}
+// A Worker that hears about the limit repeats it for a moment by itself, so
+// that an agent which keeps asking does not keep calling the host.
+const limited = new Map<string, number>();
+const limitReached = { code: 'CLOUD_RATE_LIMIT' };
+function overLimit() {
+  return new Problem(
+    429,
+    'Organization cloud render limit reached. Wait a minute, or use a device or team helper.',
+    limitReached,
+  );
 }
 function valid(bytes: ArrayBuffer, task: ComputeTask | ModelUpdate['task']) {
   if (bytes.byteLength > 8_000_000) return false;
@@ -220,8 +257,9 @@ export async function tryUpdate(
     .catch(() => null);
   if (reply && valid(reply.bytes, update.task)) return reply;
 }
-/** Ask only a running renderer that still has this calculation. Every other
- * outcome returns nothing, and the caller sends the project as usual. */
+/** Ask only a running renderer that has this project or an earlier state of it.
+ * A miss is never charged and returns nothing, so the caller sends the project
+ * as usual. Other failures can follow the charge, so they are final. */
 export async function tryReference(
   env: Env,
   actor: Actor,
@@ -229,8 +267,12 @@ export async function tryReference(
 ) {
   if (actor.noCloudJobs !== 0) return;
   const { host } = await preferred(env, actor.orgId);
-  const reply = await host.reuse(actor.orgId, job).catch(() => undefined);
-  return reply?.ok ? reply.value : undefined;
+  // The recursive RPC type drops a failure with unknown details.
+  const reply = (await host.reuse(
+    actor.orgId,
+    job,
+  )) as unknown as Outcome<Computed>;
+  if (reply.ok || ![404, 500, 503].includes(reply.status)) return unwrap(reply);
 }
 /** Calculate from a project that stays on the project server. A device that
  * already has the exact revision goes first. Nothing is returned if the server
@@ -319,6 +361,7 @@ export async function compute(
   job: Job,
   placement: unknown,
   sources?: Map<string, { project: string; asset: string }>,
+  began = Date.now(),
 ): Promise<Computed> {
   requireThat(
     placement === undefined ||
@@ -378,34 +421,49 @@ export async function compute(
     if (hot) return hot;
   }
   requireCloud(actor);
-  // Meter only misses that would use a container. A busy organization can
-  // still read, edit and run private device jobs during a cloud burst.
-  requireThat(
-    (await env.CLOUD_LIMIT.limit({ key: actor.orgId })).success,
-    429,
-    'Organization cloud render limit reached. Wait a minute, or use a device or team helper.',
-  );
+  if ((limited.get(actor.orgId) ?? 0) > Date.now()) throw overLimit();
+  limited.delete(actor.orgId);
   // Keep the organization's PDFs and quantity jobs on one warm instance.
   // Document identity is still part of the render and PDFium cache keys.
   const { host, spare } = await preferred(env, actor.orgId);
-  return unwrap(
-    await host.render(
-      {
-        key,
-        source,
-        task,
-        orgId: actor.orgId,
-        characters: serialized.length,
-      },
-      spare,
-    ),
-  );
+  const input = {
+    key,
+    source,
+    task,
+    orgId: actor.orgId,
+    member: actor.id,
+    characters: serialized.length,
+    // One call can need many jobs in turn. Clients often stop listening
+    // after a minute, so the whole call shares one wait.
+    patience: Math.max(0, began + maxWait - Date.now()),
+  };
+  // The recursive RPC type drops a failure with unknown details.
+  const reply = (await host
+    .admit(input, spare)
+    .catch(async (error: unknown) => {
+      // Just after a deploy the host can still run the version that leaves the
+      // charge to the Worker.
+      if (!(error instanceof TypeError && /not implement/.test(error.message)))
+        throw error;
+      const { success } = await env.CLOUD_LIMIT.limit({ key: actor.orgId });
+      if (!success) throw overLimit();
+      return host.render(input, spare);
+    })) as unknown as Outcome<Computed>;
+  if (
+    !reply.ok &&
+    (reply.details as { code?: string } | undefined)?.code === limitReached.code
+  )
+    limited.set(actor.orgId, Date.now() + 5000);
+  return unwrap(reply);
 }
 
 /** Keep an expensive source open for a burst. The object coalesces duplicate
  * renders, streams only requested PDF ranges, and sleeps between bursts. */
 export class RenderHost extends DurableObject<Env> {
   private inflight = new Map<string, Promise<Computed>>();
+  private waiting = new Map<string, Waiting>();
+  // The renders that have a place.
+  private placed = new Set<RenderInput>();
   private forwarded = 0;
   private queuedCharacters = 0;
   // Bridge the brief gap between replying and R2 publishing a trusted result.
@@ -462,17 +520,17 @@ export class RenderHost extends DurableObject<Env> {
         container.start({
           image,
           // A two-thread run with paired near-limit models, previews and
-          // 4096-pixel crops peaked at 1,643 MiB. Keep room for PDFium.
+          // 4096-pixel crops peaked at 1,793 MiB. Keep room for PDFium.
           instance: this.isEngine
             ? { vcpu: 2, memoryMib: 4096, diskMb: 2000 }
-            : { vcpu: 1, memoryMib: 2560, diskMb: 2000 },
+            : { vcpu: 2, memoryMib: 2560, diskMb: 2000 },
           ...(this.isEngine
             ? { env: { NODE_OPTIONS: '--max-old-space-size=3072' } }
             : {}),
           enableInternet: false,
         });
       }
-      await container.setInactivityTimeout(this.isEngine ? 600_000 : 60_000);
+      await container.setInactivityTimeout(this.isEngine ? 600_000 : 120_000);
     }
   }
   private send(path: string, request: RequestInit) {
@@ -504,10 +562,14 @@ export class RenderHost extends DurableObject<Env> {
     source,
     task,
     orgId,
+    waited = 0,
   }: RenderInput): Promise<Computed> {
-    const [size, assetKey] = await Promise.all([
+    const [size, assetKey, scope] = await Promise.all([
       source ? this.sizeOf(source) : 0,
       source ? hash(source) : 'model',
+      // Two hosts serve every organization. The renderer uses this to keep
+      // their PDFs in separate threads.
+      hash(orgId),
       reserve(this.env, orgId),
     ]);
     requireThat(size !== undefined, 404, 'PDF no longer available');
@@ -534,7 +596,7 @@ export class RenderHost extends DurableObject<Env> {
       };
       const timer = setTimeout(() => {
         finish();
-      }, 90000);
+      }, 90000 - waited);
       socket.addEventListener('message', (event) => {
         if (ended) return;
         if (event.data instanceof ArrayBuffer) {
@@ -610,7 +672,9 @@ export class RenderHost extends DurableObject<Env> {
       });
       socket.binaryType = 'arraybuffer';
       socket.accept();
-      socket.send(JSON.stringify({ key: assetKey, size, task, indexed: true }));
+      socket.send(
+        JSON.stringify({ key: assetKey, size, task, indexed: true, scope }),
+      );
     });
     requireThat(valid(bytes, task), 502, 'Renderer returned invalid output');
     if (cacheable(task)) {
@@ -681,7 +745,10 @@ export class RenderHost extends DurableObject<Env> {
     }
     throw new Problem(503, 'The project server is starting. Retry shortly.');
   }
-  private async ask(orgId: string, { task, model, large }: ModelReference) {
+  private async ask(
+    orgId: string,
+    { task, model, from, large }: ModelReference,
+  ) {
     const container = this.ctx.container;
     const local = this.env.LOCAL_RENDERER;
     requireThat(
@@ -689,84 +756,213 @@ export class RenderHost extends DurableObject<Env> {
       large ? 404 : 503,
       'Renderer is not running',
     );
-    const request = {
-      method: 'POST',
-      body: JSON.stringify({ ...task, model }),
-      // A hit takes milliseconds, or up to about two seconds behind another
-      // calculation. Giving up sooner repeats work on a busy renderer.
-      // A large project always calculates here, however long that takes.
-      signal: AbortSignal.timeout(large ? 60_000 : 2000),
-    };
+    // This runs the calculation. Giving up sooner would repeat it on a busy
+    // renderer. An older Worker names only finished ones.
+    const signal = AbortSignal.timeout(large || from ? 60_000 : 2000);
+    const body = JSON.stringify({ ...task, model, from });
     await this.start();
     if (large) await this.meter(orgId);
-    const response = await this.send('/model', request);
+    const response = await this.send('/model', {
+      method: 'POST',
+      body,
+      signal,
+    }).catch((error: unknown) => {
+      // It may still be calculating. Do not add the whole project to that.
+      requireThat(
+        !from || !signal.aborted,
+        429,
+        'Renderer is busy. Retry shortly.',
+      );
+      throw error;
+    });
     const bytes = await response.arrayBuffer();
     requireThat(
       response.status !== 422,
       422,
       'This estimate could not be calculated. Check the revision, name and filters.',
     );
-    requireThat(
-      response.status !== 429,
-      429,
-      'Renderer is busy. Retry shortly.',
-    );
+    notBusy(response.status !== 429);
     // An older renderer answers any request, without this header.
     requireThat(
       response.headers.get('x-bluewing-model') === model && valid(bytes, task),
       404,
       'Calculation is not available',
     );
-    if (!large) await this.meter(orgId);
+    if (!large)
+      await this.meter(orgId).catch((error: unknown) => {
+        // It may have been counted, so this cannot look like a miss.
+        if (error instanceof Problem) throw error;
+        throw new Problem(502, 'Could not count this job. Retry shortly.');
+      });
     return { source: 'cloud' as const, bytes };
   }
   private async meter(orgId: string) {
-    requireThat(
-      (await this.env.CLOUD_LIMIT.limit({ key: orgId })).success,
-      429,
-      'Organization cloud render limit reached.',
-    );
+    await this.limit(orgId);
     await reserve(this.env, orgId);
+  }
+  private async limit(orgId: string) {
+    const { success } = await this.env.CLOUD_LIMIT.limit({ key: orgId });
+    if (!success) throw overLimit();
   }
   reuse(orgId: string, job: ModelReference): Promise<Outcome<Computed>> {
     return attempt(() => {
       const key = job.model + JSON.stringify(job.task);
       const prior = this.inflight.get(key);
       if (prior) return prior;
-      requireThat(this.inflight.size < 16, 429, 'Renderer is busy');
+      // Past this, a project goes the usual way, which can use the spare host.
+      requireThat(
+        this.inflight.size < 16,
+        job.large ? 429 : 503,
+        'Renderer is busy',
+      );
       const result = this.ask(orgId, job).finally(() => {
         this.inflight.delete(key);
+        this.advance();
       });
       this.inflight.set(key, result);
       return result;
     });
   }
-  render(input: RenderInput, spare?: number): Promise<Outcome<Computed>> {
+  /** A new job from a Worker. It uses the limit unless it joins another job,
+   * even if the queue then refuses it. */
+  admit(input: RenderInput, spare: number) {
+    return this.render(input, spare, () => this.limit(input.orgId));
+  }
+  /** A job that the other host, or a Worker from before admit, has charged. */
+  render(
+    input: RenderInput,
+    spare?: number,
+    charge = () => Promise.resolve(),
+  ): Promise<Outcome<Computed>> {
     return attempt(() => {
-      const prior = this.inflight.get(input.key);
+      const { key, characters } = input;
+      const prior = this.inflight.get(key) ?? this.waiting.get(key)?.result;
       if (prior) return prior;
-      const hot = this.cached(input.key);
+      const hot = this.cached(key);
       if (hot) return hot;
-      const local = this.inflight.size - this.forwarded;
-      const spill = spare !== undefined && local >= 16;
-      requireThat(
-        this.inflight.size < 32 &&
-          (spill ? this.forwarded < 16 : local < 24) &&
-          this.queuedCharacters + input.characters <= 12_000_000,
-        429,
-        'Renderer queue is full. Retry shortly.',
-      );
-      this.queuedCharacters += input.characters;
-      if (spill) this.forwarded++;
-      const result = (
-        spill ? this.spill(input, spare) : this.run(input)
-      ).finally(() => {
+      const charged = charge();
+      const ready = this.hasPlace(spare);
+      // Waiting jobs never keep out one that has a place.
+      if (ready)
+        for (const job of [...this.waiting.values()].reverse())
+          if (!this.fits(characters)) job.refuse();
+      if (!this.fits(characters) || (!ready && !this.canWait(input)))
+        return charged.then(() => {
+          throw new Problem(429, queueFull, busy);
+        });
+      this.queuedCharacters += characters;
+      return ready
+        ? this.begin(input, spare, charged)
+        : this.wait(input, spare, charged);
+    });
+  }
+  private fits(characters: number) {
+    return this.queuedCharacters + characters <= maxCharacters;
+  }
+  private spills(spare?: number) {
+    return spare !== undefined && this.inflight.size - this.forwarded >= 16;
+  }
+  private hasPlace(spare?: number) {
+    return (
+      this.inflight.size < 32 &&
+      (this.spills(spare)
+        ? this.forwarded < 16
+        : this.inflight.size - this.forwarded < 24)
+    );
+  }
+  private begin(
+    input: RenderInput,
+    spare: number | undefined,
+    charged: Promise<void>,
+  ) {
+    const spill = this.spills(spare);
+    if (spill) this.forwarded++;
+    this.placed.add(input);
+    const result = charged
+      .then(() =>
+        spill && spare !== undefined
+          ? this.spill(input, spare)
+          : this.run(input),
+      )
+      .finally(() => {
         if (spill) this.forwarded--;
+        this.placed.delete(input);
         this.queuedCharacters -= input.characters;
         this.inflight.delete(input.key);
+        this.advance();
       });
-      this.inflight.set(input.key, result);
-      return result;
+    this.inflight.set(input.key, result);
+    return result;
+  }
+  private canWait(input: RenderInput) {
+    const { orgId, member, characters, patience = 0, waited = 0 } = input;
+    const all = [...this.waiting.values()];
+    const org = all.filter((job) => job.orgId === orgId);
+    const own = org.filter((job) => job.member === member);
+    const room = (jobs: RenderInput[], share: number) =>
+      jobs.length < line.jobs * share &&
+      jobs.reduce((total, job) => total + job.characters, characters) <=
+        line.characters * share;
+    return (
+      patience > waited &&
+      room(all, 1) &&
+      room(org, orgShare) &&
+      room(own, memberShare)
+    );
+  }
+  private wait(
+    input: RenderInput,
+    spare: number | undefined,
+    charged: Promise<void>,
+  ) {
+    const { key, characters, patience = 0, waited = 0 } = input;
+    const since = Date.now();
+    let start = () => {};
+    let refuse: Waiting['refuse'] = () => {};
+    const result = new Promise<Computed>((resolve, reject) => {
+      const leave = () => {
+        clearTimeout(timer);
+        this.waiting.delete(key);
+      };
+      refuse = (error = new Problem(429, queueFull, busy)) => {
+        leave();
+        this.queuedCharacters -= characters;
+        reject(error);
+      };
+      start = () => {
+        leave();
+        const total = waited + Date.now() - since;
+        resolve(this.begin({ ...input, waited: total }, spare, charged));
+      };
+      const timer = setTimeout(() => {
+        refuse();
+      }, patience - waited);
     });
+    const job = { ...input, spare, result, start, refuse };
+    this.waiting.set(key, job);
+    // A job over the limit hears so at once, and never takes a place.
+    charged.catch((error: unknown) => {
+      if (this.waiting.get(key) === job) refuse(error as Error);
+    });
+    return result;
+  }
+  /** Fill free places. The organization with the fewest renders goes first,
+   * then its member with the fewest, then the oldest job. */
+  private advance() {
+    for (;;) {
+      let next: Waiting | undefined;
+      let fewest = Infinity;
+      for (const job of this.waiting.values()) {
+        if (!this.hasPlace(job.spare)) continue;
+        let count = 0;
+        for (const { orgId, member } of this.placed)
+          if (orgId === job.orgId) count += member === job.member ? 101 : 100;
+        if (count >= fewest) continue;
+        next = job;
+        fewest = count;
+      }
+      if (!next) return;
+      next.start();
+    }
   }
 }

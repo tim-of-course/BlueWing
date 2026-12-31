@@ -28,7 +28,7 @@ const result = spawnSync(
     '--network=none',
     '--cap-drop=ALL',
     '--read-only',
-    '--cpus=1',
+    '--cpus=2',
     '--memory=' + memory + 'm',
     '--memory-swap=' + memory + 'm',
     '--mount',
