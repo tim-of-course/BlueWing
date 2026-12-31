@@ -403,3 +403,27 @@ test('a saved project that no longer passes gets the whole check in drafts and r
     assert.match(message, /gone/);
   }
 });
+
+test('agents only add uploaded pages to a large project', async () => {
+  const world = rooms();
+  const { live } = await open(world);
+  const add = (...pages) =>
+    live.edit(agent, {
+      ...change(0, 'batch', {
+        commands: pages.map(([id, assetId = 'asset']) => ({
+          name: 'sheet.put',
+          payload: { id, assetId, pageIndex: 0, name: id, width: 1, height: 1 },
+        })),
+      }),
+      addSheets: true,
+    });
+  const saved = unwrap(await add(['sheet-0'], ['new']));
+  assert.equal(saved.revision, 1);
+  const { sheets } = await read(unwrap(await live.model()));
+  assert.equal(sheets['sheet-0'].calibration.feetPerUnit, 0.1);
+  assert.equal(sheets.new.order, 9000);
+  const again = unwrap(await add(['new']));
+  assert.deepEqual([again.revision, again.result.changed], [1, false]);
+  assert.equal((await add(['other', 'missing'])).status, 409);
+  assert.equal(unwrap(await add(['last'])).revision, 2);
+});
