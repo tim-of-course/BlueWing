@@ -165,7 +165,9 @@ assert.deepEqual(
 );
 const visible = await call(client, 'project_list');
 assert.ok(visible.projects.some((p) => p.id === project.id));
-assert.equal(visible.projects.length, (await user.api(path)).projects.length);
+const { projects: all } = await user.api(path);
+assert.equal(visible.projects.length, Math.min(50, all.length));
+assert.equal(visible.next, all.length > 50 ? 50 : null);
 assert.equal(visible.canEdit, !draft);
 assert.equal(visible.cloudJobsAllowed, !draft);
 assert.ok(visible.canPropose);
