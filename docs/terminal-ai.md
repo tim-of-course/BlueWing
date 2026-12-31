@@ -21,7 +21,7 @@ Bluewing cannot wake an idle AI. If a chat ends, reopen the AI and ask it to use
 
 ## What is shared
 
-A device can read the selected project, its plans, your Wingman conversation, your organization's skills and the shared assembly library. Editors can choose **Propose changes** by clearing the live edits checkbox. The AI can prepare drafts, send replies and create restricted workers. Review proposals in **Settings → Agents** before applying them. With live editing enabled, the AI and its workers can edit the selected project directly. Connections last up to 90 days. Reconnect after expiry. Revoke a lost device in **Settings → Agents**. Revoking the lead also revokes its workers.
+A device can read the selected project, its plans, your Wingman conversation, your organization's skills and the shared assembly library. Editors can choose **Propose changes** by clearing the live edits checkbox. The AI can prepare drafts, send replies and create restricted workers. Review proposals in **Settings → Agents** before applying them. With live editing enabled, the AI and its workers can edit the selected project directly and [upload PDFs to it](#upload-drawings-and-start-projects). The lead can also start new projects. Connections last up to 90 days. Reconnect after expiry. Revoke a lost device in **Settings → Agents**. Revoking the lead also revokes its workers.
 
 Connections are bearer credentials stored in your account’s `.bluewing-cloud` folder. Keep it out of shared directories and source control. POSIX uses private directory and file permissions. Windows relies on your user profile permissions. Treat a terminal with unrestricted access to these files as trusted. A process that can read the lead’s files can use its access. Use separate accounts or sandboxed credential directories for untrusted workers. Set `BLUEWING_CLOUD_HOME` to a private directory when isolation is needed. Remove local images when finished. Revoking a connection does not remove downloaded files.
 
@@ -57,6 +57,19 @@ An example `reply.json` for an editor’s connection follows.
 
 Tool output is JSON. Read `result` and any `additional` blocks, including unread notices and saved image paths. A nonzero exit indicates failure. For a write, the CLI prints the operation ID to stderr before sending. If the outcome is uncertain, supply that exact `operationId` in the same input when retrying. A new ID can duplicate a write. Give every new operation a fresh ID. On throttling wait a minute.
 
+## Upload drawings and start projects
+
+Both commands need a connection with live edits allowed. A **Propose changes** or viewer connection is refused.
+
+```sh
+bluewing-cloud upload "Architectural.pdf" "Structural.pdf"
+bluewing-cloud create "5072 Dutch Bros Coffee New Build"
+```
+
+`upload` adds every page of each PDF as a sheet after the ones already in the project, in the order you list the files. It reads page sizes and labels on your computer with the editor's PDF reader, a 5 MB module it downloads from your Bluewing site for that run. It uses no render allowance. A PDF can be up to 768 MB and 2,000 pages, and counts toward the organization's storage. If an upload is interrupted, run it again with the same file. It sends the file again if needed and never adds a page twice. A file with another name or changed contents is a new drawing. An agent cannot replace an existing sheet or its scale this way, and pausing agents stops uploads.
+
+`create` starts a project in the same organization and saves a **separate connection** limited to it. The original connection still reaches only its own project. Use the returned `connection` with `--connection`. The new connection has the same member, compute restriction and expiry as the one that created it. It appears in **Settings → Agents** and is revoked separately, so revoking the first connection does not end it. Workers cannot create projects. A name already used by an open project is refused. For an existing project, use its saved connection or copy a setup prompt from that project.
+
 ## Lead and workers
 
 Use a single lead to read Wingman and send replies. `wait` uses bounded server waits up to 25 seconds at a time and a total deadline of 1–300 seconds. It returns on a message, pause or timeout, and sleeps through project edits. Prefer `--seconds 100` while waiting: it takes about 36 turns an hour instead of 144 at the default 25, and ends inside the two minutes that Claude Code allows a command by default. Codex returns control of a long command after at most 30 seconds and can keep polling it. Use a shorter wait if your AI host stops commands sooner. A stopped wait loses nothing when it resumes from the last processed ID. Save the last processed message ID and pass it as `--after` on resume. Read through all pages using the returned `next` cursor. The wait returns only user messages and advances past the agent’s own replies. A final message read can take up to 15 seconds beyond the wait deadline. The server’s unread indicator is advisory. Avoid processing the same question twice if the agent restarts.
@@ -65,17 +78,18 @@ The lead starts work using `call work_start`, then runs `worker` for each truste
 
 ## Packaging and deployment
 
-Apply D1 migration **0007_terminals.sql** before rolling out this Worker. Older Workers do not implement terminal pairing. Follow the [cloud runbook](../cloud/README.md) to build and deploy the matching UI and Worker. The hosted build includes the downloadable JavaScript file at `/bluewing-cloud.mjs`. The CLI trusts the pilot origin and local HTTP on 127.0.0.1. For another deployment explicitly configure `BLUEWING_TRUSTED_ORIGIN` with the verified HTTPS origin, without a trailing slash.
+Apply D1 migration **0007_terminals.sql** before rolling out this Worker. Older Workers do not implement terminal pairing. Follow the [cloud runbook](../cloud/README.md) to build and deploy the matching UI and Worker. The hosted build includes the downloadable JavaScript file at `/bluewing-cloud.mjs` and the PDF reader for uploads at `/bluewing-pdf.mjs`. The CLI trusts the pilot origin and local HTTP on 127.0.0.1. For another deployment explicitly configure `BLUEWING_TRUSTED_ORIGIN` with the verified HTTPS origin, without a trailing slash.
 
 Run these from the repository root. The native build emits executables and SHA-256 files in `cloud/build/cli`, separate from the web assets. You can append one or more targets such as `windows-x64`, `darwin-arm64`, `darwin-x64`, `linux-x64` or `linux-arm64`. These are unsigned engineering builds. Sign and test on the target OS before public distribution.
 
 ```sh
 bun scripts/heavy.ts -- node cloud/cli/package.mjs
 bun scripts/heavy.ts -- node cloud/tests/terminal.mjs
+bun scripts/heavy.ts -- node cloud/tests/uploads.mjs
 bun scripts/heavy.ts -- node cloud/tests/terminal.mjs cloud/build/cli/bluewing-cloud-windows-x64.exe
 bun run test:cloud terminal.cloud
 ```
 
-The last three commands need the local QA Worker, renderer, database and owner account from the runbook. They create synthetic projects and revoke temporary credentials. Use only a separate QA workspace.
+The last four commands need the local QA Worker, renderer, database and owner account from the runbook. They create synthetic projects and revoke temporary credentials. Use only a separate QA workspace.
 
 For an end-to-end check with a signed-in Codex installation, set `BLUEWING_TEST_CODEX=1` and run `bun run test:cloud wingman-codex.cloud --project=chromium` in a separate QA workspace. This optional test uses model quota, the clipboard and Codex automatic command review. It sends only the copied setup prompt to Codex. The test closes setup, reopens it, approves the terminal and asks a fresh question through Wingman. It verifies two replies separated by a wait renewal, then switches chats to release the listener. Set `BLUEWING_TEST_CHAT=1` to test a regular chat connection instead. Both tests revoke access. Set `BLUEWING_SLOW_APPROVAL=1` to delay approval by 75 seconds. The QA chat capture is saved under `output/`.

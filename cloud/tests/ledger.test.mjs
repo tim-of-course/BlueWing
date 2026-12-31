@@ -592,3 +592,68 @@ test('a project over the text limit is stored in lines for the project server', 
   const saved = JSON.parse([...ledger.catchUpText(0)].join('').slice(11));
   assert.deepEqual(saved, project);
 }, 60_000);
+test('an agent can add uploaded pages but never replace a sheet', async () => {
+  const ledger = new Ledger(store(), true);
+  ledger.initialize(createProject('start'));
+  const agent = { ...actor, id: 'agent', kind: 'token' };
+  const page = (id, pageIndex, extra = {}) => ({
+    id,
+    assetId: 'pdf',
+    name: id,
+    pageIndex,
+    width: 612,
+    height: 396,
+    ...extra,
+  });
+  const put = (payload) => ({ name: 'sheet.put', payload });
+  const send = (commands, extra = { addSheets: true }, caller = agent) =>
+    ledger.run(() =>
+      ledger.edit(caller, {
+        name: 'batch',
+        payload: { commands },
+        expectedRevision: 0,
+        operationId: crypto.randomUUID(),
+        ...extra,
+      }),
+    );
+  assert.equal((await send([put(page('a', 0))], {})).status, 403);
+  assert.equal(
+    unwrap(await send([put(page('a', 0)), put(page('b', 1))])).revision,
+    1,
+  );
+  unwrap(
+    await send(
+      [
+        {
+          name: 'sheet.scale',
+          payload: {
+            id: 'a',
+            paper: { value: 0.25, unit: 'in' },
+            real: { value: 1, unit: 'ft' },
+          },
+        },
+      ],
+      { expectedRevision: 1 },
+    ),
+  );
+  const scale = ledger.session.accepted.sheets.a.calibration;
+  assert(scale);
+  // An interrupted upload repeats every page, against any earlier revision.
+  const again = unwrap(
+    await send([put(page('a', 0, { name: 'Replaced' })), put(page('c', 0))]),
+  );
+  assert.equal(again.revision, 3);
+  const { a, b, c } = ledger.session.accepted.sheets;
+  assert.equal(a.name, 'a');
+  assert.deepEqual(a.calibration, scale);
+  assert.deepEqual([a.order, b.order, c.order], [0, 1, 2]);
+  const same = unwrap(await send([put(page('a', 0)), put(page('c', 0))]));
+  assert.deepEqual([same.revision, same.result.changed], [3, false]);
+  for (const commands of [
+    [{ name: 'sheet.delete', payload: { id: 'a' } }],
+    [{ name: 'sheet.put', payload: null }],
+  ])
+    assert.equal((await send(commands)).status, 400);
+  const single = { ...put(page('d', 0)), addSheets: true };
+  assert.equal((await send([], single)).status, 400);
+});

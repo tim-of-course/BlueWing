@@ -1,6 +1,20 @@
 import { authenticate, checkProject, limit } from './access';
-import { body, hash, id, json, requireThat, uid, type Actor } from './common';
-import type { Env } from './env';
+import { assetApi } from './assets';
+import {
+  body,
+  hash,
+  id,
+  json,
+  requireThat,
+  requireWrite,
+  str,
+  uid,
+  type Actor,
+} from './common';
+import { createProject } from './create';
+import { room, type Env } from './env';
+import { unwrap } from './ledger';
+import type { CommandCall } from '../../src/core/types';
 
 // These endpoints are for a signed-in editor only. The invitation in a
 // prompt identifies a pending request. It never authorizes a device.
@@ -149,6 +163,81 @@ function token(value: unknown, worker = false) {
   return value;
 }
 
+/** Upload one PDF part by part, the same way the editor does. The connection
+ * decides the project. Pages join it through `sheets` once the file is saved. */
+async function upload(
+  env: Env,
+  actor: Actor,
+  project: string,
+  path: string,
+  request: Request,
+) {
+  requireWrite(actor);
+  const [asset, part = '', ...more] = path.split('/');
+  requireThat(
+    !more.length && request.method !== 'GET' && request.method !== 'HEAD',
+    404,
+    'Unknown terminal operation',
+  );
+  const key = id(asset);
+  if (part === 'start') {
+    const { stopped } = await room(env, actor, project).contact(
+      actor,
+      'upload',
+    );
+    requireThat(!stopped, 409, 'The user has paused agents.');
+    // The CLI names a file by its contents, so an abandoned upload whose
+    // parts have expired would otherwise block the same file forever.
+    await env.DIRECTORY.prepare(
+      'DELETE FROM assets WHERE project_id=? AND id=? AND ready=0 AND created<=unixepoch()-604800',
+    )
+      .bind(project, key)
+      .run();
+  }
+  return assetApi(env, actor, project, key, part, request);
+}
+
+/** Start a project and give this terminal a separate connection to it. The new
+ * connection has the same member, limits and expiry as the one that asked. */
+async function create(env: Env, actor: Actor, request: Request) {
+  requireThat(!actor.parentId, 403, 'Only a lead can create a project');
+  requireWrite(actor);
+  const db = env.DIRECTORY;
+  const input = await body(request, 2048);
+  const projectId = id(input.id);
+  const connection = id(input.connection);
+  const name = str(input.name, 'project name', 250);
+  const digest = await hash(token(input.token));
+  const same = await db
+    .prepare(
+      'SELECT 1 FROM projects WHERE org_id=? AND ready=1 AND id<>? AND lower(name)=lower(?)',
+    )
+    .bind(actor.orgId, projectId, name)
+    .first();
+  requireThat(
+    !same,
+    409,
+    'A project with this name already exists. Use its saved connection, or ask the user for a setup prompt from that project.',
+  );
+  await createProject(env, actor, projectId, name);
+  await db
+    .prepare(
+      `INSERT OR IGNORE INTO credentials(id,member_id,kind,digest,label,project_id,writable,expires,no_cloud_jobs,terminal)
+     SELECT ?,member_id,'token',?,label,?,1,expires,no_cloud_jobs,1 FROM credentials
+     WHERE id=? AND terminal=1 AND parent_id IS NULL AND writable=1 AND expires>unixepoch()`,
+    )
+    .bind(connection, digest, projectId, actor.key)
+    .run();
+  const issued = await db
+    .prepare(
+      'SELECT 1 FROM credentials WHERE id=? AND project_id=? AND digest=?',
+    )
+    .bind(connection, projectId, digest)
+    .first();
+  requireThat(issued, 409, 'Could not connect to the new project');
+  return json({ projectId, project: name }, 201);
+}
+
 // Cookie-free terminal endpoints. These only accept an explicit bearer.
 // The terminal generates its private key locally, before submitting a claim.
 export async function terminalApi(env: Env, request: Request, path: string) {
@@ -274,6 +363,36 @@ export async function terminalApi(env: Env, request: Request, path: string) {
       'Connection expired or worker limit reached',
     );
     return json({ projectId: actor.projectId });
+  }
+  if (path === '/api/terminal/projects' && request.method === 'POST')
+    return create(env, actor, request);
+  const assets = '/api/terminal/assets/';
+  if (path.startsWith(assets))
+    return upload(
+      env,
+      actor,
+      actor.projectId,
+      path.slice(assets.length),
+      request,
+    );
+  if (path === '/api/terminal/sheets' && request.method === 'POST') {
+    const { sheets, operationId } = await body(request, 1_500_000);
+    requireThat(Array.isArray(sheets), 400, 'Send the new sheets');
+    const saved = unwrap(
+      await room(env, actor, actor.projectId).edit(actor, {
+        name: 'batch',
+        payload: {
+          commands: sheets.map((payload): CommandCall => ({
+            name: 'sheet.put',
+            payload,
+          })),
+        },
+        operationId: id(operationId),
+        expectedRevision: 0,
+        addSheets: true,
+      }),
+    );
+    return json({ revision: saved.revision, added: saved.result.changed });
   }
   requireThat(
     approval || (path === '/api/terminal/status' && request.method === 'GET'),
