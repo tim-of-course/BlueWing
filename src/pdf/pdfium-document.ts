@@ -80,6 +80,7 @@ export class PdfiumDocument {
     check: Check,
     wasmUrl?: string,
     warm?: WarmRuntime,
+    wasmBinary?: Uint8Array,
   ): Promise<PdfiumDocument> {
     let heap = warm?.heap;
     const runtime =
@@ -93,6 +94,7 @@ export class PdfiumDocument {
           },
         },
         ...(wasmUrl ? { wasmUrl } : {}),
+        ...(wasmBinary ? { wasmBinary } : {}),
       }));
     const module = runtime.fn;
     if (!warm) module.EPDF_InitThread();
