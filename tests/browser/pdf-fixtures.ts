@@ -118,6 +118,20 @@ export function planClarityPdf(): Uint8Array {
   ]);
 }
 
+/** One page per content stream. Every page can draw the form /X. */
+export function pathsPdf(contents: string[], form = ''): Uint8Array {
+  const kids = contents.map((_, index) => `${String(4 + index * 2)} 0 R`);
+  return pdf([
+    '<< /Type /Catalog /Pages 2 0 R >>',
+    `<< /Type /Pages /Kids [${kids.join(' ')}] /Count ${String(kids.length)} >>`,
+    stream(form, '/Type /XObject /Subtype /Form /BBox [0 0 1000 800]'),
+    ...contents.flatMap((content, index) => [
+      `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 1000 800] /Resources << /XObject << /X 3 0 R >> >> /Contents ${String(5 + index * 2)} 0 R >>`,
+      stream(content),
+    ]),
+  ]);
+}
+
 export function vectorPdf(): Uint8Array {
   const shapes = Array.from(
     { length: 256 },

@@ -24,8 +24,11 @@ const clients = [];
 const open = async (token) => {
   const c = await connect(token);
   clients.push(c);
-  return (name, args = {}, error = false) =>
+  const use = (name, args = {}, error = false) =>
     call(c, name, { projectId, ...args }, error);
+  use.raw = (name, args) =>
+    c.callTool({ name, arguments: { projectId, ...args } });
+  return use;
 };
 const task = (i) => ({
   takeoffId: 'main',
@@ -286,6 +289,66 @@ try {
     Date.now() - start,
     'ms including approval and replay.',
   );
+
+  // The same workers now wait for the next batch instead of asking again.
+  const hold = (worker) => ({
+    ...next(worker),
+    waitSeconds: 30,
+  });
+  for (const wrong of [
+    { ...hold('Crew 0'), waitSeconds: 51 },
+    {
+      ...hold('Crew 0'),
+      report: report({ workId: uuid(), attempt: 1 }, 'ready'),
+    },
+  ]) {
+    const refused = await workers[0].raw('work_next', wrong);
+    assert.equal(refused.isError, true);
+  }
+  let finished = 0;
+  const sleeping = workers.map(async (client, i) => {
+    const input = hold('Crew ' + i);
+    const wake = await client('work_next', input);
+    assert.equal(wake.waiting, true);
+    assert.equal(wake.assignment, null);
+    finished++;
+    // The identical call now claims what woke it.
+    const reply = await client('work_next', input);
+    return { ...reply.assignment, input, reply };
+  });
+  await delay(1000);
+  assert.equal(finished, 0);
+  const more = (from, n) =>
+    run('work_start', {
+      queue,
+      operationId: uuid(),
+      agents: Array.from({ length: n }, (_, i) => task(from + i)),
+    });
+  const { work: two } = await more(30, 2);
+  await delay(1500);
+  assert.equal(finished, 2);
+  const { work: four } = await more(32, 4);
+  const claims = await Promise.all(sleeping);
+  assert.deepEqual(
+    claims.map((c) => c.workId).sort(),
+    [...two, ...four].map((w) => w.workId).sort(),
+  );
+  for (const { input, reply } of claims)
+    assert.deepEqual(await run('work_next', input), reply);
+  // A message ends the wait and is announced after the reply.
+  const listening = workers[0].raw('work_next', hold('Listener'));
+  await delay(500);
+  await owner.api(base + '/messages', 'POST', {
+    id: 1,
+    text: 'Stop there.',
+    operationId: uuid(),
+  });
+  const [heard, notice] = (await listening).content.map((c) =>
+    JSON.parse(c.text),
+  );
+  assert.equal(heard.assignment, null);
+  assert.equal(notice.wingman.latestUserMessageId, 1);
+  console.log('Six waiting workers each woke once for six later tasks.');
 } finally {
   await Promise.all(clients.map((c) => c.close()));
   await owner.revoke(key.credential);

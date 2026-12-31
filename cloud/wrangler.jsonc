@@ -10,6 +10,8 @@
     "SOURCE_REUSE": "verified",
     "WORKSPACE_STORAGE": "pinned",
   },
+  // A draft trusts a project only if the same deployed version checked it.
+  "version_metadata": { "binding": "RELEASE" },
   "preview_urls": false,
   // Erase projects that have been in the trash for 14 days.
   "triggers": { "crons": ["17 * * * *"] },

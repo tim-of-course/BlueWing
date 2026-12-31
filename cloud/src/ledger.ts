@@ -12,7 +12,8 @@ import {
   type DeltaVersion,
   type WireChange,
 } from '../../src/cloud/ownership-delta';
-import { commandRegistry } from '../../src/core/commands';
+import { freeze } from '../../src/core/calculation-state';
+import { commandRegistry, validateProject } from '../../src/core/commands';
 import {
   packRevision,
   unpackRevision,
@@ -25,10 +26,17 @@ import {
   ownedProject,
   ProjectConflictError,
   ProjectSession,
+  stepProject,
+  trustedProject,
   type RevisionChange,
 } from '../../src/core/session';
 import type { Project, CommandCall } from '../../src/core/types';
-import type { ModelReference, ModelUpdate } from '../../src/cloud/jobs';
+import type {
+  ModelReference,
+  ModelSteps,
+  ModelUpdate,
+  NamedModel,
+} from '../../src/cloud/jobs';
 import type { Edit, EditResult, ProjectSync } from '../../src/cloud/protocol';
 import {
   fields,
@@ -41,6 +49,7 @@ import {
   requireThat,
   requireWrite,
   str,
+  uid,
   type Actor,
 } from './common';
 
@@ -104,6 +113,10 @@ const chunk = 400_000;
 const checkpointInterval = 64;
 const historyLength = 50;
 const historyBudget = 4_000_000;
+/** Saved edits an estimate can step over, and their characters. It can always
+ * step over the latest one. */
+const namedStates = 16;
+const stepLength = 64_000;
 /** The project server has room for one far larger edit, such as a merge. */
 const largeOperation = 24_000_000;
 /** The parts of Durable Object storage a ledger uses. The project server gives
@@ -167,6 +180,13 @@ function read(kv: KeyValues, key: string): unknown {
 }
 const lineKey = (key: string, index: number) => `${key}:line:${String(index)}`;
 const snapshotKey = (revision: number) => 'snapshot:' + String(revision);
+/** Notices damaged rows. This is not protection against a chosen text. */
+function checksum(text: string) {
+  let sum = 0x811c9dc5;
+  for (let i = 0; i < text.length; i++)
+    sum = Math.imul(sum ^ text.charCodeAt(i), 0x01000193);
+  return `${String(text.length)}:${String(sum)}`;
+}
 
 interface Receipt {
   digest: string;
@@ -241,6 +261,15 @@ export function verifyEdit(edit: Edit, agent: boolean) {
   }
 }
 
+/** Undo and redo belong to whoever made the change on top of each stack. */
+export const ownHistory = (
+  { undo, redo }: ProjectSync['history'],
+  member: string,
+): ProjectSync['history'] => ({
+  undo: undo.at(-1)?.origin === member ? undo : [],
+  redo: redo.at(-1)?.origin === member ? redo : [],
+});
+
 /** Keep only pages the project lacks and place them after its sheets. An agent
  * can therefore never replace a sheet or clear its scale. */
 function newSheets(edit: Edit, sheets: Project['sheets'], revision: number) {
@@ -268,6 +297,11 @@ function newSheets(edit: Edit, sheets: Project['sheets'], revision: number) {
 
 const own = (project: Project) =>
   new ProjectSession(project, undefined, undefined, ownedProject);
+/** The base was checked, so check only what the draft's saved edits changed. */
+function checkedDraft(project: Project, base: Project) {
+  validateProject(project, false, base);
+  return new ProjectSession(project, undefined, undefined, trustedProject);
+}
 
 /** Rows the project server produced for one accepted edit. */
 export type Rows = [key: string, value: unknown][];
@@ -287,8 +321,13 @@ export class Ledger {
   readonly kv: KeyValues;
   private active: ProjectSession | undefined;
   // Only a draft may borrow revision zero. Its parent journal is immutable.
-  // Retain the base as text between reads, without a second live object graph.
-  private pinned?: { revision: number; text: string };
+  // Its text is dropped once draftBase holds the parsed copy.
+  private pinned?: {
+    revision: number;
+    length: number;
+    checked: boolean;
+    text?: string;
+  };
   private exported:
     | { revision: number; text: string }
     | { revision: number; project: Project }
@@ -301,6 +340,8 @@ export class Ledger {
   /** The name at the latest commit, without loading the project to read it. */
   projectName = '';
   private tail = Promise.resolve();
+  /** Actions queued so far, to tell whether two were queued back to back. */
+  turns = 0;
   constructor(
     readonly storage: Storage,
     private readonly compact: boolean,
@@ -311,6 +352,7 @@ export class Ledger {
   }
   // Serialize only this head's decisions. No render or client lease may run here.
   run<T>(action: () => Promise<T> | T): Promise<Outcome<T>> {
+    this.turns++;
     const pending = this.tail.then(() => attempt(action));
     this.tail = pending.then((outcome) => {
       if (
@@ -363,36 +405,74 @@ export class Ledger {
         project && !this.active ? { revision, project } : undefined;
     return text;
   }
-  // The last estimate sent whole to the renderer, on this open session.
-  private sent?: {
-    session: ProjectSession;
-    revision: number;
-    takeoffId: string;
-    model?: string;
-  };
-  sentEstimate(revision: number, takeoffId: string) {
-    this.sent = { session: this.session, revision, takeoffId };
+  /** Whether this release has fully checked exactly this exported text. The
+   * saved mark survives sleep. Another release or any damage misses it, and
+   * the draft then checks the whole project itself. */
+  checkedBase(revision: number, text: string, release?: string) {
+    if (!release) return false;
+    const key = 'checked:' + String(revision);
+    const saved = this.kv.get<string>(key);
+    const open =
+      revision === this.active?.observation.expectedRevision
+        ? this.active
+        : undefined;
+    if (!open && !saved?.startsWith(release + ':')) return false;
+    const mark = release + ':' + checksum(text);
+    if (saved === mark) return true;
+    if (text !== open?.serializeProject()) return false;
+    this.kv.put(key, mark);
+    return true;
   }
-  /** Match Pool.run in the renderer. A difference is only ever a miss. */
-  async estimateModel(revision: number, takeoffId: string) {
-    const { sent } = this;
-    if (
-      sent?.session !== this.session ||
-      sent.revision !== revision ||
-      sent.takeoffId !== takeoffId
-    )
-      return;
-    if (sent.model === undefined) {
-      const text = this.session.serializeProject();
-      // Small projects are as quick to send again.
-      sent.model =
-        text.length < 200_000
-          ? ''
-          : await hash(JSON.stringify(takeoffId) + text);
+  /** Names of the latest accepted edits, saved with each one. A name is random,
+   * so an edit that was never saved cannot pass for a later one. */
+  private get names() {
+    return this.kv.get<NamedModel[]>('model-names') ?? [];
+  }
+  // Names of older revisions, and of a first one. Losing these is only a miss.
+  private issued = new Map<number, string>();
+  /** The renderer's name for one saved revision, without loading it. */
+  modelName(revision: number) {
+    const saved = this.names.find((state) => state.revision === revision);
+    if (saved) return saved.model;
+    const model = this.issued.get(revision) ?? uid();
+    if (this.issued.size >= 64) this.issued.clear();
+    this.issued.set(revision, model);
+    return model;
+  }
+  /** Name the head for the renderer, with the edits that lead to it. A draft
+   * can also start from the live revision it began with. */
+  modelSteps(live?: string): { model: string; from: ModelSteps } {
+    const revision = this.session.observation.expectedRevision;
+    const model = this.modelName(revision);
+    let after = 0;
+    let changes = live === undefined ? undefined : this.modelChanges(0, 2);
+    const base = changes && live;
+    if (!changes) {
+      let count = 0;
+      let length = 0;
+      for (const size of this.sizes.slice(-namedStates).reverse()) {
+        length += size;
+        if (count && length > stepLength) break;
+        count++;
+      }
+      after = revision - count;
+      changes = this.modelChanges(after, 2) ?? [];
     }
-    return sent.model;
+    const held = [
+      ...this.names,
+      ...Array.from(this.issued, ([revision, model]) => ({ model, revision })),
+    ]
+      .filter((state) => state.revision >= after && state.revision < revision)
+      .sort((a, b) => b.revision - a.revision);
+    if (base) held.push({ model: base, revision: 0 });
+    return { model, from: { revision, held, changes } };
   }
-  seedWorkspace(base: Project | string, revision: number, link: boolean) {
+  seedWorkspace(
+    base: Project | string,
+    revision: number,
+    link: boolean,
+    checked = false,
+  ) {
     const fresh = this.revision === undefined;
     if (!link && fresh) {
       const project =
@@ -407,10 +487,8 @@ export class Ledger {
     );
     // The parent already stored the immutable revision with the assignment.
     // A read-only draft needs no local rows, even across evictions.
-    this.pinned = {
-      revision,
-      text: typeof base === 'string' ? base : JSON.stringify(base),
-    };
+    const text = typeof base === 'string' ? base : JSON.stringify(base);
+    this.pinned = { revision, length: text.length, checked, text };
   }
   initialize(project: Project) {
     if (this.revision !== undefined) return;
@@ -595,12 +673,13 @@ export class Ledger {
       return this.active.accepted as Project;
     if (revision === 0 && this.draftBase) return this.draftBase.project;
     const start = revision - (revision % checkpointInterval);
-    const base = start === 0 ? this.pinned : undefined;
-    const project = (
-      base
-        ? (JSON.parse(base.text) as unknown)
-        : read(this.kv, snapshotKey(start))
-    ) as Project;
+    const shared = start === 0 ? this.draftBase : undefined;
+    const base = start === 0 && !shared ? this.pinned : undefined;
+    let project =
+      shared?.project ??
+      ((base?.text === undefined
+        ? read(this.kv, snapshotKey(start))
+        : JSON.parse(base.text)) as Project);
     if (base) {
       requireThat(
         project.revision === base.revision,
@@ -614,10 +693,21 @@ export class Ledger {
         read(this.kv, 'edit:' + String(i)) as JournalChange,
         project.groups,
       );
-      applyChanges(project, edit.changes, edit.direction);
+      if (shared) project = stepProject(project, edit.changes, edit.direction);
+      else applyChanges(project, edit.changes, edit.direction);
       project.revision = i;
     }
     return project;
+  }
+  /** Parse a draft's base once and freeze it. The head steps from it, so both
+   * share every record that the draft did not change. */
+  private shareBase() {
+    const { pinned } = this;
+    if (!pinned || this.draftBase) return;
+    const project = this.snapshot(0);
+    freeze(project);
+    this.draftBase = { project, revision: pinned.revision };
+    delete pinned.text;
   }
   get session() {
     return this.active ?? this.load();
@@ -629,15 +719,21 @@ export class Ledger {
       500,
       'This project needs the project server',
     );
+    // A longer draft starts from its own saved copy instead.
+    const shared = revision < checkpointInterval;
+    if (shared) this.shareBase();
     const current =
       this.exported?.revision === revision && 'project' in this.exported
         ? this.exported.project
         : this.snapshot(revision);
-    const session = own(current);
+    const session =
+      shared && this.pinned?.checked && this.draftBase
+        ? checkedDraft(current, this.draftBase.project)
+        : own(current);
     const groups = { ...current.groups };
     this.sizeBound =
       !revision && this.pinned
-        ? this.pinned.text.length
+        ? this.pinned.length
         : projectLength(session.accepted);
     this.sizes = history.sizes;
     session.restoreHistory(
@@ -675,11 +771,12 @@ export class Ledger {
     after: number,
     compact: DeltaVersion = false,
   ): ProjectSync {
+    const { history, ...sync } = this.syncAll(after, compact);
+    return { ...sync, history: ownHistory(history, actor.id) };
+  }
+  /** One sync for several readers. Give each member only `ownHistory`. */
+  syncAll(after: number, compact: DeltaVersion = false): ProjectSync {
     const revision = this.head;
-    const own = ({ undo, redo }: ProjectSession['history']) => ({
-      undo: undo.at(-1)?.origin === actor.id ? undo : [],
-      redo: redo.at(-1)?.origin === actor.id ? redo : [],
-    });
     const count = revision - after;
     const stored =
       !this.active && after >= 0 && count >= 0 && count <= historyLength
@@ -696,32 +793,28 @@ export class Ledger {
         return {
           revision,
           changes: this.pack(recent, compact),
-          history: own(
-            historyStacks(
-              stored.entries.map((stored) => {
-                const { action, changes } = journalEntry(stored);
-                const { label, origin } = changes;
-                return { action, changes: { label, origin } };
-              }),
-            ),
+          history: historyStacks(
+            stored.entries.map((stored) => {
+              const { action, changes } = journalEntry(stored);
+              const { label, origin } = changes;
+              return { action, changes: { label, origin } };
+            }),
           ),
         };
     }
     if (this.isLarge())
       return {
         revision,
-        history: own(
-          historyStacks(
-            this.retained(revision).entries.map((entry) => {
-              const { action, changes } = journalEntry(entry);
-              const { label, origin } = changes;
-              return { action, changes: { label, origin } };
-            }),
-          ),
+        history: historyStacks(
+          this.retained(revision).entries.map((entry) => {
+            const { action, changes } = journalEntry(entry);
+            const { label, origin } = changes;
+            return { action, changes: { label, origin } };
+          }),
         ),
       };
     const session = this.active ?? this.load(stored);
-    const history = own(session.history);
+    const { history } = session;
     return after < 0 || after > revision || revision - after > this.sizes.length
       ? { revision, snapshot: session.accepted, history }
       : { revision, changes: this.changes(after, compact), history };
@@ -875,6 +968,11 @@ export class Ledger {
         const from = this.pinned ?? this.draftBase;
         if (saved === 0 && from) this.kv.put('baseRevision', from.revision);
         this.kv.put('revision', revision);
+        if (!this.server)
+          this.kv.put('model-names', [
+            ...this.names.slice(1 - namedStates),
+            { revision, model: uid() },
+          ]);
       }
       save(this.kv, op.key, { digest: op.digest, value }, 1_500_000);
       extra?.();

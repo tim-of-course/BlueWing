@@ -65,6 +65,24 @@ try {
     if (!profile) continue;
     assert.ok(compare[profile].characters < compare.full.characters * 0.6);
     const names = list.map((t) => t.name);
+    if (profile === 'trace') {
+      // The instructions lead to one call per region. Every tool they and
+      // the claim name must be in this view.
+      const text = primary.getInstructions();
+      for (const word of ['work_next finish', 'inspect', 'In parallel'])
+        assert.ok(text.includes(word), word);
+      const pull = list.find((t) => t.name === 'work_next');
+      for (const [tool] of (text + pull.description).matchAll(
+        /\b(?:work|sheet|command|project)_[a-z]+/g,
+      ))
+        assert.ok(names.includes(tool), tool);
+      const save = list.find((t) => t.name === 'work_edit').inputSchema;
+      for (const { commands } of [
+        pull.inputSchema.properties.report.properties,
+        save.properties,
+      ])
+        assert.match(commands.description, /new record IDs with workId/);
+    }
     assert.ok(!names.includes('project_edit'));
     assert.equal(names.includes('work_edit'), profile === 'trace');
     assert.equal(names.includes('work_submit'), profile === 'lead');
@@ -96,6 +114,19 @@ try {
   const tracer = await as(full, 'trace', helper.endpoint);
   const initial = await call(planner, 'estimate', { name: 'coverage' });
   assert.equal(initial.modelSync, 'snapshot');
+  // A deferred schema is one named call away, directly and through a helper.
+  for (const agent of [tracer, await as(full)]) {
+    const [guide] = await call(agent, 'command_guide', {
+      names: ['assignment.put'],
+    });
+    const { description } = guide.schema.properties.wallOverrides;
+    const [tree] = await call(
+      agent,
+      'command_guide',
+      JSON.parse(description.split('command_guide ')[1]),
+    );
+    assert.ok(tree.schema.properties.studSpacing);
+  }
   const queue = 'Bound project';
   const { work } = await call(planner, 'work_start', {
     operationId: uuid(),
