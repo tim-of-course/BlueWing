@@ -19,7 +19,7 @@ const crops: [number, number][] = [
   [4096, 2731],
 ];
 
-test('zoomed JPEG crops get full detail up to 30 × 42 inches at 600 dpi', () => {
+void test('zoomed JPEG crops get full detail up to 30 × 42 inches at 600 dpi', () => {
   for (const size of [
     [7200, 4800],
     [10800, 7200],
@@ -31,7 +31,7 @@ test('zoomed JPEG crops get full detail up to 30 × 42 inches at 600 dpi', () =>
     }
 });
 
-test('added rows and JPEG 2000 decodes stay within the limit, and no scan gets less detail', () => {
+void test('added rows and JPEG 2000 decodes stay within the limit, and no scan gets less detail', () => {
   for (const jpeg of [true, false])
     for (const size of [
       [7200, 4800],
@@ -48,9 +48,7 @@ test('added rows and JPEG 2000 decodes stay within the limit, and no scan gets l
               width,
               height,
             );
-            assert
-              .equal((rows - height) * width * 4)
-              .toBeLessThanOrEqual(160e6);
+            assert.ok((rows - height) * width * 4 <= 160e6);
             const most = jpeg ? 3 : 32;
             const before = halvings(size, width, height, most);
             const after = halvings(size, width, rows, most);
@@ -62,18 +60,18 @@ test('added rows and JPEG 2000 decodes stay within the limit, and no scan gets l
         }
 });
 
-test('a 200 dpi JPEG 2000 sheet gets full detail and a 300 dpi one half', () => {
+void test('a 200 dpi JPEG 2000 sheet gets full detail and a 300 dpi one half', () => {
   for (const [width, height] of crops.slice(0, 3)) {
     const small = [7200, 4800],
       large = [10800, 7200];
     const rows = (size: number[]) =>
       scanRows([scan(size, false)], width, height);
-    expect(halvings(small, width, rows(small)), 0);
+    assert.equal(halvings(small, width, rows(small)), 0);
     assert.equal(halvings(large, width, rows(large)), 1);
   }
 });
 
-test('crops without a scan that needs more keep their bitmap', () => {
+void test('crops without a scan that needs more keep their bitmap', () => {
   assert.equal(scanRows([], 1024, 683), 683);
   assert.equal(scanRows([scan([7200, 4800], true, 1 / 7)], 1029, 686), 686);
   assert.equal(scanRows([scan([7200, 4800], true)], 4096, 2731), 2731);
