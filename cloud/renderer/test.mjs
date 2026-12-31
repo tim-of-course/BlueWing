@@ -359,3 +359,66 @@ test('vector probe composes a nested form, object and display matrix, ignoring f
   const warm = await query(page, { x: 96, y: 159, width: 40, height: 2 });
   assert.deepEqual(warm.segments, hit.segments);
 });
+
+test('crops of a scan are the same from a used thread as from a new one', async (t) => {
+  const canvas = createCanvas(2400, 1600);
+  const ctx = canvas.getContext('2d');
+  ctx.fillStyle = '#fff';
+  ctx.fillRect(0, 0, 2400, 1600);
+  for (let i = 0; i < 300; i++) {
+    ctx.strokeStyle = `hsl(${i * 37}, 90%, 40%)`;
+    ctx.beginPath();
+    ctx.moveTo((i * 97) % 2400, 0);
+    ctx.lineTo((i * 61) % 2400, 1600);
+    ctx.stroke();
+  }
+  const jpeg = await canvas.encode('jpeg', 90);
+  const contents =
+    'q 600 0 0 400 0 0 cm /Scan Do Q q 200 0 0 100 300 200 cm /Scan Do Q\n';
+  const pdf = pdfFile([
+    '<< /Type /Catalog /Pages 2 0 R >>',
+    '<< /Type /Pages /Kids [3 0 R] /Count 1 >>',
+    '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 400] /Resources << /XObject << /Scan 5 0 R >> >> /Contents 4 0 R >>',
+    `<< /Length ${contents.length} >>\nstream\n${contents}endstream`,
+    `<< /Type /XObject /Subtype /Image /Width 2400 /Height 1600 /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter [/ASCIIHexDecode /DCTDecode] /Length ${jpeg.length * 2} >>\nstream\n${jpeg.toString('hex')}\nendstream`,
+  ]);
+  const thread = () => {
+    const worker = new Worker(new URL('./build/engine.mjs', import.meta.url));
+    t.after(() => worker.terminate());
+    return ([x, y, width, height, dimension]) =>
+      new Promise((resolve, reject) => {
+        const receive = (reply) => {
+          if (reply.range) {
+            const { begin, end } = reply.range;
+            provide(reply.range, pdf.subarray(begin, end));
+            return;
+          }
+          worker.off('message', receive);
+          if (reply.error) reject(new Error(reply.error));
+          else resolve(Buffer.from(reply.bytes));
+        };
+        worker.on('message', receive);
+        worker.postMessage({
+          task: {
+            kind: 'image',
+            mode: 'plan',
+            sheet: { ...sheet, width: 600, height: 400 },
+            bounds: { x, y, width, height },
+            dimension,
+          },
+          size: pdf.length,
+        });
+      });
+  };
+  // Large crops decode the scan in full and small ones at a reduced size.
+  const crops = [
+    [0, 0, 600, 400, 1250],
+    [250, 100, 300, 200, 300],
+    [250, 100, 300, 200, 900],
+    [100, 50, 60, 40, 300],
+  ];
+  const fresh = await Promise.all(crops.map((crop) => thread()(crop)));
+  const used = thread();
+  for (let i = 0; i < 8; i++)
+    assert.ok((await used(crops[i % 4])).equals(fresh[i % 4]), `crop ${i}`);
+});

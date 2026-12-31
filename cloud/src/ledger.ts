@@ -207,7 +207,13 @@ export function verifyEdit(edit: Edit, agent: boolean) {
       400,
       'Send only project edits here',
     );
-    if (agent)
+    if (edit.addSheets)
+      requireThat(
+        name === (child ? 'sheet.put' : 'batch'),
+        400,
+        'Send only new sheets here',
+      );
+    else if (agent)
       requireThat(
         !name.startsWith('history.') && name !== 'sheet.put',
         403,
@@ -218,7 +224,7 @@ export function verifyEdit(edit: Edit, agent: boolean) {
   if (edit.name === 'batch') {
     const { commands } = fields(edit.payload);
     const maximum =
-      !agent &&
+      (!agent || edit.addSheets) &&
       Array.isArray(commands) &&
       commands.every((call: unknown) => fields(call).name === 'sheet.put')
         ? 2000
@@ -233,6 +239,31 @@ export function verifyEdit(edit: Edit, agent: boolean) {
     for (const call of commands)
       check(fields(call) as unknown as CommandCall, true);
   }
+}
+
+/** Keep only pages the project lacks and place them after its sheets. An agent
+ * can therefore never replace a sheet or clear its scale. */
+function newSheets(edit: Edit, sheets: Project['sheets'], revision: number) {
+  const { commands } = edit.payload as {
+    commands: CommandCall[];
+  };
+  let order = Math.max(
+    -1,
+    ...Object.values(sheets).map((sheet) => sheet.order ?? sheet.pageIndex),
+  );
+  const known = new Set(Object.keys(sheets));
+  const added: CommandCall[] = [];
+  for (const { name, payload } of commands) {
+    const sheet = fields(payload);
+    // Save the checked ID, not the one sent, which may have spaces around it.
+    const sheetId = id(sheet.id);
+    if (known.has(sheetId)) continue;
+    known.add(sheetId);
+    added.push({ name, payload: { ...sheet, id: sheetId, order: ++order } });
+  }
+  return added.length
+    ? { ...edit, expectedRevision: revision, payload: { commands: added } }
+    : undefined;
 }
 
 const own = (project: Project) =>
@@ -864,6 +895,15 @@ export class Ledger {
     const prior = this.replay(op) as EditResult | undefined;
     if (prior) return { ...prior, replayed: true };
     const revision = this.head;
+    if (edit.addSheets) {
+      const added = newSheets(edit, this.session.accepted.sheets, revision);
+      if (!added)
+        return {
+          revision,
+          result: { data: null, changed: false, preview: false },
+        };
+      edit = added;
+    }
     if (actor.kind !== 'session')
       requireThat(
         edit.expectedRevision === revision,
