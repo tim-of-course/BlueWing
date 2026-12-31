@@ -129,9 +129,7 @@ class HostedSession extends ProjectSession {
       `projects/${projectId}?after=${String(this.stale ? -1 : expectedRevision)}`,
     );
   }
-  /** `shown` also applies under a draft begun while the reply was on its way,
-   * so an edit started just after showing the tab has the latest revision. */
-  refresh(onlyPending = false, shown = false) {
+  refresh(onlyPending = false) {
     if (onlyPending && !this.pending) return;
     this.pending = true;
     if (this.loading || this.closed || this.store.drafting()) return;
@@ -141,7 +139,7 @@ class HostedSession extends ProjectSession {
         while (this.pending && !this.closed && !this.store.drafting()) {
           this.pending = false;
           const data = await this.latest();
-          if (shown || !this.store.drafting()) this.apply(data);
+          if (!this.store.drafting()) this.apply(data);
           else this.pending = true;
         }
       } catch (reason) {
@@ -408,8 +406,7 @@ export class CloudStorage implements ProjectStorage {
       );
     if (document.visibilityState === 'visible') {
       this.offerModel();
-      if (this.ready) this.current?.refresh(false, true);
-      else this.connect();
+      this.online();
     }
   };
   private disconnect() {

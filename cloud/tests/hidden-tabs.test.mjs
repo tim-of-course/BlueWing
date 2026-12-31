@@ -5,7 +5,6 @@ import { agent, owner, rooms } from './rooms.mjs';
 import { room } from '../src/env.ts';
 import { unwrap } from '../src/ledger.ts';
 import { Application } from '../../src/app/application.ts';
-import { createLibrary } from '../../src/core/assemblies.ts';
 import { createProject } from '../../src/core/geometry.ts';
 import { CloudStorage } from '../../src/cloud/storage.ts';
 
@@ -276,35 +275,46 @@ test('an edit made before a shown tab catches up still saves', async () => {
   assert.ok(tab.app.session.project.geometries.mine);
 });
 
-test('a trace begun before a shown tab catches up is drawn on the latest revision', async () => {
+test('a trace begun before a shown tab catches up still joins its group', async () => {
   const tab = await start();
+  await tab.merges(1);
+  await tab.save('group.put', { id: 'g', name: 'G', geometryIds: ['m0'] });
+  await settle();
   await tab.view('hidden');
-  await tab.merges(2);
-  // The server refuses every edit from before a new assembly.
-  const recipe = { ...createLibrary().assemblies['steel-framing'], id: 'r' };
-  await tab.save('assembly.put', recipe);
+  await tab.save('geometry.put', trace('theirs'));
+  await tab.save('group.updateMembers', { id: 'g', add: ['theirs'] });
   let release;
   tab.hold = new Promise((resolve) => (release = resolve));
   await tab.view('visible');
+  // The canvas takes the revision at the first click and the group's members
+  // at the last, so the project must not change in between.
+  const expected = tab.app.observe();
   tab.app.draftPending = true;
   release();
   await settle();
-  assert.equal(tab.revision(), 3);
-  // Later edits wait for the draft, as ever.
-  await tab.merges(1);
-  await settle();
-  assert.equal(tab.revision(), 3);
+  const { geometryIds } = tab.app.session.project.groups.g;
   await tab.app.dispatch({
-    name: 'geometry.put',
-    payload: trace('begun'),
-    ...tab.app.observe(),
+    name: 'batch',
+    payload: {
+      commands: [
+        { name: 'geometry.put', payload: trace('mine') },
+        {
+          name: 'group.members',
+          payload: { id: 'g', geometryIds: [...geometryIds, 'mine'] },
+        },
+      ],
+    },
+    ...expected,
     takeoffId: 'main',
   });
   tab.app.draftPending = false;
   tab.store.catchUp();
   await settle();
   await tab.exact();
-  assert.ok(tab.app.session.project.geometries.begun);
+  assert.deepEqual(
+    new Set(tab.app.session.project.groups.g.geometryIds),
+    new Set(['m0', 'theirs', 'mine']),
+  );
 });
 
 test('an open draft is not disturbed by hiding and showing the tab', async () => {
