@@ -210,9 +210,9 @@ test('OAuth browser sign-in, denial, approval and PKCE token exchange', async ({
       .click();
     await expect(setup.getByLabel('URL')).toHaveValue(rpc);
     const approved = await authorize();
-    await page
-      .getByRole('combobox', { name: 'Access', exact: true })
-      .selectOption('draft');
+    const access = page.getByRole('combobox', { name: 'Access', exact: true });
+    await expect(access).toHaveValue('yes');
+    await access.selectOption('draft');
     await page.getByRole('checkbox').check();
     await submit('Allow', 302);
     await expect(page.getByText('Back in the test client')).toBeVisible();

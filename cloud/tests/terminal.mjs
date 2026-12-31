@@ -324,7 +324,9 @@ try {
   assert.equal(connected.access, 'edit');
   assert.equal(connected.allProjects, true);
   // One approval reaches a project that did not exist yet.
-  const created = await run(['call', 'project_create'], { name: 'Next job ' + uuid() });
+  const created = await run(['call', 'project_create'], {
+    name: 'Next job ' + uuid(),
+  });
   const next = created.result.projectId;
   assert.notEqual(next, projectId);
   const elsewhere = await run(['call', 'project_edit'], {
