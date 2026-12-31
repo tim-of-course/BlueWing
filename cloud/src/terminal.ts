@@ -113,13 +113,16 @@ export async function pairingApi(
     403,
     'Editing requires an editor account.',
   );
+  // A tab opened before connections covered every project offered only one.
+  const single = data.allProjects === true ? 0 : 1;
   // Atomically consume exactly the claim the editor saw. Check role, active
   // session, project and membership again in the issuing statement.
   const [issued] = await db.batch([
     db
       .prepare(
-        `INSERT INTO credentials(id,member_id,kind,digest,label,home_project_id,writable,expires,no_cloud_jobs,terminal)
-   SELECT t.id,t.member_id,'token',t.digest,'Terminal · '||t.device,t.project_id,
+        `INSERT INTO credentials(id,member_id,kind,digest,label,project_id,home_project_id,writable,expires,no_cloud_jobs,terminal)
+   SELECT t.id,t.member_id,'token',t.digest,'Terminal · '||t.device,
+   CASE WHEN ?=1 THEN t.project_id END,t.project_id,
    CASE WHEN ?=1 AND t.writable=2 THEN 1 ELSE t.writable END,
    unixepoch()+7776000,max(t.no_cloud_jobs,?),1
    FROM terminal_pairings t JOIN members m ON m.id=t.member_id
@@ -130,6 +133,7 @@ export async function pairingApi(
    AND (t.writable=0 OR m.role!='viewer')`,
       )
       .bind(
+        single,
         edit ? 1 : 0,
         data.noCloudJobs === true ? 1 : 0,
         key,

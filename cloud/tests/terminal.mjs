@@ -319,6 +319,7 @@ try {
     projectId,
     code: liveClaim.code,
     edit: true,
+    allProjects: true,
   });
   const connected = await run(['status']);
   assert.equal(connected.access, 'edit');
@@ -340,6 +341,15 @@ try {
     (await qa.api('/api/projects/' + next)).snapshot.name,
     'Second job',
   );
+  // Its workers edit any project, but only the lead adds projects or links.
+  const { connection: helper } = await run(['worker', '--connection', liveId]);
+  const listed = await run(['tools', '--connection', helper]);
+  assert.ok(listed.includes('project_edit'));
+  for (const name of ['project_create', 'plan_upload', 'project_import']) {
+    assert.ok(!listed.includes(name));
+    await run(['call', name, '--connection', helper], { name: 'Denied' }, true);
+  }
+  await run(['logout', '--connection', helper]);
   const write = await run(['call', 'project_edit'], {
     takeoffId: 'main',
     expectedRevision: 1,

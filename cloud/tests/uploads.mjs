@@ -88,19 +88,20 @@ const created = [];
 try {
   const { id: projectId } = await qa.create('Uploads ' + uuid().slice(0, 8));
   created.push(projectId);
-  const pair = async (edit) => {
+  const pair = async (edit, from = projectId, allProjects = true) => {
     const { invitation } = await qa.api(
       '/api/pairings',
       'POST',
-      { projectId },
+      { projectId: from },
       201,
     );
     credentials.push(invitation);
     const { code } = await run(['connect', origin + '/pair/' + invitation]);
     await qa.api('/api/pairings/' + invitation, 'POST', {
-      projectId,
+      projectId: from,
       code,
       edit,
+      allProjects,
     });
     return invitation;
   };
@@ -215,6 +216,23 @@ try {
   assert.equal((await sheets(made.projectId)).length, 2);
   assert.equal((await sheets()).length, 5);
   await run(on(lead, 'upload', plan, '--project', uuid()), true);
+
+  // A tab opened before this offered only its own project.
+  const tab = await run(on(await pair(true, projectId, false), 'status'));
+  assert.deepEqual([tab.projectId, tab.allProjects], [projectId, false]);
+
+  // Trashing the project a terminal was set up in leaves it the others.
+  const { id: gone } = await qa.create('Trashed ' + uuid().slice(0, 8));
+  const stray = await pair(true, gone);
+  await qa.api('/api/projects/' + gone + '/trash', 'POST');
+  const adrift = await run(on(stray, 'status'));
+  assert.deepEqual([adrift.projectId, adrift.allProjects], [null, true]);
+  assert.match((await run(on(stray, 'upload', plan), true)).error, /is gone/);
+  const elsewhere = on(stray, 'upload', plan, '--project', made.projectId);
+  assert.equal((await run(elsewhere)).uploaded[0].alreadyInProject, true);
+  const fresh = await run(on(stray, 'create', 'Fresh ' + uuid().slice(0, 8)));
+  created.push(fresh.projectId);
+  await run(on(stray, 'worker'));
 
   // A connection to one project, which older CLIs still request, stays on it
   // and gets a separate connection for each project it starts.

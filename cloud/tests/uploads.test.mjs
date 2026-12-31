@@ -43,11 +43,15 @@ const ticket = ({ run }) => /bwu_[\w-]{43}/.exec(run)[0];
 test('only a live, editing connection to every project gets an upload link', async () => {
   const { env, db, connection } = setup();
   const now = Math.floor(Date.now() / 1000);
+  connection('boss', 1);
+  const worker = connection('worker', 1);
+  db.exec("UPDATE credentials SET parent_id='boss' WHERE id='worker'");
   for (const actor of [
     connection('read', 0),
     connection('propose', 2),
     connection('bound', 1, 'live'),
     connection('expired', 1, null, now - 1),
+    worker,
   ])
     await assert.rejects(issueUpload(env, actor, origin, 'live'), /ended/);
   const lead = connection('lead', 1, null, now + 600);
@@ -56,6 +60,7 @@ test('only a live, editing connection to every project gets an upload link', asy
     issued.run,
     /^node bluewing-upload\.mjs https:\/\/bluewing\.test\/upload\/live\/bwu_/,
   );
+  assert.equal(Date.parse(issued.expiresAt) / 1000, now + 600);
   const row = db.query("SELECT * FROM credentials WHERE label='Upload'").get();
   assert.equal(row.expires, now + 600, 'It ends with its connection');
   assert.ok(!JSON.stringify(row).includes(ticket(issued)));

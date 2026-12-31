@@ -23,7 +23,7 @@ Bluewing cannot wake an idle AI. If a chat ends, reopen the AI and ask it to use
 
 One connection covers every project in your organization, including new ones. Commands use the project you connected from. Pass `projectId` from `project_list` to use another. Wingman messages stay with their project.
 
-With live edits allowed, your AI can also:
+With live edits allowed, your AI can also do the following. Workers cannot create projects or issue upload links, but they can use `upload`.
 
 - Start a job with `project_create`. A name already used by an open project is refused.
 - Add PDF plans with `plan_upload`. Each page becomes a sheet after the current ones.
@@ -83,7 +83,7 @@ bluewing-cloud create "5072 Dutch Bros Coffee New Build"
 bluewing-cloud upload "Architectural.pdf" --project PROJECT_ID
 ```
 
-`upload` adds every page of each PDF as a sheet after the ones already in the project you connected from, or the one you pass with `--project`, in the order you list the files. It reads page sizes and labels on your computer with the editor's PDF reader, a 5 MB module it downloads from your Bluewing site for that run. It uses no render allowance. A PDF can be up to 768 MB and 2,000 pages, and counts toward the organization's storage. If an upload is interrupted, run it again with the same file. It sends the file again if needed and never adds a page twice. A file with another name or changed contents is a new drawing. An agent cannot replace an existing sheet or its scale this way, and pausing agents stops uploads and new projects.
+`upload` adds every page of each PDF as a sheet after the ones already in the project you connected from, or the one you pass with `--project`, in the order you list the files. It reads page sizes and labels on your computer with the editor's PDF reader, a 5 MB module it downloads from your Bluewing site for that run. It uses no render allowance. A PDF can be up to 768 MB and 2,000 pages, and counts toward the organization's storage. If an upload is interrupted, run it again with the same file. It sends the file again if needed and never adds a page twice. A file with another name or changed contents is a new drawing. An agent cannot replace an existing sheet or its scale this way, and pausing agents on a project stops uploads to it. It also stops `create` from a terminal set up in that project.
 
 `create` starts a project in the same organization and returns its `projectId`. Workers cannot create projects. A name already used by an open project is refused. A connection limited to one project instead saves a **separate connection** for the new one, with the same member, compute restriction and expiry. Use the returned `connection` with `--connection`. It is revoked separately, so revoking the first connection does not end it.
 

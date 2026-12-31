@@ -588,6 +588,7 @@ function TerminalSetup(props: {
           ? {
               code: claim()?.code,
               projectId: props.projectId,
+              allProjects: true,
               edit: !props.viewer && edit(),
               noCloudJobs: offline(),
             }

@@ -16,6 +16,7 @@ import {
   bytes,
   canWrite,
   failure,
+  id,
   Problem,
   requireThat,
   str,
@@ -142,6 +143,9 @@ async function authorize(env: Env, req: Request) {
   const approved = await oauth.approveConsent(req, handle);
   const auth = approved.request;
   const details = await oauth.describeConsent(auth);
+  // A page opened before connections covered every project can still name one.
+  const project = form.get('projectId') ?? '*';
+  requireThat(typeof project === 'string', 400, 'Select a project');
   const writable = form.get('write') === 'yes' && canWrite(actor);
   const label = details.clientName.slice(0, 96) + ' · ' + details.redirectHost;
   const { credential } = await issueAccess(
@@ -149,7 +153,7 @@ async function authorize(env: Env, req: Request) {
     actor,
     'grant',
     label,
-    null,
+    project === '*' ? null : id(project),
     writable,
     false,
     form.get('write') === 'draft',

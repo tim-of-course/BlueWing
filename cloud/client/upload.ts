@@ -83,9 +83,9 @@ async function addPlan(path: string, projectId: string, token: string) {
     );
     let pages;
     try {
-      if (document.numPages > maxPages)
+      if (document.numPages < 1 || document.numPages > maxPages)
         throw new Error(
-          `This PDF has ${String(document.numPages)} pages. Split it into files of up to ${String(maxPages)}.`,
+          `This PDF has ${String(document.numPages)} pages. Use files of 1 to ${String(maxPages)}.`,
         );
       map?.pages();
       pages = await document.import(id, name, idle);

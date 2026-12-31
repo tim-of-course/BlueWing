@@ -124,7 +124,8 @@ const consent = await req(
       member,
       decision: 'approve',
       write: draft ? 'draft' : 'yes',
-      ...(draft ? { noCloudJobs: 'yes' } : {}),
+      // A consent page from before connections covered every project.
+      ...(draft ? { noCloudJobs: 'yes', projectId: project.id } : {}),
     }),
   },
   302,
@@ -165,7 +166,8 @@ assert.deepEqual(
 );
 const visible = await call(client, 'project_list');
 assert.ok(visible.projects.some((p) => p.id === project.id));
-const { projects: all } = await user.api(path);
+const { projects } = await user.api(path);
+const all = draft ? [project] : projects;
 assert.equal(visible.projects.length, Math.min(50, all.length));
 assert.equal(visible.next, all.length > 50 ? 50 : null);
 assert.equal(visible.canEdit, !draft);

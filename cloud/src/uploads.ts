@@ -23,25 +23,25 @@ export async function issueUpload(
   projectId?: string,
 ) {
   const token = secret('bwu_');
-  const expires = now() + 3600;
   const issued = await env.DIRECTORY.prepare(
     `INSERT INTO credentials(id,member_id,kind,digest,label,project_id,writable,expires,parent_id)
      SELECT ?,member_id,'token',?,'Upload',?,1,min(expires,?),id FROM credentials
-     WHERE id=? AND member_id=? AND writable=1 AND project_id IS NULL AND expires>unixepoch()
-     AND (SELECT count(*) FROM credentials WHERE parent_id=? AND expires>unixepoch())<64`,
+     WHERE id=? AND member_id=? AND writable=1 AND project_id IS NULL AND parent_id IS NULL AND expires>unixepoch()
+     AND (SELECT count(*) FROM credentials WHERE parent_id=? AND expires>unixepoch())<64
+     RETURNING expires`,
   )
     .bind(
       uid(),
       await hash(token),
       projectId ?? null,
-      expires,
+      now() + 3600,
       actor.key,
       actor.id,
       actor.key,
     )
-    .run();
+    .first<{ expires: number }>();
   requireThat(
-    issued.meta.changes === 1,
+    issued,
     409,
     'This connection ended, or has too many open upload links. Reuse a recent link.',
   );
@@ -49,7 +49,7 @@ export async function issueUpload(
   return {
     download: origin + '/bluewing-upload.mjs',
     run: `node bluewing-upload.mjs ${link.join('/')} ${projectId ? '"plans.pdf"' : '"job.bluewing"'}`,
-    expiresAt: new Date(expires * 1000).toISOString(),
+    expiresAt: new Date(issued.expires * 1000).toISOString(),
     instructions:
       'Download the uploader, then run it on the computer that has the files with Node.js 22.13 or later. Pass more files as extra arguments. Keep the link private.',
     withoutTerminal: projectId

@@ -398,6 +398,14 @@ async function upload(config, files, chosen) {
     access.access === 'edit',
     'Uploading needs live edit access. Ask the user to reconnect with live edits allowed.',
   );
+  check(
+    chosen || access.projectId,
+    'The project this computer was set up in is gone. Pass --project ID.',
+  );
+  check(
+    !chosen || access.allProjects || chosen === access.projectId,
+    'This connection reaches one project. Ask the user to connect again.',
+  );
   const { readPdf } = await pdfReader(config);
   const uploaded = [];
   try {

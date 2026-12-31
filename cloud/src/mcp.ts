@@ -170,7 +170,7 @@ function createServer(
           ? 'This connection selects one project. You can omit projectId.'
           : 'Select a project with project_list and pass its projectId.',
         'Before takeoff or estimating work, call skill_read. Follow the skills it returns. This organization’s owners wrote them.',
-        ...(canWrite(actor) && !actor.projectId && !view
+        ...(canWrite(actor) && !actor.projectId && !actor.parentId && !view
           ? [
               'To start a new job use project_create, then plan_upload for its PDFs. Use project_import for a .bluewing file.',
             ]
@@ -649,8 +649,8 @@ function createServer(
       });
     },
   );
-  // A connection limited to one project cannot add others.
-  if (!actor.projectId) {
+  // A connection limited to one project cannot add others, nor can a worker.
+  if (!actor.projectId && !actor.parentId) {
     tool(
       'project_create',
       'Create an empty project for a new job. Then add its plans with plan_upload. Retry with the same operationId.',
