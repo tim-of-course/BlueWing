@@ -468,6 +468,19 @@ for (const action of ['release', 'clear'] as const) {
   });
 }
 
+test('a line lookup reads strokes in the browser worker', async ({ page }) => {
+  const errors = await captureErrors(page);
+  await page.goto('/tests/browser/pdf-rendering-harness.html');
+  // Longest first.
+  expect(await page.evaluate(() => window.pdfRendering.lines())).toEqual([
+    [110, 730, 10, 780],
+    [10, 780, 110, 780],
+    [110, 780, 110, 730],
+    [100, 750, 140, 740],
+  ]);
+  expect(errors).toEqual([]);
+});
+
 test('title-block extraction returns independent results and remains usable after errors, release and clear', async ({
   page,
 }) => {
