@@ -47,6 +47,21 @@ const condition = (id: string, ownerWallId?: string) => ({
   count: 2,
   ...(ownerWallId ? { ownerWallId } : {}),
 });
+const header = {
+  id: 'h',
+  name: 'Header',
+  components: [
+    {
+      id: 'c',
+      role: 'Track',
+      member: { materialId: 'track', width: 1, depth: 1 },
+      startExtension: 0,
+      endExtension: 0,
+      verticalOffset: 0,
+      faceOffset: 0,
+    },
+  ],
+};
 const opening = (id: string, wallId: string, slot: number): Opening => ({
   id,
   wallId,
@@ -56,6 +71,31 @@ const opening = (id: string, wallId: string, slot: number): Opening => ({
   height: 7,
   jambCount: 1,
 });
+
+/** Settings on every third assignment that the whole check reads elsewhere. */
+function settings(
+  recipe: Recipe,
+  trace: string,
+  context: boolean,
+  deduct: boolean,
+): Partial<Assignment> {
+  const level = context ? { levelId: 'l' } : {};
+  const [input] = recipe.inputs;
+  const [output] = recipe.outputs;
+  return {
+    ...(deduct ? { direction: 'deduct' } : {}),
+    ...(recipe.wallTemplate ? { wallOverrides: level } : {}),
+    ...(recipe.ceilingTemplate ? { ceilingOverrides: level } : {}),
+    ...(recipe.materialTemplate ? { materialOverrides: level } : {}),
+    ...(input
+      ? {
+          inputs: { [input.name]: 7 },
+          geometryInputs: { [trace]: { [input.name]: 9 } },
+        }
+      : {}),
+    ...(output ? { allowances: { [output.id]: { wastePercent: 7 } } } : {}),
+  };
+}
 
 /** Small, but with everything that ties one record to another. */
 export function sample({ chance, int }: Random, groups = 7): Project {
@@ -85,6 +125,7 @@ export function sample({ chance, int }: Random, groups = 7): Project {
     const openings: Record<string, Opening> = {};
     const marks: Record<string, ReviewMark> = {};
     const walls: string[] = [];
+    const context = chance(0.8);
     for (let g = 0; g < groups; g++) {
       const key = `${id}-${String(g)}`;
       const recipe = recipes[g % recipes.length] as Recipe;
@@ -141,6 +182,9 @@ export function sample({ chance, int }: Random, groups = 7): Project {
         inputs: {},
         allowances: {},
         geometryDetails: details,
+        ...(int(3) === 0
+          ? settings(recipe, `${key}-t0`, context, id === 'co')
+          : {}),
       };
       owned.groups.push(`${key}-g`);
       owned.recipes.push(`${key}-r`);
@@ -151,11 +195,10 @@ export function sample({ chance, int }: Random, groups = 7): Project {
     owned.recipes.push(`${id}-spare`);
     for (const [i, wallId] of walls.entries()) {
       if (chance(0.6))
-        openings[`${id}-o${String(i)}`] = opening(
-          `${id}-o${String(i)}`,
-          wallId,
-          int(3),
-        );
+        openings[`${id}-o${String(i)}`] = {
+          ...opening(`${id}-o${String(i)}`, wallId, int(3)),
+          ...(chance(0.3) ? { headerId: 'h' } : {}),
+        };
       if (chance(0.4))
         marks[`${id}-m${String(i)}`] = {
           id: `${id}-m${String(i)}`,
@@ -177,10 +220,10 @@ export function sample({ chance, int }: Random, groups = 7): Project {
         status: 'needs-review',
         note: '',
       };
-    const construction = chance(0.8)
+    const construction = context
       ? {
           openings,
-          headers: {},
+          headers: { h: header },
           levels: { l: { id: 'l', name: 'L1', elevation: 0 } },
           placements: {},
         }

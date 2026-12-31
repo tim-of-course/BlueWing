@@ -27,7 +27,7 @@ import { command, random, sample } from './affected-model';
 
 // A draft and a review first try the records that an edit can affect. Other
 // sessions always check the whole project. Both must agree on every reply,
-// refusal, change, undo stack and project, in key order.
+// refusal, change, undo stack, estimate and project, in key order.
 const seeds = Number(process.env.AFFECTED_SEEDS ?? 4);
 const first = Number(process.env.AFFECTED_FIRST ?? 1);
 const steps = Number(process.env.AFFECTED_STEPS ?? 120);
@@ -164,6 +164,13 @@ for (let seed = first; seed < first + seeds; seed++)
         (s) => s.dispatchWithoutProject(request),
         `${at} ${JSON.stringify(calls).slice(0, 600)}`,
       );
+      // An estimate must not keep results from before a narrow edit.
+      if (chance(0.2))
+        await same(
+          target,
+          (s) => s.hasTakeoff(takeoffId) && s.calculationFor(takeoffId),
+          `${at} estimate`,
+        );
     }
     // Everything saved must also pass every check from the start.
     new ProjectSession(live.slices.project);
