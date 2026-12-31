@@ -158,16 +158,23 @@ export class ProjectRoom extends DurableObject<Env> {
     member: string;
     messages: boolean;
     messagesOnly?: boolean;
+    batch?: string | undefined;
     listening?: boolean;
     finish: (reason: string) => void;
   }>();
-  private wake(reason: string, member?: string) {
+  private wake(reason: string, member?: string, queue?: string) {
     for (const watcher of this.watchers)
       if (
         (!member || watcher.member === member) &&
         (!watcher.listening || reason === 'message' || reason === 'control') &&
         (reason !== 'message' || watcher.messages) &&
-        !(watcher.messagesOnly && ['revision', 'work'].includes(reason))
+        !(watcher.messagesOnly && ['revision', 'work'].includes(reason)) &&
+        // Only an approval from its own queue matters to a batch wait.
+        !(
+          watcher.batch !== undefined &&
+          reason === 'revision' &&
+          watcher.batch !== queue
+        )
       )
         watcher.finish(reason);
   }
@@ -520,9 +527,9 @@ export class ProjectRoom extends DurableObject<Env> {
       while (
         waitSeconds &&
         (messagesOnly ||
+          waitForBatch ||
           (this.ledger.revision === after &&
-            (waitForBatch ||
-              filter.afterWork === undefined ||
+            (filter.afterWork === undefined ||
               workCursor(this.ledger) === filter.afterWork))) &&
         !paused(this.ledger, actor) &&
         !unread(this.ledger, actor)
@@ -557,6 +564,7 @@ export class ProjectRoom extends DurableObject<Env> {
             member: actor.id,
             messages: !actor.parentId,
             messagesOnly,
+            batch: waitForBatch ? queue : undefined,
             finish: (event: string) => {
               clearTimeout(timeout);
               this.watchers.delete(watch);
@@ -648,8 +656,13 @@ export class ProjectRoom extends DurableObject<Env> {
       'Upload the PDF to this project before attaching its sheets',
     );
   }
-  private notify(actor: Actor, type: 'revision' | 'work', label: string) {
-    this.wake(type);
+  private notify(
+    actor: Actor,
+    type: 'revision' | 'work',
+    label: string,
+    queue?: string,
+  ) {
+    this.wake(type, undefined, queue);
     const revision = this.ledger.head;
     if (type === 'revision') {
       this.estimates.clear();
@@ -941,7 +954,12 @@ export class ProjectRoom extends DurableObject<Env> {
         'projectName' in accepted ? accepted : undefined,
       );
       if ('checkpoint' in accepted) this.checkpoint(accepted.checkpoint);
-      this.notify(actor, value.merged ? 'revision' : 'work', 'branch.merge');
+      this.notify(
+        actor,
+        value.merged ? 'revision' : 'work',
+        'branch.merge',
+        work.ticket?.queue,
+      );
       return value;
     });
   }
