@@ -773,6 +773,51 @@ export class ProjectRoom extends DurableObject<Env> {
       return active(this.ledger).filter((item) => item.owner === actor.id);
     });
   }
+  private claims?: {
+    key: string;
+    turn: number;
+    size: number;
+    started: boolean;
+    check?: Promise<void> | undefined;
+  };
+  /** Claims queued back to back with one credential share a write check. As for
+   * any other write, it starts when the first of them reaches the front of the
+   * queue. The rest then commit without waiting on the network, and nothing
+   * else in the queue comes between. A claim that arrives later needs another check.
+   * After a failed check, the next claim makes its own. */
+  private claimCheck(actor: Actor) {
+    const key = JSON.stringify([
+      actor.orgId,
+      actor.id,
+      actor.key,
+      actor.role,
+      actor.writable,
+      actor.draftOnly,
+    ]);
+    const turn = this.ledger.turns;
+    let claims = this.claims;
+    if (
+      !claims ||
+      claims.started ||
+      claims.key !== key ||
+      claims.turn !== turn ||
+      claims.size >= 32
+    )
+      claims = this.claims = { key, turn, size: 0, started: false };
+    const shared = claims;
+    shared.size++;
+    shared.turn = turn + 1;
+    return async () => {
+      shared.started = true;
+      shared.check ??= checkWriter(this.env, actor, this.projectId, 'draft');
+      try {
+        await shared.check;
+      } catch (error) {
+        shared.check = undefined;
+        throw error;
+      }
+    };
+  }
   next(
     actor: Actor,
     operationId: string,
@@ -781,9 +826,10 @@ export class ProjectRoom extends DurableObject<Env> {
     handoff?: string,
     finish?: { op: Operation; saved: Finished },
   ) {
+    const check = this.claimCheck(actor);
     return this.ledger.run(async () => {
       this.checkPause(actor);
-      await checkWriter(this.env, actor, this.projectId, 'draft');
+      await check();
       const op =
         finish?.op ?? (await operation(actor, operationId, { next: input }));
       const { value, changed } = pull(

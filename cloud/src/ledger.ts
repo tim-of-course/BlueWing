@@ -311,6 +311,8 @@ export class Ledger {
   /** The name at the latest commit, without loading the project to read it. */
   projectName = '';
   private tail = Promise.resolve();
+  /** Actions queued so far, to tell whether two were queued back to back. */
+  turns = 0;
   constructor(
     readonly storage: Storage,
     private readonly compact: boolean,
@@ -321,6 +323,7 @@ export class Ledger {
   }
   // Serialize only this head's decisions. No render or client lease may run here.
   run<T>(action: () => Promise<T> | T): Promise<Outcome<T>> {
+    this.turns++;
     const pending = this.tail.then(() => attempt(action));
     this.tail = pending.then((outcome) => {
       if (
