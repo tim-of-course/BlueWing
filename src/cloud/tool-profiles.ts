@@ -32,7 +32,7 @@ export const toolProfiles = {
     ],
   },
   lead: {
-    task: 'Coordinate a queue with work_start and activity. Use work_review before work_submit. Only publish reviewed changes when authorized.',
+    task: 'Coordinate a queue with work_start and activity. Review drafts with work_review, then pass each check to one parallel work_submit. Only publish reviewed changes when authorized.',
     tools: [
       ...shared,
       'activity',

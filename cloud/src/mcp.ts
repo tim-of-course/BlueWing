@@ -1324,7 +1324,7 @@ function createServer(
   }
   tool(
     'work_review',
-    'Check a workspace against live before committing. Returns conflicts, overlap warnings, liveRevision and changed IDs (default 40). Pass next as offset for more. With quantities true, offset and limit page through material changes using data.next instead. Pin expectedLiveRevision to page or submit. Does not merge.',
+    'Check a workspace against live before committing. Returns conflicts, overlap warnings, liveRevision, check and changed IDs (default 40). Pass next as offset for more. With quantities true, offset and limit page through material changes using data.next instead. Pin expectedLiveRevision to page. Pass check to work_submit. To approve many drafts, review them all in parallel, then submit every check in one call. Does not merge.',
     {
       ...project,
       ...placement,
@@ -1368,7 +1368,7 @@ function createServer(
   );
   tool(
     'work_submit',
-    'Submit work in order or use parallel for independent scopes. For queued work pass the ready ticket attempt. Each merge is atomic and independently retryable. Conflicts leave work open. Optional expectedLiveRevision pins one reviewed proposal. Set rejectDuplicates to stop on possible double counting.',
+    'Submit work in order or use parallel for independent scopes. For queued work pass the ready ticket attempt. Each merge is atomic and independently retryable. Conflicts leave work open. Pass check from work_review to merge only what was reviewed. It covers the draft and the live data it changes or depends on, but not unrelated live edits or other traces in a shared group, so purchase totals can differ from the preview. If the draft has warnings or changes a sheet, an existing assembly, a level or a project setting, any live edit stops its check, so submit it first. expectedLiveRevision requires that nothing changed in live. Set rejectDuplicates to stop on possible double counting.',
     {
       ...project,
       parallel: z.boolean().optional(),
@@ -1378,6 +1378,7 @@ function createServer(
             workId: key,
             expectedRevision: z.int().nonnegative(),
             operationId: key,
+            check: z.string().max(128).optional(),
             expectedLiveRevision: z.int().nonnegative().optional(),
             rejectDuplicates: z.boolean().optional(),
             attempt: z.int().positive().optional(),
@@ -1393,15 +1394,19 @@ function createServer(
         // Never turn its siblings' committed revisions into a batch error.
         const outcome = await attempt(async () => {
           const { head, address } = objects({ ...args, workId: s.workId });
+          const revision =
+            s.expectedLiveRevision === undefined
+              ? undefined
+              : integer(s.expectedLiveRevision, 'expectedLiveRevision');
           return unwrap(
             await head.submit(
               actor,
               address,
               id(s.operationId),
               integer(s.expectedRevision, 'expectedRevision'),
-              s.expectedLiveRevision === undefined
-                ? undefined
-                : integer(s.expectedLiveRevision, 'expectedLiveRevision'),
+              s.check === undefined
+                ? revision
+                : { check: s.check as string, revision },
               s.rejectDuplicates as boolean | undefined,
               s.attempt as number | undefined,
             ),

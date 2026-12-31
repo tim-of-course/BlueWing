@@ -73,6 +73,7 @@ import {
   requireWork,
   type Address,
   type Quantities,
+  type Reviewed,
   type Submission,
   type Submitted,
   type Work,
@@ -1491,7 +1492,7 @@ export class WorkRoom extends DurableObject<Env> {
     address: Address,
     operationId: string,
     expectedRevision: number,
-    expectedLiveRevision?: number,
+    expectedLiveRevision?: Reviewed,
     rejectDuplicates?: boolean,
     assignment?: number,
   ) {

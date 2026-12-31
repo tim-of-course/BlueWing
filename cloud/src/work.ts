@@ -24,6 +24,7 @@ import {
 import { command, type Ledger, type Operation, type Accepted } from './ledger';
 import type { Ticket } from './queue';
 import { referencedTargets, dependencySignature } from './dependencies';
+import { reviewCheck } from './review-check';
 
 export interface Work {
   id: string;
@@ -44,11 +45,16 @@ export interface Address {
   projectId: string;
   workId: string;
 }
+/** What a submission was reviewed against: an exact live revision, the check
+ * that work_review returned, or both. The check shares this field so a server
+ * that predates it finds no matching revision and refuses to merge. */
+export type Reviewed =
+  number | { check: string; revision?: number | undefined };
 export interface Submission {
   address: Address;
   operationId: string;
   revision: number;
-  expectedLiveRevision?: number;
+  expectedLiveRevision?: Reviewed;
   rejectDuplicates?: boolean;
   patch: Changes;
   dependencies: {
@@ -346,6 +352,7 @@ export async function reviewWork(
     changed,
     changedRecords: total,
     warnings,
+    check: await reviewCheck(live, work, proposal, warnings),
     records,
     next: offset + records.length < total ? offset + records.length : null,
   };
@@ -390,6 +397,16 @@ export async function mergeWork(
   const { session } = ledger;
   const live = session.accepted as Project;
   const warnings = await reviewPatch(live, work, proposal);
+  const reviewed = proposal.expectedLiveRevision;
+  if (typeof reviewed === 'object')
+    requireThat(
+      reviewed.check === (await reviewCheck(live, work, proposal, warnings)),
+      409,
+      warnings.length
+        ? 'This check no longer matches, and the draft has possible duplicate traces. Run work_review again.'
+        : 'This check no longer matches. The draft or something it depends on changed. Run work_review again.',
+      { warnings },
+    );
   const merged = await command(() =>
     session.mergeChanges(proposal.patch, actor.id),
   );
@@ -615,9 +632,10 @@ export async function reviewPatch(
     409,
     'This takeoff was deleted',
   );
+  const reviewed = proposal.expectedLiveRevision;
+  const revision = typeof reviewed === 'object' ? reviewed.revision : reviewed;
   requireThat(
-    proposal.expectedLiveRevision === undefined ||
-      proposal.expectedLiveRevision === live.revision,
+    revision === undefined || revision === live.revision,
     409,
     'The live project changed since review. Review again.',
   );
