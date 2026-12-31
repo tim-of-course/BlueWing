@@ -6,7 +6,7 @@ CREATE TABLE org_storage (
   bytes INTEGER NOT NULL
 ) WITHOUT ROWID;
 
--- D1 includes a trigger's writes in the change count of the statement that
+-- D1 includes the writes of a trigger in the change count of the statement that
 -- fired it. Workers check that saving a chat image changed exactly one row, so
 -- that insert must not fire one. The hourly job counts new images instead.
 ALTER TABLE attachments ADD COLUMN counted INTEGER NOT NULL DEFAULT 0;
