@@ -224,6 +224,56 @@ try {
   const listed = (await qa.api('/api/account')).connections.map((c) => c.id);
   assert(listed.includes(made.connection));
 
+  // Creating never opens a project that exists, or restores a revoked key.
+  const reopen = (id, title) =>
+    raw(lead, 'projects', 'POST', {
+      id,
+      name: title,
+      connection: uuid(),
+      token: 'bwm_' + 'b'.repeat(43),
+    });
+  const web = 'Private ' + uuid().slice(0, 8);
+  const { id: webId } = await qa.create(web);
+  created.push(webId);
+  assert.equal((await reopen(webId, web)).status, 409);
+  const brief = await run(on(lead, 'create', 'Revoked ' + uuid().slice(0, 8)));
+  created.push(brief.projectId);
+  await qa.revoke(brief.connection);
+  assert.equal((await reopen(brief.projectId, brief.project)).status, 409);
+  await run(on(brief.connection, 'status'), true);
+
+  // Another editor can add a file that is already in the project.
+  const editor = new Pilot();
+  const { key } = await qa.api(
+    '/api/members',
+    'POST',
+    { name: 'Second editor', role: 'editor' },
+    201,
+  );
+  const member = await editor.login(key);
+  try {
+    const { invitation } = await editor.api(
+      '/api/pairings',
+      'POST',
+      { projectId },
+      201,
+    );
+    const { code } = await run(['connect', origin + '/pair/' + invitation]);
+    await editor.api('/api/pairings/' + invitation, 'POST', {
+      projectId,
+      code,
+      edit: true,
+    });
+    const repeat = await run(on(invitation, 'upload', plan));
+    assert.equal(repeat.uploaded[0].alreadyInProject, true);
+  } finally {
+    await qa.api('/api/members/' + member.id, 'DELETE');
+  }
+  assert.match(
+    (await run(on(lead, 'upload', home), true)).error,
+    /Cannot read this file/,
+  );
+
   const { connection: worker } = await run(on(lead, 'worker'));
   await run(on(worker, 'create', 'Denied'), true);
   const workerCreate = {

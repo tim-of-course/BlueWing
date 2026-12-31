@@ -4,12 +4,15 @@ import { id, requireThat, requireWrite, str, type Actor } from './common';
 import { room, type Env } from './env';
 import { unwrap } from './ledger';
 
-/** Repeating this with the same ID and name returns the same project. */
+/** Repeating this with the same ID and name returns the same project. A
+ * `terminal` key is issued only in the step that publishes a new project, so
+ * a repeat can never open an existing project or replace a revoked key. */
 export async function createProject(
   env: Env,
   actor: Actor,
   newId: unknown,
   title: unknown,
+  terminal?: { connection: string; digest: string },
 ) {
   requireWrite(actor);
   const projectId = id(newId);
@@ -40,6 +43,30 @@ export async function createProject(
   const snapshot = unwrap(
     await room(env, actor, projectId).initialize(project),
   );
+  if (terminal) {
+    const { connection, digest } = terminal;
+    await env.DIRECTORY.batch([
+      env.DIRECTORY.prepare(
+        `INSERT OR IGNORE INTO credentials(id,member_id,kind,digest,label,project_id,writable,expires,no_cloud_jobs,terminal)
+         SELECT ?,c.member_id,'token',?,c.label,p.id,1,c.expires,c.no_cloud_jobs,1
+         FROM credentials c JOIN members m ON m.id=c.member_id
+         JOIN projects p ON p.id=? AND p.org_id=m.org_id AND p.ready=0
+         WHERE c.id=? AND c.terminal=1 AND c.parent_id IS NULL AND c.writable=1
+         AND c.expires>unixepoch() AND m.disabled=0 AND m.role!='viewer'`,
+      ).bind(connection, digest, projectId, actor.key),
+      env.DIRECTORY.prepare(
+        `UPDATE projects SET ready=1 WHERE id=? AND org_id=? AND ready=0
+         AND EXISTS (SELECT 1 FROM credentials WHERE id=? AND project_id=? AND digest=?)`,
+      ).bind(projectId, actor.orgId, connection, projectId, digest),
+    ]);
+    const issued = await env.DIRECTORY.prepare(
+      'SELECT 1 FROM credentials WHERE id=? AND project_id=? AND digest=? AND expires>unixepoch()',
+    )
+      .bind(connection, projectId, digest)
+      .first();
+    requireThat(issued, 409, 'Could not connect to a new project');
+    return snapshot;
+  }
   await env.DIRECTORY.prepare(
     'UPDATE projects SET ready=1 WHERE id=? AND org_id=? AND ready=0',
   )

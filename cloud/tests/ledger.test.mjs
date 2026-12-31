@@ -649,6 +649,19 @@ test('an agent can add uploaded pages but never replace a sheet', async () => {
   assert.deepEqual([a.order, b.order, c.order], [0, 1, 2]);
   const same = unwrap(await send([put(page('a', 0)), put(page('c', 0))]));
   assert.deepEqual([same.revision, same.result.changed], [3, false]);
+  // Spaces around an ID name the same sheet, and a repeat keeps the first.
+  const padded = unwrap(
+    await send([
+      put(page(' a ', 0)),
+      put(page(' e ', 0)),
+      put(page('e', 1, { name: 'Second' })),
+    ]),
+  );
+  assert.equal(padded.revision, 4);
+  const { sheets } = ledger.session.accepted;
+  assert.deepEqual(Object.keys(sheets).sort(), ['a', 'b', 'c', 'e']);
+  assert.deepEqual([sheets.e.id, sheets.e.order], ['e', 3]);
+  assert.deepEqual(sheets.a.calibration, scale);
   for (const commands of [
     [{ name: 'sheet.delete', payload: { id: 'a' } }],
     [{ name: 'sheet.put', payload: null }],

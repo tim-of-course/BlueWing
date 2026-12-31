@@ -9,6 +9,7 @@ import {
   mkdirSync,
   readdirSync,
   lstatSync,
+  statSync,
   unlinkSync,
 } from 'node:fs';
 import { homedir, hostname } from 'node:os';
@@ -138,12 +139,15 @@ function summary(id) {
     parent: parent ?? null,
   };
 }
-async function request(config, path, body, timeout = 120000, extra = {}) {
+async function request(config, path, body, timeout = 120000, extra = {}, stop) {
   const raw = body instanceof Uint8Array;
   const response = await fetch(config.origin + path, {
     method: body === undefined ? 'GET' : raw ? 'PUT' : 'POST',
     redirect: 'error',
-    signal: AbortSignal.timeout(timeout),
+    signal: AbortSignal.any([
+      AbortSignal.timeout(timeout),
+      ...(stop ? [stop] : []),
+    ]),
     headers: {
       authorization: 'Bearer ' + config.token,
       'content-type': raw ? 'application/octet-stream' : 'application/json',
@@ -180,22 +184,33 @@ async function request(config, path, body, timeout = 120000, extra = {}) {
   }
   return response;
 }
-async function terminal(config, path, body, timeout = 15000, extra) {
+async function terminal(config, path, body, timeout = 15000, extra, stop) {
   return (
-    await request(config, '/api/terminal/' + path, body, timeout, extra)
+    await request(config, '/api/terminal/' + path, body, timeout, extra, stop)
   ).json();
 }
 // Uploads and new projects carry their own identity, so every request here can
 // be repeated after a dropped reply.
 async function persist(...args) {
+  const stop = args[5];
+  let uncertain = false;
   for (let attempt = 0; ; attempt++) {
     try {
       return await terminal(...args);
     } catch (error) {
       const status = error.details?.status;
-      if (attempt >= 4 || (status && status < 500 && status !== 429))
+      uncertain ||= !status || status >= 500;
+      if (
+        stop?.aborted ||
+        attempt >= 4 ||
+        (status && status < 500 && status !== 429)
+      ) {
+        error.uncertain = uncertain;
         throw error;
-      await sleep(status === 429 ? 60000 : 500 * 3 ** attempt);
+      }
+      await sleep(status === 429 ? 60000 : 500 * 3 ** attempt, undefined, {
+        signal: stop,
+      });
     }
   }
 }
@@ -368,13 +383,10 @@ function contentId(...parts) {
 async function upload(config, files) {
   check(files.length, 'Name one or more PDF files.');
   const sources = files.map((path) => {
-    let size;
-    try {
-      size = lstatSync(path).size;
-    } catch {
+    const info = statSync(path, { throwIfNoEntry: false });
+    if (!info?.isFile())
       throw new Failure('Cannot read this file.', { file: path });
-    }
-    check(size <= 768 * 1024 * 1024, 'Use PDFs of up to 768 MB.');
+    check(info.size <= 768 * 1024 * 1024, 'Use PDFs of up to 768 MB.');
     return { path, name: basename(path) };
   });
   const access = await terminal(config, 'status');
@@ -418,6 +430,7 @@ async function upload(config, files) {
         const parts = [];
         let next = 0;
         let done = 0;
+        const stop = new AbortController();
         const send = async () => {
           while (next < plan.parts.length) {
             const index = next++;
@@ -427,6 +440,7 @@ async function upload(config, files) {
               data.subarray(index * partSize, (index + 1) * partSize),
               300000,
               plan.parts[index],
+              stop.signal,
             );
             done++;
             process.stderr.write(
@@ -435,7 +449,14 @@ async function upload(config, files) {
             );
           }
         };
-        await Promise.all([send(), send(), send()]);
+        // The first failure ends the others, so nothing follows its message.
+        let failed;
+        const halt = (error) => {
+          failed ??= error;
+          stop.abort();
+        };
+        await Promise.all([1, 2, 3].map(() => send().catch(halt)));
+        if (failed) throw failed;
         await persist(config, base + '/complete', { parts }, 120000);
       }
       const saved = await persist(
@@ -486,8 +507,7 @@ async function create(config, name) {
       next: 'Use --connection ' + connection + ' for this project.',
     };
   } catch (error) {
-    if (error.details?.status && error.details.status < 500)
-      unlinkSync(profile(connection));
+    if (!error.uncertain) unlinkSync(profile(connection));
     else
       process.stderr.write(
         json({

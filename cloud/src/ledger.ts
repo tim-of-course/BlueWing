@@ -42,7 +42,6 @@ import {
   requireWrite,
   str,
   type Actor,
-  type Fields,
 } from './common';
 
 export type Outcome<T> =
@@ -246,18 +245,22 @@ export function verifyEdit(edit: Edit, agent: boolean) {
  * can therefore never replace a sheet or clear its scale. */
 function newSheets(edit: Edit, sheets: Project['sheets'], revision: number) {
   const { commands } = edit.payload as {
-    commands: { name: string; payload: Fields }[];
+    commands: CommandCall[];
   };
   let order = Math.max(
     -1,
     ...Object.values(sheets).map((sheet) => sheet.order ?? sheet.pageIndex),
   );
-  const added = commands
-    .filter(({ payload }) => !Object.hasOwn(sheets, id(fields(payload).id)))
-    .map(({ name, payload }) => ({
-      name,
-      payload: { ...payload, order: ++order },
-    }));
+  const known = new Set(Object.keys(sheets));
+  const added: CommandCall[] = [];
+  for (const { name, payload } of commands) {
+    const sheet = fields(payload);
+    // Save the checked ID, not the one sent, which may have spaces around it.
+    const sheetId = id(sheet.id);
+    if (known.has(sheetId)) continue;
+    known.add(sheetId);
+    added.push({ name, payload: { ...sheet, id: sheetId, order: ++order } });
+  }
   return added.length
     ? { ...edit, expectedRevision: revision, payload: { commands: added } }
     : undefined;
