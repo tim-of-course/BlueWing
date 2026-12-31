@@ -519,10 +519,10 @@ export class RenderHost extends DurableObject<Env> {
         container.start({
           image,
           // A two-thread run with paired near-limit models, previews and
-          // 4096-pixel crops peaked at 1,643 MiB. Keep room for PDFium.
+          // 4096-pixel crops peaked at 1,793 MiB. Keep room for PDFium.
           instance: this.isEngine
             ? { vcpu: 2, memoryMib: 4096, diskMb: 2000 }
-            : { vcpu: 1, memoryMib: 2560, diskMb: 2000 },
+            : { vcpu: 2, memoryMib: 2560, diskMb: 2000 },
           ...(this.isEngine
             ? { env: { NODE_OPTIONS: '--max-old-space-size=3072' } }
             : {}),
