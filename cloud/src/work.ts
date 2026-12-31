@@ -9,7 +9,7 @@ import type { Project, Geometry, Sheet } from '../../src/core/types';
 import type { Box, Job, ModelTask } from '../../src/cloud/jobs';
 import { indexChanges } from '../../src/cloud/change-index';
 import { sheetBounds } from './queries';
-import { takeoffProject } from '../../src/core/takeoffs';
+import { ownership } from '../../src/core/takeoffs';
 import {
   fields,
   id as identifier,
@@ -332,7 +332,9 @@ export async function reviewWork(
   const { session } = ledger;
   const live = session.accepted as Project;
   const warnings = await reviewPatch(live, work, proposal);
-  const changed = await command(() => session.previewChanges(proposal.patch));
+  const changed = await command(() =>
+    session.previewChanges(proposal.patch, ledger.server?.sound()),
+  );
   const offset = recordPage?.offset ?? 0;
   const { total, records } = indexChanges(
     proposal.patch,
@@ -613,23 +615,36 @@ export async function submission(
         membershipGroups,
       ),
     },
-    groups: Object.fromEntries(
-      Object.entries(base.groups).filter(([id]) => assignedGroups.has(id)),
-    ),
-    traces: Object.fromEntries(
-      Object.entries(base.geometries).filter(
-        ([id]) => relatedTraces.has(id) && !changedTraces.has(id),
-      ),
+    groups: pickRecords(base.groups, (id) => assignedGroups.has(id)),
+    traces: pickRecords(
+      base.geometries,
+      (id) => relatedTraces.has(id) && !changedTraces.has(id),
     ),
     sources: Object.fromEntries(
       Object.values(base.sheets)
         .filter((s) => sheets.has(s.id))
         .map((s) => [s.id, source(s)]),
     ),
-    recipes: Object.fromEntries(
-      Object.entries(base.recipes).filter(([id]) => recipes.has(id)),
-    ),
+    recipes: pickRecords(base.recipes, (id) => recipes.has(id)),
   };
+}
+/** Some records, in the order of the project. */
+function pickRecords<T>(
+  records: Record<string, T>,
+  keep: (id: string) => boolean,
+): Record<string, T> {
+  const some: Record<string, T> = {};
+  for (const id in records) if (keep(id)) some[id] = records[id] as T;
+  return some;
+}
+/** Only traces of this takeoff on the proposed sheets can overlap. */
+function sheetTraces(live: Project, takeoffId: string, proposed: Geometry[]) {
+  const sheets = new Set(proposed.map((g) => g.sheetId));
+  const owns = ownership(live, 'geometries', takeoffId);
+  return pickRecords(
+    live.geometries,
+    (id) => sheets.has(live.geometries[id]?.sheetId ?? '') && owns(id),
+  );
 }
 export async function reviewPatch(
   live: Project,
@@ -709,7 +724,7 @@ export async function reviewPatch(
   }
   const warnings = proposed.length
     ? traceOverlaps(
-        takeoffProject(live, work.takeoffId).geometries,
+        sheetTraces(live, work.takeoffId, proposed),
         proposed,
         replaced,
         21,

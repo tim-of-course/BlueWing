@@ -5,7 +5,8 @@ import { ProjectServer } from '../src/project-server.ts';
 import { room, workspace } from '../src/env.ts';
 import { unwrap } from '../src/ledger.ts';
 import { createProject } from '../../src/core/geometry.ts';
-import { ProjectSession } from '../../src/core/session.ts';
+import { changesBetween, ProjectSession } from '../../src/core/session.ts';
+import { submission } from '../src/work.ts';
 import { calculate } from '../../src/cloud/calculate.ts';
 import { catchUp } from '../../src/cloud/ownership-delta.ts';
 import {
@@ -337,6 +338,70 @@ test('a project that outgrows the room moves to the server with its drafts', asy
   assert.equal(model.geometries.g3.points[0].x, 20);
   assert.equal(model.geometries.g4.points[0].x, 15);
   assert.equal(model.geometries.g1.points[0].x, 10 + 59);
+});
+
+test('a saved project that no longer passes gets the whole check in drafts and reviews', async () => {
+  const start = async (project) => {
+    const server = new ProjectServer();
+    const live = { projectId: 'job', workId: '', revision: 0, token: '' };
+    const loaded = await server.load(
+      (async function* () {
+        yield JSON.stringify({ kind: 'project', head: live });
+        yield* projectLines(project);
+      })(),
+    );
+    assert.ok(loaded.ok, loaded.message);
+    const work = {
+      id: 'w',
+      owner: agent.id,
+      agent: 'A',
+      scope: 'S',
+      takeoffId: Object.keys(project.takeoffs)[0],
+      baseRevision: 0,
+      created: 0,
+    };
+    const draft = { ...live, workId: 'w', base: 0 };
+    const trace = {
+      id: 'new',
+      name: 'N',
+      kind: 'count',
+      sheetId: 'sheet-0',
+      points: [{ x: 1, y: 1 }],
+    };
+    const edited = await server.run({
+      head: draft,
+      name: 'edit',
+      args: [agent, change(0, 'geometry.put', trace), work],
+    });
+    // The same proposal, as made before the rule that it now fails.
+    const after = structuredClone(project);
+    after.geometries.new = trace;
+    const patch = plain(changesBetween(project, after));
+    const proposal = await submission(
+      { projectId: 'job', workId: 'w' },
+      work,
+      'op',
+      project,
+      after,
+    );
+    const reviewed = await server.run({
+      head: live,
+      name: 'review',
+      args: [work, { ...plain(proposal), patch }, null, null],
+    });
+    return [edited, reviewed].map(({ outcome }) => outcome);
+  };
+  const good = await start(source(1));
+  assert.ok(
+    good.every(({ ok }) => ok),
+    JSON.stringify(good),
+  );
+  const project = source(1);
+  project.groups.other = { id: 'other', name: 'O', geometryIds: ['gone'] };
+  for (const { ok, message } of await start(project)) {
+    assert.equal(ok, false);
+    assert.match(message, /gone/);
+  }
 });
 
 test('agents only add uploaded pages to a large project', async () => {

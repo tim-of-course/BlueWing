@@ -315,6 +315,8 @@ export interface Accepted {
 /** Keeps an exact project open for an estimate, in place of sending it. */
 export interface ModelPins {
   pin(job: Omit<ModelUpdate, 'from' | 'changes'>): ModelReference;
+  /** Whether the open project passes every check, not only an edit of it. */
+  sound(): boolean;
 }
 
 export class Ledger {
@@ -588,11 +590,13 @@ export class Ledger {
     session: ProjectSession,
     sizes: number[],
     base?: { project: Project; revision: number },
+    /** Its serialized length, or a little more. */
+    length = projectLength(session.accepted),
   ) {
     this.active = session;
     this.sizes = sizes;
     session.retainHistory(sizes.length);
-    this.sizeBound = projectLength(session.accepted);
+    this.sizeBound = length;
     if (base) this.draftBase = base;
     this.kv.put('revision', session.accepted.revision);
   }
