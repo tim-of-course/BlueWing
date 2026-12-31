@@ -684,6 +684,10 @@ Keep it running while I approve in Bluewing. ${after}`;
                     />
                     Allow live edits to this project
                   </label>
+                  <p>
+                    With live edits, it can also upload PDFs here and create new
+                    projects in your organization.
+                  </p>
                 </Show>
                 <details>
                   <summary>Connection options</summary>
