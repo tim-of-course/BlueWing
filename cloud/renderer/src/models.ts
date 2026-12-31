@@ -1,4 +1,5 @@
 import { ProjectSession, trustedProject } from '../../../src/core/session';
+import type { CalculationSnapshot } from '../../../src/core/calculation-state';
 import { advance } from '../../../src/cloud/ownership-delta';
 import type { ModelTask } from '../../../src/cloud/jobs';
 import type { Work } from './pool';
@@ -8,7 +9,8 @@ import type { Work } from './pool';
 const budget = 192 * 1024 * 1024;
 // Fits heap measurements of plain and steel projects, 200 to 20,000 drawings.
 const textBytes = (length: number) => 7 * length;
-const pieceBytes = 1100;
+const resultBytes = ({ model }: CalculationSnapshot) =>
+  1100 * model.pieces.length;
 
 interface Kept {
   project: ModelTask['project'];
@@ -17,9 +19,6 @@ interface Kept {
   root: { bytes: number };
   /** Bytes of every edit since then. */
   edits: number;
-  /** Bytes of the pieces of each takeoff read so far. */
-  pieces: number;
-  takeoffs: Set<string>;
 }
 
 /** Model pages, totals and diagnostics reuse the same immutable calculation.
@@ -29,14 +28,18 @@ export class Models {
   get ids() {
     return [...this.kept.keys()];
   }
-  /** An upper estimate. States that share edits each count them. */
+  /** An upper estimate. States that share edits each count them, but a result
+   * they share counts once. */
   get bytes() {
     let total = 0;
     const roots = new Set<Kept['root']>();
-    for (const { root, edits, pieces } of this.kept.values()) {
-      total += edits + pieces;
+    const results = new Set<CalculationSnapshot>();
+    for (const { root, edits, session } of this.kept.values()) {
+      total += edits;
       roots.add(root);
+      for (const result of session.finishedCalculations) results.add(result);
     }
+    for (const result of results) total += resultBytes(result);
     for (const { bytes } of roots) total += bytes;
     return total;
   }
@@ -61,42 +64,43 @@ export class Models {
     const project = advance({ ...base.project, revision }, from.changes);
     if (project.revision !== from.revision)
       throw new Error('Missing project revision');
-    const edits = from.changes.filter((change) => change.revision > revision);
-    return {
+    const later = from.changes.filter((change) => change.revision > revision);
+    const edits = base.edits + textBytes(JSON.stringify(later).length);
+    const session = new ProjectSession(
       project,
-      session: new ProjectSession(
-        project,
-        undefined,
-        undefined,
-        trustedProject,
-      ),
-      root: base.root,
-      edits: base.edits + textBytes(JSON.stringify(edits).length),
-      pieces: 0,
-      takeoffs: new Set(),
-    };
+      undefined,
+      undefined,
+      trustedProject,
+    );
+    // The newest state always stays, so what it keeps must fit on its own.
+    let room = budget - base.root.bytes - edits;
+    session.keepCalculations(base.session, (result) => {
+      const bytes = resultBytes(result);
+      if (bytes > room) return false;
+      room -= bytes;
+      return true;
+    });
+    return { project, session, root: base.root, edits };
   }
   private parse(text: string): Kept {
     this.trim();
-    const project = JSON.parse(text) as ModelTask['project'];
+    const session = new ProjectSession(
+      JSON.parse(text) as ModelTask['project'],
+    );
     return {
-      project,
-      session: new ProjectSession(project),
+      // Later states share these records, and results that depend on them.
+      project: session.accepted,
+      session,
       root: { bytes: textBytes(text.length) },
       edits: 0,
-      pieces: 0,
-      takeoffs: new Set(),
     };
   }
   open(work: ModelWork) {
     const { model: id, project: text, takeoffId } = work;
     const entry =
       this.kept.get(id) ?? (text ? this.parse(text) : this.step(work));
-    if (!entry.takeoffs.has(takeoffId)) {
-      const { pieces } = entry.session.calculationFor(takeoffId).model;
-      entry.pieces += pieceBytes * pieces.length;
-      entry.takeoffs.add(takeoffId);
-    }
+    // Finish it now, so the next request counts its memory.
+    entry.session.calculationFor(takeoffId);
     this.kept.delete(id);
     this.kept.set(id, entry);
     return entry;

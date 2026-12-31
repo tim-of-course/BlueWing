@@ -34,6 +34,7 @@ import {
   ownedCollections,
   takeoffDraft,
   takeoffProject,
+  untouchedTakeoffs,
 } from './takeoffs';
 import type {
   BranchInfo,
@@ -1134,6 +1135,29 @@ export class ProjectSession {
       this.#takeoffCalculations.set(id, result);
     }
     return result;
+  }
+  /** Results finished so far. A later state can share them. */
+  get finishedCalculations(): CalculationSnapshot[] {
+    return [
+      ...(this.#calculation ? [this.#calculation] : []),
+      ...this.#takeoffCalculations.values(),
+    ];
+  }
+  /** Keep results of takeoffs that no edit since an earlier state touched. */
+  keepCalculations(
+    earlier: ProjectSession,
+    fits: (result: CalculationSnapshot) => boolean,
+  ): void {
+    const main = mainId(this.#project);
+    for (const id of untouchedTakeoffs(this.#project, earlier.#project)) {
+      const result =
+        id === main
+          ? earlier.#calculation
+          : earlier.#takeoffCalculations.get(id);
+      if (!result || !fits(result)) continue;
+      if (id === main) this.#calculation = result;
+      else this.#takeoffCalculations.set(id, result);
+    }
   }
   takeoffName(id: string): string | undefined {
     return this.#project.takeoffs[id]?.name;
