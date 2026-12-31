@@ -83,6 +83,17 @@ interface RenderInput {
   source: string | null;
   task: ComputeTask;
 }
+// A Worker that hears about the limit repeats it for a moment by itself, so
+// that an agent which keeps asking does not keep calling the host.
+const limited = new Map<string, number>();
+const limitReached = { code: 'CLOUD_RATE_LIMIT' };
+function overLimit() {
+  return new Problem(
+    429,
+    'Organization cloud render limit reached. Wait a minute, or use a device or team helper.',
+    limitReached,
+  );
+}
 function valid(bytes: ArrayBuffer, task: ComputeTask | ModelUpdate['task']) {
   if (bytes.byteLength > 8_000_000) return false;
   if (task.kind === 'image') {
@@ -382,28 +393,36 @@ export async function compute(
     if (hot) return hot;
   }
   requireCloud(actor);
-  // Meter only misses that would use a container. A busy organization can
-  // still read, edit and run private device jobs during a cloud burst.
-  requireThat(
-    (await env.CLOUD_LIMIT.limit({ key: actor.orgId })).success,
-    429,
-    'Organization cloud render limit reached. Wait a minute, or use a device or team helper.',
-  );
+  if ((limited.get(actor.orgId) ?? 0) > Date.now()) throw overLimit();
+  limited.delete(actor.orgId);
   // Keep the organization's PDFs and quantity jobs on one warm instance.
   // Document identity is still part of the render and PDFium cache keys.
   const { host, spare } = await preferred(env, actor.orgId);
-  return unwrap(
-    await host.render(
-      {
-        key,
-        source,
-        task,
-        orgId: actor.orgId,
-        characters: serialized.length,
-      },
-      spare,
-    ),
-  );
+  const input = {
+    key,
+    source,
+    task,
+    orgId: actor.orgId,
+    characters: serialized.length,
+  };
+  // The recursive RPC type drops a failure with unknown details.
+  const reply = (await host
+    .admit(input, spare)
+    .catch(async (error: unknown) => {
+      // Just after a deploy the host can still run the version that leaves the
+      // charge to the Worker.
+      if (!(error instanceof TypeError && /not implement/.test(error.message)))
+        throw error;
+      const { success } = await env.CLOUD_LIMIT.limit({ key: actor.orgId });
+      if (!success) throw overLimit();
+      return host.render(input, spare);
+    })) as unknown as Outcome<Computed>;
+  if (
+    !reply.ok &&
+    (reply.details as { code?: string } | undefined)?.code === limitReached.code
+  )
+    limited.set(actor.orgId, Date.now() + 5000);
+  return unwrap(reply);
 }
 
 /** Keep an expensive source open for a burst. The object coalesces duplicate
@@ -746,12 +765,12 @@ export class RenderHost extends DurableObject<Env> {
     return { source: 'cloud' as const, bytes };
   }
   private async meter(orgId: string) {
-    requireThat(
-      (await this.env.CLOUD_LIMIT.limit({ key: orgId })).success,
-      429,
-      'Organization cloud render limit reached.',
-    );
+    await this.limit(orgId);
     await reserve(this.env, orgId);
+  }
+  private async limit(orgId: string) {
+    const { success } = await this.env.CLOUD_LIMIT.limit({ key: orgId });
+    if (!success) throw overLimit();
   }
   reuse(orgId: string, job: ModelReference): Promise<Outcome<Computed>> {
     return attempt(() => {
@@ -771,7 +790,17 @@ export class RenderHost extends DurableObject<Env> {
       return result;
     });
   }
-  render(input: RenderInput, spare?: number): Promise<Outcome<Computed>> {
+  /** A new job from a Worker. It uses the limit unless it joins another job,
+   * even if the queue then refuses it. */
+  admit(input: RenderInput, spare: number) {
+    return this.render(input, spare, () => this.limit(input.orgId));
+  }
+  /** A job that the other host, or a Worker from before admit, has charged. */
+  render(
+    input: RenderInput,
+    spare?: number,
+    charge = () => Promise.resolve(),
+  ): Promise<Outcome<Computed>> {
     return attempt(() => {
       const prior = this.inflight.get(input.key);
       if (prior) return prior;
@@ -779,22 +808,24 @@ export class RenderHost extends DurableObject<Env> {
       if (hot) return hot;
       const local = this.inflight.size - this.forwarded;
       const spill = spare !== undefined && local >= 16;
-      requireThat(
-        this.inflight.size < 32 &&
-          (spill ? this.forwarded < 16 : local < 24) &&
-          this.queuedCharacters + input.characters <= 12_000_000,
-        429,
-        'Renderer queue is full. Retry shortly.',
-      );
+      const charged = charge();
+      if (
+        this.inflight.size >= 32 ||
+        (spill ? this.forwarded >= 16 : local >= 24) ||
+        this.queuedCharacters + input.characters > 12_000_000
+      )
+        return charged.then(() => {
+          throw new Problem(429, 'Renderer queue is full. Retry shortly.');
+        });
       this.queuedCharacters += input.characters;
       if (spill) this.forwarded++;
-      const result = (
-        spill ? this.spill(input, spare) : this.run(input)
-      ).finally(() => {
-        if (spill) this.forwarded--;
-        this.queuedCharacters -= input.characters;
-        this.inflight.delete(input.key);
-      });
+      const result = charged
+        .then(() => (spill ? this.spill(input, spare) : this.run(input)))
+        .finally(() => {
+          if (spill) this.forwarded--;
+          this.queuedCharacters -= input.characters;
+          this.inflight.delete(input.key);
+        });
       this.inflight.set(input.key, result);
       return result;
     });
