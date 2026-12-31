@@ -567,6 +567,76 @@ test('a large project sends edits from saved rows and never loads itself', async
   assert.ok(shown[0] === fresh.session.serializeProject());
 }, 30_000);
 
+for (const large of [false, true])
+  test(`pages an agent uploads reach open tabs of a ${large ? 'large' : 'small'} project`, async () => {
+    const project = source();
+    for (let i = 0; large && i < 9000; i++)
+      project.sheets['s' + i] = {
+        ...project.sheets.plan,
+        id: 's' + i,
+        pageIndex: i + 1,
+        name: 'x'.repeat(850),
+      };
+    const { world, live, open, exact, requests } = await start({
+      project,
+      large,
+    });
+    const tab = await open(owner);
+    const other = await open(partner);
+    let sent = 0;
+    const upload = async (ids) => {
+      const reply = unwrap(
+        await live().edit(agent, {
+          name: 'batch',
+          payload: {
+            commands: ids.map((id, pageIndex) => ({
+              name: 'sheet.put',
+              payload: { ...project.sheets.plan, id, pageIndex },
+            })),
+          },
+          expectedRevision: 0,
+          operationId: 'upload-' + sent++,
+          addSheets: true,
+        }),
+      );
+      await world.settle();
+      await settle();
+      return reply;
+    };
+    const pages = (from, n) =>
+      Array.from({ length: n }, (_, i) => 'p' + (from + i));
+    const same = async () => {
+      // A large project streams, so compare it with a newly opened tab.
+      if (!large) for (const each of [tab, other]) await exact(each);
+      else {
+        const fresh = await open(owner);
+        for (const each of [tab, other])
+          assert.ok(
+            each.session.serializeProject() ===
+              fresh.session.serializeProject(),
+          );
+        await fresh.store.close();
+      }
+    };
+    await upload(pages(0, 3));
+    assert.deepEqual(requests, []);
+    assert.equal(JSON.parse(tab.inbox.at(-1)).sync.changes.length, 1);
+    await same();
+    // An interrupted upload repeats pages. Only the missing one is an edit.
+    await upload(pages(0, 4));
+    assert.deepEqual(requests, []);
+    assert.equal(tab.session.project.sheets.p3.order > 0, true);
+    await same();
+    const heard = tab.inbox.length;
+    assert.equal((await upload(pages(0, 4))).result.changed, false);
+    assert.equal(tab.inbox.length, heard);
+    // A long drawing set is fetched, as before.
+    await upload(pages(10, 400));
+    assert.equal(JSON.parse(tab.inbox.at(-1)).sync, undefined);
+    assert.deepEqual(requests, ['after=2', 'after=2']);
+    await same();
+  }, 30_000);
+
 /** A small repeatable generator, so a failing seed can be run again. */
 const random = (seed) => () => {
   seed = (seed + 0x6d2b79f5) | 0;

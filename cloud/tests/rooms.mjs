@@ -95,7 +95,7 @@ export function rooms(send) {
         bind: () => ({
           first: () => Promise.resolve({ 1: 1 }),
           run: () => Promise.resolve({ meta: { changes: 1 } }),
-          all: () => Promise.resolve({ results: [] }),
+          all: () => Promise.resolve({ results: [{ id: 'asset' }] }),
         }),
       }),
     },
