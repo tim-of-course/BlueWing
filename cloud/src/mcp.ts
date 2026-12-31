@@ -1222,7 +1222,12 @@ function createServer(
       if ('waiting' in receipt)
         return result(
           unwrap(
-            await live.standby(actor, input.queue, input.waitSeconds ?? 0),
+            await live.standby(
+              actor,
+              input.queue,
+              input.worker,
+              input.waitSeconds ?? 0,
+            ),
           ),
         );
       // A claim is already durable. A declined device or unavailable crop

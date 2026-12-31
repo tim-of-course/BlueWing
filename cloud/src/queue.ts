@@ -69,38 +69,41 @@ const lapsed = ({ ticket }: Queued, time: number) =>
 /** Workers asleep until there is a task for one more of them. Waking claims
  * nothing. The client may be gone by then, so a worker has to ask again. */
 export class Standbys {
-  private readonly waiting = new Set<{
-    actor: Actor;
-    queue: string;
-    wake: () => void;
-  }>();
+  private readonly waiting = new Map<
+    string,
+    { actor: Actor; queue: string; wake: (replaced?: boolean) => void }
+  >();
   /** When a task offered to one worker may be offered to the next. */
   private offers = new Map<string, number>();
   private timer: ReturnType<typeof setTimeout> | null = null;
   constructor(private readonly ledger: Ledger) {}
-  /** A project has at most 100 open workspaces to hand out. */
-  get full() {
-    return this.waiting.size >= 100;
-  }
-  wait(actor: Actor, queue: string, seconds: number) {
-    return new Promise<void>((resolve) => {
+  /** Resolves to why it did not sleep to the end, if so. */
+  wait(actor: Actor, queue: string, worker: string, seconds: number) {
+    const key = JSON.stringify([actor.key, queue, worker]);
+    const prior = this.waiting.get(key);
+    // A project has at most 100 open workspaces to hand out.
+    if (!prior && this.waiting.size >= 100) return Promise.resolve('full');
+    return new Promise<'full' | 'replaced' | undefined>((resolve) => {
       const standby = {
         actor,
         queue,
-        wake: () => {
+        wake: (replaced = false) => {
           clearTimeout(timer);
-          this.waiting.delete(standby);
-          resolve();
+          if (!replaced) this.waiting.delete(key);
+          resolve(replaced ? 'replaced' : undefined);
         },
       };
       const timer = setTimeout(standby.wake, seconds * 1000);
-      this.waiting.add(standby);
+      // A client that timed out cannot be told apart from one still waiting.
+      // Its next call takes over the same place in line.
+      this.waiting.set(key, standby);
+      prior?.wake(true);
       // Work may have arrived since this worker's pull came back empty.
       this.check();
     });
   }
   end(member: string, message: boolean) {
-    for (const { actor, wake } of this.waiting)
+    for (const { actor, wake } of this.waiting.values())
       // A terminal subagent has no messages of its own.
       if (actor.id === member && !(message && actor.parentId)) wake();
   }
@@ -128,7 +131,7 @@ export class Standbys {
       } else if (ticket.leaseUntil)
         next = Math.min(next, ticket.leaseUntil * 1000);
     }
-    for (const standby of this.waiting) {
+    for (const standby of this.waiting.values()) {
       const index = free.findIndex(
         ({ item }) =>
           item.ticket?.queue === standby.queue && visible(standby.actor, item),

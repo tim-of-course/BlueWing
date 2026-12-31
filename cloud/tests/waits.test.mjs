@@ -157,7 +157,14 @@ async function open() {
         ),
       );
     return reply.waiting
-      ? unwrap(await room.standby(actor, input.queue, input.waitSeconds))
+      ? unwrap(
+          await room.standby(
+            actor,
+            input.queue,
+            input.worker,
+            input.waitSeconds,
+          ),
+        )
       : reply;
   };
   /** A worker that repeats the identical call while it is told to. */
@@ -321,7 +328,7 @@ test('no task is missed as workers go to sleep', async () => {
   const input = waiting('Last');
   assert.equal(unwrap(await room.next(lead, 'last', input)).waiting, true);
   await start();
-  assert.ok(!(await asleep(room, room.standby(lead, queue, 4))));
+  assert.ok(!(await asleep(room, room.standby(lead, queue, 'Last', 4))));
 });
 test('a client that vanished while waiting is never given a task', async () => {
   const { room, start, call, pull } = await open();
@@ -374,10 +381,14 @@ test('a task its first worker leaves alone is offered to the next', async () => 
 test('a repeat during the wait never takes a second task', async () => {
   const { room, start, call, pull } = await open();
   const input = waiting('A');
-  const calls = [call(input, 'same'), call(input, 'same')];
-  assert.ok(await asleep(room, Promise.race(calls)));
+  const lost = call(input, 'same');
+  assert.ok(await asleep(room, lost));
+  const retry = call(input, 'same');
+  // The retry takes the place over. An error keeps the two from alternating.
+  await assert.rejects(lost, { status: 409 });
+  assert.ok(await asleep(room, retry));
   await start(2);
-  await Promise.all(calls);
+  assert.equal((await retry).waiting, true);
   const [a, b] = await Promise.all([call(input, 'same'), call(input, 'same')]);
   assert.ok(a.assignment);
   assert.deepEqual(a, b);
@@ -457,6 +468,21 @@ test('waiting workers cannot use up the places of other waits', async () => {
   const extra = await call(waiting('Extra'));
   assert.equal(extra.assignment, null);
   assert.equal(extra.waiting, undefined);
+  // A worker whose client timed out still has its place, first in line.
+  const input = waiting('Retry');
+  const other = await open();
+  const lost = other.call(input, 'retry');
+  assert.ok(await asleep(other.room, lost));
+  const rest = names(99).map((name) => other.call(waiting(name)));
+  assert.ok(await asleep(other.room, Promise.race(rest)));
+  const retry = other.call(input, 'retry');
+  await assert.rejects(lost, { status: 409 });
+  assert.ok(await asleep(other.room, Promise.race([retry, ...rest])));
+  await other.start();
+  assert.equal((await retry).waiting, true);
+  assert.ok(await asleep(other.room, Promise.race(rest)));
+  void other.room.pause(editor, true);
+  await Promise.allSettled(rest);
   const watching = names(128).map(() => room.activity(lead, 0, 3));
   assert.ok(await asleep(room, Promise.race(watching)));
   assert.equal((await room.activity(lead, 0, 3)).status, 429);
