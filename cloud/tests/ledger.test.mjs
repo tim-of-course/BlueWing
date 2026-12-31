@@ -1,5 +1,7 @@
 import { mock, test } from 'bun:test';
 import assert from 'node:assert/strict';
+import { starterAssemblies } from '../../src/core/assemblies.ts';
+import { validateProject } from '../../src/core/commands.ts';
 import { createProject } from '../../src/core/geometry.ts';
 import { Problem } from '../src/common.ts';
 import { Ledger, unwrap } from '../src/ledger.ts';
@@ -9,6 +11,9 @@ import {
   prepare,
   initialPlan,
 } from '../src/queries.ts';
+import { submission } from '../src/work.ts';
+import { room, workspace } from '../src/env.ts';
+import { agent, rooms } from './rooms.mjs';
 
 // Count the actual KV writes. The integration test in wake.mjs also checks
 // the same handoff through Wrangler, across restart and draft cleanup.
@@ -131,6 +136,435 @@ test('drafts retain legacy full snapshots independently of the new pin setting',
   const wrong = new Ledger(store(), true);
   wrong.seedWorkspace(JSON.stringify(project), 34, true);
   assert.throws(() => wrong.snapshot(0), /Incorrect parent revision/);
+});
+/** Main and a phase, each with a shared wall condition, an opening, a review
+ * mark and a plan snippet. */
+function detailedProject() {
+  const project = createProject('Detailed', 'detailed');
+  project.sheets.s = {
+    id: 's',
+    assetId: 'pdf',
+    name: 'A1',
+    pageIndex: 0,
+    width: 600,
+    height: 400,
+    calibration: { feetPerUnit: 0.1 },
+  };
+  const wall = Object.values(starterAssemblies()).find((r) => r.wallTemplate);
+  const main = Object.values(project.takeoffs)[0];
+  const phase = { id: 'p', name: 'Phase', kind: 'phase', owned: {} };
+  project.takeoffs.p = phase;
+  for (const [k, target] of [
+    ['m', project],
+    ['p', phase],
+  ]) {
+    const ids = [1, 2, 3, 4].map((n) => k + n);
+    for (const [n, id] of ids.entries())
+      project.geometries[id] = {
+        id,
+        name: id,
+        sheetId: 's',
+        kind: 'path',
+        points: [
+          { x: 10, y: 10 + 10 * n },
+          { x: 210, y: 10 + 10 * n },
+        ],
+      };
+    const [group, recipe, use] = [k + '-g', k + '-r', k + '-a'];
+    project.groups[group] = { id: group, name: group, geometryIds: ids };
+    project.recipes[recipe] = { ...wall, id: recipe };
+    const condition = {
+      id: 'c',
+      distance: 0,
+      kind: 'corner',
+      count: 1,
+      memberOffsets: [{ along: 0, face: 0 }],
+    };
+    project.assignments[use] = {
+      id: use,
+      groupId: group,
+      recipeId: recipe,
+      inputs: {},
+      allowances: {},
+      geometryDetails: {
+        [k + 1]: { wall: { conditions: [condition] } },
+        [k + 2]: {
+          wall: { conditions: [{ ...condition, ownerWallId: `${use}/${k}1` }] },
+        },
+      },
+    };
+    target.construction = {
+      openings: { [k + '-o']: opening(k, 2) },
+      headers: {},
+      levels: { [k + '-l']: { id: k + '-l', name: 'L', elevation: 0 } },
+      placements: {},
+    };
+    target.review = {
+      snippets: { [k + '-s']: snippet(k, 'Detail') },
+      marks: { [k + '-k']: mark(k, 4) },
+    };
+    if (target === phase)
+      phase.owned = {
+        geometries: ids,
+        groups: [group],
+        recipes: [recipe],
+        assignments: [use],
+      };
+  }
+  return { project, main: main.id };
+}
+const opening = (k, distance, wall = 3) => ({
+  id: k + '-o',
+  wallId: `${k}-a/${k}${wall}`,
+  distance,
+  width: 3,
+  sill: 0,
+  height: 7,
+  jambCount: 1,
+});
+const mark = (k, wall) => ({
+  id: k + '-k',
+  target: { kind: 'wall', id: `${k}-a/${k}${wall}` },
+  status: 'question',
+  note: '',
+});
+const snippet = (k, name) => ({
+  id: k + '-s',
+  name,
+  sheetId: 's',
+  bounds: { x: 0, y: 0, width: 300, height: 200 },
+  sources: [{ kind: 'geometry', id: k + 4 }],
+  geometryIds: [k + 4],
+  annotations: [],
+  note: '',
+});
+
+test('a cold draft reads its base once and shares unchanged records', async () => {
+  const { project, main } = detailedProject();
+  const parent = new Ledger(store(), true);
+  parent.initialize(project);
+  const base = parent.exportBase(0);
+  const rows = store();
+  const open = () => {
+    const draft = new Ledger(rows, true);
+    draft.seedWorkspace(base, 0, true);
+    return draft;
+  };
+  const move = { ids: ['m1'], dx: 1, dy: 0 };
+  await open().edit(actor, {
+    expectedRevision: 0,
+    operationId: 'operation-1',
+    takeoffId: main,
+    name: 'geometry.move',
+    payload: move,
+  });
+  const parse = JSON.parse;
+  let parsed = 0;
+  JSON.parse = (text, ...rest) => {
+    if (text === base) parsed++;
+    return parse(text, ...rest);
+  };
+  let draft, before;
+  try {
+    draft = open();
+    assert.equal(draft.session.accepted.revision, 1);
+    before = draft.snapshot(0);
+  } finally {
+    JSON.parse = parse;
+  }
+  assert.equal(parsed, 1);
+  const { accepted } = draft.session;
+  assert.equal(accepted.geometries.m1.points[0].x, 11);
+  assert.equal(before.geometries.m1.points[0].x, 10);
+  for (const key of ['geometries', 'groups', 'recipes', 'assignments'])
+    for (const id of Object.keys(before[key]))
+      if (id !== 'm1') assert.equal(accepted[key][id], before[key][id]);
+});
+
+/** One saved project and an open draft of it, in rooms that can sleep. */
+async function openDraft() {
+  const { project, main } = detailedProject();
+  const world = rooms();
+  world.env.RELEASE = { id: 'one' };
+  const live = () => room(world.env, agent, 'job');
+  unwrap(await live().initialize({ ...project, id: 'job' }));
+  const plan = [{ takeoffId: main, agent: 'A', scope: 'S', sheetId: 's' }];
+  const [work] = unwrap(await live().start(agent, 'operation-start', plan));
+  const address = { projectId: 'job', workId: work.id };
+  const draft = () => workspace(world.env, agent, 'job', work.id);
+  let count = 0;
+  const change = (expectedRevision, dx = 1) => ({
+    operationId: 'operation-' + String(count++),
+    expectedRevision,
+    name: 'geometry.move',
+    payload: { ids: ['m1'], dx, dy: 0 },
+  });
+  return {
+    world,
+    rows: world.saved.get('org:job').rows,
+    draftRows: () => world.saved.get('org:job:' + work.id).rows,
+    live: () => live().edit(agent, { ...change(0), takeoffId: main }),
+    edit: (revision) => draft().edit(agent, address, change(revision)),
+    base: () => live().base(agent, work.id, true, undefined, undefined, true),
+    read: () => draft().query(agent, address, { collection: 'geometries' }),
+  };
+}
+const damage = (rows, key, from, to) => {
+  const text = rows.get(key);
+  assert.ok(text.includes(from), key);
+  rows.set(key, text.replace(from, to));
+};
+
+test('only the release that checked a project vouches for its text', async () => {
+  const rows = store();
+  const live = new Ledger(rows, true);
+  live.initialize(detailedProject().project);
+  const text = live.exportBase(0);
+  assert.equal(live.checkedBase(0, text), false);
+  assert.equal(live.checkedBase(0, text + ' ', 'one'), false);
+  assert.equal(live.checkedBase(0, text, 'one'), true);
+  unwrap(await rename(live, 0, 'later'));
+  // The mark survives sleep, and a cold room checks nothing to read it.
+  const cold = new Ledger(rows, true);
+  assert.equal(cold.checkedBase(0, cold.exportBase(0), 'one'), true);
+  assert.equal(cold.checkedBase(0, cold.exportBase(0), 'two'), false);
+  // Nobody has checked this revision as loaded from its rows.
+  assert.equal(cold.checkedBase(1, cold.exportBase(1), 'one'), false);
+  damage(rows.rows, 'snapshot:0', '"x":10', '"x":11');
+  const damaged = new Ledger(rows, true);
+  assert.equal(damaged.checkedBase(0, damaged.exportBase(0), 'one'), false);
+});
+
+test('a room that slept right after a start still vouches for its project', async () => {
+  const { world, base } = await openDraft();
+  world.evict();
+  assert.equal(unwrap(await base()).checkedBy, 'one');
+  world.env.RELEASE = { id: 'two' };
+  assert.equal(unwrap(await base()).checkedBy, undefined);
+});
+
+/** Release one accepted a project that this code's full check refuses. */
+async function acceptedByOne() {
+  const draft = await openDraft();
+  const { world, rows, read } = draft;
+  unwrap(await read());
+  // Stand in for a rule that release two adds. Release one accepted this.
+  damage(rows, 'snapshot:0', '"points":[{"x":10,"y":10}', '"points":[{"y":10}');
+  const accepting = new Ledger(world.saved.get('org:job'), true);
+  const text = accepting.exportBase(0);
+  accepting.active = {
+    observation: { expectedRevision: 0 },
+    serializeProject: () => text,
+  };
+  assert.equal(accepting.checkedBase(0, text, 'one'), true);
+  world.evict();
+  unwrap(await read());
+  world.evict();
+  return draft;
+}
+for (const [name, release] of [
+  ['a new release', { id: 'two' }],
+  ['a missing version', undefined],
+  ['an empty version', { id: '' }],
+])
+  test(name + ' checks every open project again', async () => {
+    const { world, rows, read, edit } = await acceptedByOne();
+    world.env.RELEASE = release;
+    assert.equal((await read()).status, 500);
+    assert.equal((await edit(0)).status, 500);
+    assert.equal(rows.get('revision'), 0);
+  });
+
+test('an empty version never saves or matches a mark', async () => {
+  const { world, rows, base } = await openDraft();
+  world.env.RELEASE = { id: '' };
+  const text = unwrap(await base()).base;
+  rows.set('checked:0', rows.get('checked:0').replace('one:', ':'));
+  assert.equal(unwrap(await base()).checkedBy, undefined);
+  assert.equal(new Ledger(store(), true).checkedBase(0, text, ''), false);
+});
+
+test('a rollback checks again what the later release checked', async () => {
+  const { world, rows, base } = await openDraft();
+  const live = () => new Ledger(world.saved.get('org:job'), true);
+  const later = live();
+  assert.ok(later.session);
+  assert.equal(later.checkedBase(0, later.exportBase(0), 'two'), true);
+  assert.match(rows.get('checked:0'), /^two:/);
+  world.evict();
+  assert.equal(unwrap(await base()).checkedBy, undefined);
+});
+
+test('a draft does not trust a project room on another release', async () => {
+  const { world, read, edit } = await acceptedByOne();
+  // The project room keeps the release it started with.
+  world.env.PROJECTS.getByName('org:job').env = { ...world.env };
+  world.env.RELEASE = { id: 'two' };
+  assert.equal((await read()).status, 500);
+  assert.equal((await edit(0)).status, 500);
+});
+
+test('damaged rows are refused, not edited', async () => {
+  const point = ['"points":[{"x":10,', '"points":[{'];
+  for (const [key, spoil] of [
+    ['snapshot:0', (rows, key) => damage(rows, key, ...point)],
+    ['snapshot:0', (rows, key) => rows.set(key, rows.get(key).slice(0, -9))],
+    ['snapshot:0', (rows, key) => rows.delete(key)],
+  ]) {
+    const { world, rows, live, read, edit } = await openDraft();
+    unwrap(await read());
+    world.evict();
+    spoil(rows, key);
+    const before = JSON.stringify([...rows]);
+    for (const attempt of [read, () => edit(0), live])
+      assert.equal((await attempt()).status, 500);
+    assert.equal(JSON.stringify([...rows]), before);
+  }
+  for (const spoil of [
+    (rows) => damage(rows, 'edit:1', '"points":[{"x":11,', '"points":[{'),
+    (rows) => rows.set('edit:1', rows.get('edit:1').slice(0, -9)),
+    (rows) => rows.delete('edit:1'),
+  ]) {
+    const { world, draftRows, read, edit } = await openDraft();
+    unwrap(await edit(0));
+    world.evict();
+    spoil(draftRows());
+    const before = JSON.stringify([...draftRows()]);
+    for (const attempt of [read, () => edit(1)])
+      assert.equal((await attempt()).status, 500);
+    assert.equal(JSON.stringify([...draftRows()]), before);
+  }
+});
+
+test('nothing can change the base that a draft shares', async () => {
+  const { project, main } = detailedProject();
+  const parent = new Ledger(store(), true);
+  parent.initialize(project);
+  const text = parent.exportBase(0);
+  for (const checked of [true, false]) {
+    const rows = store();
+    const open = () => {
+      const draft = new Ledger(rows, true);
+      draft.seedWorkspace(text, 0, true, checked);
+      return draft;
+    };
+    unwrap(await rename(open(), 0, 'New'));
+    // After sleep the head is a separate object that shares its records.
+    const draft = open();
+    assert.equal(draft.session.projectName, 'New');
+    const base = draft.snapshot(0);
+    const frozen = (value) => {
+      if (!value || typeof value !== 'object') return;
+      assert.ok(Object.isFrozen(value));
+      Object.values(value).forEach(frozen);
+    };
+    frozen(base);
+    assert.throws(() => (base.name = 'Else'), TypeError);
+    assert.throws(() => base.groups['m-g'].geometryIds.push('x'), TypeError);
+    const { construction } = base.takeoffs.p;
+    assert.throws(() => delete construction.openings['p-o'], TypeError);
+    assert.ok(base.takeoffs[main]);
+    assert.equal(JSON.stringify(draft.snapshot(0)), text);
+  }
+});
+
+test('a draft that shares its base matches one with its own copy', async () => {
+  const { project, main } = detailedProject();
+  const parent = new Ledger(store(), true);
+  parent.initialize(project);
+  const base = parent.exportBase(0);
+  const tally = {};
+  for (let seed = 1; seed <= 6; seed++) {
+    let state = seed * 7919;
+    const random = (n) => (state = (state * 48271) % 2147483647) % n;
+    const pick = (list) => list[random(list.length)];
+    const shared = { rows: store(), link: true };
+    const copied = { rows: store(), link: false };
+    const open = (draft) => {
+      draft.ledger = new Ledger(draft.rows, true);
+      if (draft.ledger.needsBase)
+        draft.ledger.seedWorkspace(base, 0, draft.link, seed % 2 === 0);
+    };
+    // The last seed goes past its own saved copy at revision 64.
+    for (let n = 0; n < (seed === 6 ? 90 : 30); n++) {
+      const k = pick(['m', 'p']);
+      const id = k + (1 + random(5));
+      const [name, payload] = pick([
+        ['geometry.move', { ids: [id], dx: random(9), dy: 1 }],
+        ['geometry.delete', { id }],
+        [
+          'geometry.put',
+          {
+            ...project.geometries.m1,
+            id,
+            sheetId: pick(['s', 's', 's', 'none']),
+          },
+        ],
+        ['group.updateMembers', { id: k + '-g', add: [id] }],
+        ['group.updateMembers', { id: k + '-g', remove: [id] }],
+        ['opening.put', opening(k, random(22), 1 + random(4))],
+        ['opening.delete', { id: k + '-o' }],
+        ['review.mark', mark(k, 1 + random(4))],
+        ['snippet.put', snippet(k, pick(['Detail', 'Other', ' ']))],
+        ['level.put', { id: k + '-l', name: 'L', elevation: random(20) }],
+        ['assignment.put', project.assignments[k + '-a']],
+        ['project.rename', { name: 'Name ' + n }],
+        ['history.undo', {}],
+        ['history.redo', {}],
+      ]);
+      const cold = random(2);
+      const results = [];
+      for (const draft of [shared, copied]) {
+        if (cold || !draft.ledger) open(draft);
+        const { ledger } = draft;
+        const scoped = !/^(history|project)/.test(name);
+        const reply = await ledger.run(() =>
+          ledger.edit(actor, {
+            expectedRevision: ledger.head,
+            operationId: 'operation-' + n,
+            ...(scoped && { takeoffId: k === 'm' ? main : 'p' }),
+            name,
+            payload,
+          }),
+        );
+        const { session } = ledger;
+        results.push(
+          JSON.stringify([reply, session.accepted, session.history]),
+        );
+        const key = name + (reply.ok ? '' : ' refused');
+        tally[key] = (tally[key] ?? 0) + 1;
+      }
+      assert.equal(results[0], results[1], `seed ${seed}, edit ${n}, ${name}`);
+    }
+    const [mine, own] = await Promise.all(
+      [shared, copied].map(async (draft) => {
+        open(draft);
+        const { ledger } = draft;
+        validateProject(structuredClone(ledger.session.accepted));
+        const work = { id: 'w', takeoffId: main, scope: 's' };
+        const proposal = await submission(
+          { projectId: 'detailed', workId: 'w' },
+          work,
+          'submit',
+          ledger.snapshot(0),
+          ledger.session.accepted,
+        );
+        // The copy also saves its first revision and an activity log. Model
+        // names are random IDs, so they differ between any two drafts.
+        const saved = [...draft.rows.rows]
+          .filter(
+            ([key]) =>
+              !/^(snapshot:0|baseRevision|model-names$|audit:)/.test(key),
+          )
+          .sort(([a], [b]) => (a < b ? -1 : 1));
+        return JSON.stringify([proposal, saved]);
+      }),
+    );
+    assert.equal(mine, own);
+    assert.equal(JSON.stringify(shared.ledger.snapshot(0)), base);
+  }
+  for (const name of ['opening.put', 'review.mark', 'snippet.put'])
+    assert.ok(tally[name] && tally[name + ' refused'], JSON.stringify(tally));
 });
 test('one page of changes covers many small edits and stays short', async () => {
   const catchUp = async (count, name, limit) => {

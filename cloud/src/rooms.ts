@@ -830,6 +830,14 @@ export class ProjectRoom extends DurableObject<Env> {
         plan,
         active(this.ledger),
       );
+      // The project is open and checked now. The room may sleep before a draft
+      // asks for it.
+      if (!this.ledger.isLarge(revision))
+        this.ledger.checkedBase(
+          revision,
+          this.ledger.exportBase(revision),
+          this.env.RELEASE?.id,
+        );
       const order = workCursor(this.ledger) * 32;
       if (queue)
         for (const [index, work] of assigned.entries())
@@ -963,7 +971,16 @@ export class ProjectRoom extends DurableObject<Env> {
           ? this.ledger.exportBase(work.baseRevision)
           : this.ledger.snapshot(work.baseRevision)
         : undefined;
-      return { work, base, live: this.ledger.modelName(work.baseRevision) };
+      const release = this.env.RELEASE?.id;
+      const checked =
+        typeof base === 'string' &&
+        this.ledger.checkedBase(work.baseRevision, base, release);
+      return {
+        work,
+        base,
+        live: this.ledger.modelName(work.baseRevision),
+        checkedBy: checked ? release : undefined,
+      };
     });
   }
   review(
@@ -1168,6 +1185,8 @@ export class WorkRoom extends DurableObject<Env> {
         state.base,
         state.work.baseRevision,
         this.env.WORKSPACE_STORAGE === 'pinned',
+        // During a deploy the project room can still run another release.
+        !!state.checkedBy && state.checkedBy === this.env.RELEASE?.id,
       );
     return state;
   }
