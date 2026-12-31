@@ -311,12 +311,16 @@ interface Page {
   limit: number;
   offset: number;
 }
+export interface Quantities extends Page {
+  /** Name the project, so a cloud renderer can reuse its estimate. */
+  cloud?: boolean;
+}
 /** Check a draft against the live project without changing either. */
 export async function reviewWork(
   ledger: Ledger,
   work: Work,
   proposal: Submission,
-  quantities?: Page | null,
+  quantities?: Quantities | null,
   recordPage?: Page | null,
 ) {
   const { session } = ledger;
@@ -353,13 +357,16 @@ export async function reviewWork(
     409,
     'Quantity impact requires the reviewed takeoff to still exist.',
   );
+  const { cloud, ...page } = quantities;
   const task: Omit<ModelTask, 'project'> = {
     kind: 'calculate',
     takeoffId: work.takeoffId,
     command: { name: 'impact' },
     impact: proposal.patch,
-    ...quantities,
+    ...page,
   };
+  if (cloud && !ledger.server)
+    task.model = ledger.modelName(summary.liveRevision);
   const job = {
     projectId: proposal.address.projectId,
     revision: summary.liveRevision,

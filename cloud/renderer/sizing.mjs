@@ -23,6 +23,7 @@ async function job(task) {
           key: model ? 'model' : 'pdf',
           size: model ? 0 : bytes.length,
           task,
+          scope: 'sizing',
         }),
       ),
     );
