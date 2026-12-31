@@ -91,6 +91,9 @@ const call = z.object({
   payload: z.record(z.string(), z.unknown()).optional(),
 });
 const commands = z.array(call).min(1).max(300);
+const draftCommands = commands.describe(
+  'Start new record IDs with workId’s first 8 characters.',
+);
 const edit = {
   ...project,
   expectedRevision: z.int().nonnegative(),
@@ -625,7 +628,7 @@ function createServer(
   );
   tool(
     'project_read',
-    'Get sheet index, takeoffs, counts and current revision, or filter one collection. Optional workId reads that fixed head. Bounds filter traces and annotations by bounding box. For groups over 64 members, pass the returned members filter. To add or remove only a few traces use group.updateMembers. Geometry measurements include all points. Use nextPointOffset for traces over 500 points.',
+    'Get sheet index, takeoffs, counts and current revision, or filter one collection. Optional workId reads that fixed head. Bounds filter traces and annotations by bounding box. For groups over 64 members, pass the returned members filter. Change members with group.updateMembers. Geometry measurements include all points. Use nextPointOffset for traces over 500 points.',
     {
       ...target,
       ...pagination,
@@ -714,7 +717,7 @@ function createServer(
   );
   tool(
     'sheet_render',
-    'Return 1–6 exact PDF crops with pixel transforms. Set maxDimension for the longest edge (default 1536). Omit bounds for a full page. Use combined for overlays. Keep PNG for linework, or set jpegQuality for scans.',
+    'Return 1–6 exact PDF crops with pixel transforms. Set maxDimension for the longest edge (default 1536). Omit bounds for a full page. Use combined for overlays.',
     {
       ...target,
       ...placement,
@@ -776,7 +779,7 @@ function createServer(
   );
   tool(
     'sheet_inspect',
-    'Inspect one detail in one call. Get calibration, embedded labels, exact vector segments and up to 16 intersecting traces with measurements, groups and assignments at one revision. Specify maxDimension or maxImageBytes for an image (combined by default). Limit and near affect PDF segments. Use project_read for more records. Verify scans and obscured lines visually.',
+    'Get one detail’s calibration, embedded labels, exact vector segments and up to 16 intersecting traces with measurements, groups and assignments. Specify maxDimension or maxImageBytes for an image (combined by default). Limit and near affect PDF segments. Use project_read for more records. Verify scans and obscured lines visually.',
     {
       ...target,
       ...placement,
@@ -1123,7 +1126,7 @@ function createServer(
   );
   tool(
     'work_next',
-    'Claim a draft with a unique worker name. Set inspect to {} for its first sheet inspection, adding maxDimension for a crop. The claim comes first, even on inspection failure. Pass workId, revision and attempt to work_edit. Report ready or blocked, optionally taking more work. Use status finish with report.commands to save and review a final batch at expectedRevision before taking the next job. Check saved.status. Warnings or conflicts block the saved draft. Release keeps edits. Optional leaseSeconds permits takeover after expiry. Renew with status renew, leaseSeconds and takeNext false. If empty, use activity and retry at nextExpiry (Unix seconds) without a report. Use a new operationId per pull, the same one on retry.',
+    'Claim a draft with a unique worker name. Add inspect ({} for data, maxDimension for a crop) to see it too. The claim holds even if inspection fails. Report finish with the whole batch, at the expectedRevision before it, to save, review and claim the next draft in one call. Warnings or conflicts make saved.status blocked. Or use work_edit, then report ready or blocked. Release keeps edits. leaseSeconds permits takeover after expiry. Renew with status renew, leaseSeconds and takeNext false. If empty, retry at nextExpiry (Unix seconds) without a report. New operationId per pull, same one on retry.',
     {
       ...project,
       operationId: key,
@@ -1147,7 +1150,7 @@ function createServer(
           attempt: z.int().positive(),
           status: z.enum(['ready', 'blocked', 'release', 'renew', 'finish']),
           note: z.string().min(1).max(320).optional(),
-          commands: commands.optional(),
+          commands: draftCommands.optional(),
         })
         .optional(),
     },
@@ -1255,11 +1258,12 @@ function createServer(
     tool(
       branch ? 'work_edit' : 'project_edit',
       branch
-        ? 'Save an atomic batch on a private workspace. Pass its exact revision, unique operationId and the attempt from work_next for queued tasks. Set review true for a fresh conflict and overlap check after saving. A reviewError still means the edit is saved.'
+        ? 'Save one atomic batch on a private workspace. Pass its revision, and the attempt from work_next if queued. Set review true to check conflicts and overlaps too. The edit is saved even with a reviewError.'
         : 'Save one atomic live edit batch. Use work_start for parallel work. Reuse an operationId only for an identical retry.',
       branch
         ? {
             ...edit,
+            commands: draftCommands,
             workId: key,
             attempt: z.int().positive().optional(),
             review: z.boolean().optional(),

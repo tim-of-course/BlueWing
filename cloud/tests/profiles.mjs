@@ -65,6 +65,24 @@ try {
     if (!profile) continue;
     assert.ok(compare[profile].characters < compare.full.characters * 0.6);
     const names = list.map((t) => t.name);
+    if (profile === 'trace') {
+      // The instructions lead to one call per region. Every tool they and
+      // the claim name must be in this view.
+      const text = primary.getInstructions();
+      for (const word of ['work_next finish', 'inspect', 'In parallel'])
+        assert.ok(text.includes(word), word);
+      const pull = list.find((t) => t.name === 'work_next');
+      for (const [tool] of (text + pull.description).matchAll(
+        /\b(?:work|sheet|command|project)_[a-z]+/g,
+      ))
+        assert.ok(names.includes(tool), tool);
+      const save = list.find((t) => t.name === 'work_edit').inputSchema;
+      for (const { commands } of [
+        pull.inputSchema.properties.report.properties,
+        save.properties,
+      ])
+        assert.match(commands.description, /new record IDs with workId/);
+    }
     assert.ok(!names.includes('project_edit'));
     assert.equal(names.includes('work_edit'), profile === 'trace');
     assert.equal(names.includes('work_submit'), profile === 'lead');
