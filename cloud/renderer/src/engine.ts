@@ -15,6 +15,7 @@ Object.assign(globalThis, { Path2D });
 if (!parentPort) throw new Error('Expected a PDF worker thread');
 const port = parentPort;
 let document: PdfiumDocument | undefined;
+const decodedImages = 64 * 1024 * 1024;
 let opened: string | undefined;
 const idle = () => {};
 async function open(key: string, size: number, directory?: Uint8Array) {
@@ -43,6 +44,10 @@ async function open(key: string, size: number, directory?: Uint8Array) {
     undefined,
     warm,
   );
+  // PDFium keeps decoded images under everything a decode depends on, so crops
+  // of a scan reuse one and get the same pixels. A failed source read ends this
+  // thread, so a damaged decode is never reused.
+  document.runtime.fn.EPDF_SetDecodedImageBudget(decodedImages);
   opened = key;
   return document;
 }
