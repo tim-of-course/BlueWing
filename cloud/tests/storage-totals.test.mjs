@@ -29,8 +29,7 @@ const uuid = (n) => '00000000-0000-4000-8000-' + String(n).padStart(12, '0');
 function setup() {
   const db = new Database(':memory:');
   db.exec('PRAGMA foreign_keys=ON');
-  for (const sql of migrations)
-    if (sql !== migrations[totals]) db.exec(sql);
+  for (const sql of migrations) if (sql !== migrations[totals]) db.exec(sql);
   for (const org of ['a', 'b'])
     db.exec(`INSERT INTO organizations(id,name) VALUES('${org}','O');
       INSERT INTO members(id,org_id,name,role) VALUES('m${org}','${org}','M','owner');
