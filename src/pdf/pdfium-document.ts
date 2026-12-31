@@ -15,7 +15,9 @@ import {
   type LineIndex,
   type LineMatches,
   type Native,
+  type Matrix,
 } from './vector-lines';
+import { detailRows, findScans, type Scan } from './scan-detail';
 import {
   pdfTitleBlockBounds,
   searchLetters,
@@ -41,6 +43,7 @@ export interface WarmRuntime {
 interface ParsedPage {
   page: Ptr;
   text: Ptr;
+  scans?: Scan[];
 }
 
 function add(pointer: Ptr, bytes: number): Ptr {
@@ -754,20 +757,21 @@ export class PdfiumDocument {
     return this.withPage(
       sheet.pageIndex,
       check,
-      ({ page }) => this.drawOnce(page, sheet, bounds, scale, check, wait),
+      (entry) => this.drawOnce(entry, sheet, bounds, scale, check, wait),
       wait,
       full ? 'full' : 'crop',
     );
   }
 
   private async drawOnce(
-    page: Ptr,
+    entry: ParsedPage,
     sheet: Sheet,
     bounds: PdfRenderBounds,
     scale: number,
     check: Check,
     wait: Wait,
   ) {
+    const { page } = entry;
     const module = this.runtime.fn;
     const mem = this.runtime.mem;
     const width = Math.ceil(bounds.width * scale),
@@ -777,10 +781,6 @@ export class PdfiumDocument {
       matrix = NULL_PTR,
       clip = NULL_PTR;
     try {
-      pixels = this.allocate(width * height * 4);
-      bitmap = module.FPDFBitmap_CreateEx(width, height, 4, pixels, width * 4);
-      if (!bitmap) throw new Error('Unable to allocate the PDF bitmap');
-      module.FPDFBitmap_FillRect(bitmap, 0, 0, width, height, 0xffffffff);
       matrix = this.allocate(24);
       clip = this.allocate(16);
       const rotation = sheet.rotation ?? 0;
@@ -794,7 +794,7 @@ export class PdfiumDocument {
         y = -bounds.y * scale;
       // PDFium supplies the normalized crop-origin/Y-flip transform. Add the
       // sheet's rotation, physical units, exact output scale and region offset.
-      const transforms: Record<number, number[]> = {
+      const transforms: Record<number, Matrix> = {
         0: [s, 0, 0, s, x, y],
         90: [0, s, -s, 0, rawHeight * s + x, y],
         180: [-s, 0, 0, -s, rawWidth * s + x, rawHeight * s + y],
@@ -802,6 +802,20 @@ export class PdfiumDocument {
       };
       const transform = transforms[rotation];
       if (!transform) throw new Error('Invalid PDF page rotation');
+      entry.scans ??= findScans(this.runtime, page);
+      // The clip keeps drawing out of any extra rows, which are never read.
+      const rows = detailRows(
+        this.runtime,
+        page,
+        entry.scans,
+        transform,
+        width,
+        height,
+      );
+      pixels = this.allocate(width * rows * 4);
+      bitmap = module.FPDFBitmap_CreateEx(width, rows, 4, pixels, width * 4);
+      if (!bitmap) throw new Error('Unable to allocate the PDF bitmap');
+      module.FPDFBitmap_FillRect(bitmap, 0, 0, width, rows, 0xffffffff);
       transform.forEach((value, index) => {
         mem.poke(matrix, 'f32', value, index * 4);
       });

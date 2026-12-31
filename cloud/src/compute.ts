@@ -28,9 +28,10 @@ import { attempt, unwrap, type Outcome } from './ledger';
 import { directoryKey, pagesKey } from './pdf-index';
 import { reserve } from './allowance';
 import { engine } from './remote';
-const engineVersion = 'pdfium-3';
+// Change this when the same request draws different pixels.
+const engineVersion = 'pdfium-4';
 // Page text saved by earlier renderers does not say if a search can use it.
-const textVersion = engineVersion + '-searchable';
+const textVersion = 'pdfium-3-searchable';
 export type PageLookup = { id: string; version: string };
 export type ExtractedPage = PageLookup & { bytes: ArrayBuffer };
 // These are the only PDF results worth keeping with the project. A search

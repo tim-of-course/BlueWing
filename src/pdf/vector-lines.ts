@@ -1,7 +1,7 @@
 import type { PdfRuntimeModule, Ptr } from '@embedpdf/engine-runtime';
 import type { Point, Sheet } from '../core/types';
 
-type Matrix = NonNullable<Sheet['pdfToPage']>;
+export type Matrix = NonNullable<Sheet['pdfToPage']>;
 export interface Probe {
   bounds: { x: number; y: number; width: number; height: number };
   near?: Point;
@@ -18,7 +18,7 @@ export interface LineMatches {
   more: boolean;
   scanLimited: boolean;
 }
-function compose(
+export function compose(
   [a, b, c, d, e, f]: Matrix,
   [g, h, i, j, k, l]: Matrix,
 ): Matrix {
