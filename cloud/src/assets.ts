@@ -74,12 +74,12 @@ async function start(
       400,
       'Invalid PDF part hashes',
     );
-    // Uploads are browser-only. A project-scoped agent cannot use a digest
-    // as a way to request a file from another project.
+    // Only a connection to every project can issue an upload link, so a digest
+    // never reaches a file its sender could not already read.
     requireThat(
-      actor.kind === 'session',
+      actor.kind === 'session' || actor.upload,
       403,
-      'Use the web editor to import a PDF.',
+      'Use the web editor or an upload link to import a PDF.',
     );
     lookup = await sourceKey(actor.orgId, size, sums);
     // A browser hint is only a lookup. Only a published, server-verified

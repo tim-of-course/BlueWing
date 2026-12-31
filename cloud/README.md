@@ -20,13 +20,13 @@ The script builds the renderer and invokes the [guarded browser build](../README
 
 ## Terminal AI
 
-Apply D1 migration 0007 before deploying the updated Worker. See [Terminal AI setup, permissions and packaging](../docs/terminal-ai.md) for the provider-independent CLI. The hosted build serves the Node file. Native executables are separate release artifacts.
+Apply every D1 migration, through 0011, before deploying the updated Worker. See [Terminal AI setup, permissions and packaging](../docs/terminal-ai.md) for the provider-independent CLI. The hosted build serves the Node file and the plan uploader that agents run. Native executables are separate release artifacts.
 
 ## Connect T3 and other stdio clients
 
 The [stdio adapter](scripts/mcp-stdio.mjs) uses the same MCP SDK as the pilot. It forwards requests to Bluewing over HTTPS. It starts no listener, renderer or model. A running device helper for the same Bluewing member and project can still supply compute.
 
-1. Open a test project. Under **Settings → Agents → Create a connection key**, issue a **Propose changes** key scoped to that project. Keep the organization login key out of MCP.
+1. Under **Settings → Agents → Create a connection key**, issue a **Propose changes** key. It covers every project in the organization. Keep the organization login key out of MCP.
 2. Store a JSON object with the fields `url` (the full HTTPS endpoint ending in `/mcp`) and `token` (the connection key without the Bearer prefix) in a private, user-only file outside the checkout. This file contains the raw key.
 3. From the repository root, run `bun build cloud/scripts/mcp-stdio.mjs --target=node --outfile=tmp/bluewing-t3-stdio.mjs`. Copy the bundle to a stable folder outside the worktree.
 4. In T3, add a command MCP server named `bluewing` for the intended project. Use the absolute path to Node as the command. Pass the absolute bundle and JSON paths as two arguments. Every new thread in that T3 project can use this grant.
@@ -75,7 +75,7 @@ bun run test:platform
 bun x --no-install tsc --noEmit -p cloud
 bun x --no-install tsc --noEmit -p cloud/client
 bun x --no-install tsc --noEmit -p cloud/renderer
-bun test cloud/tests/ledger.test.mjs cloud/tests/directory-plans.test.mjs cloud/tests/sign-in.test.mjs cloud/tests/identity.test.mjs cloud/tests/skills.test.mjs cloud/tests/trash.test.mjs cloud/tests/renderer-busy.test.mjs cloud/tests/pdf-index.test.mjs
+bun test cloud/tests/ledger.test.mjs cloud/tests/directory-plans.test.mjs cloud/tests/sign-in.test.mjs cloud/tests/identity.test.mjs cloud/tests/skills.test.mjs cloud/tests/trash.test.mjs cloud/tests/renderer-busy.test.mjs cloud/tests/pdf-index.test.mjs cloud/tests/uploads.test.mjs
 node --test cloud/renderer/test.mjs cloud/renderer/heartbeat.test.mjs cloud/scripts/rates.test.mjs
 bun run test:cloud
 ```
@@ -112,6 +112,7 @@ With the two local processes running, use `node cloud/tests/NAME.mjs` for the fo
 | `copies`                                | Independent project copies, pinned historical recovery, immutable source sharing, scoped access and pagination                                                                                                                                                                                                 |
 | `storage`                               | Accounted bytes for uploads, attachment and original storage, linked savings and stopped imports. Verifies access after a member is removed. Run alone on a QA organization.                                                                                                                                   |
 | `transfers`                             | Quota reservations, failed import cleanup, ownership checks and protection of published sources                                                                                                                                                                                                                |
+| `uploads`                               | One connection creates a project, uploads PDFs and imports a `.bluewing` file with the downloaded uploader. Checks repeats, what a link can reach, and revocation.                                                                                                                                             |
 | `trash`                                 | Local server only. Trash ends every access, recovery is exact, and permanent deletion keeps a shared PDF until its last project is gone. It backdates its own projects and runs the hourly job.                                                                                                                |
 | `shift`                                 | Twelve MCP clients inspect and trace a synthetic plan, lose the personal helper for four rounds, verify quantities, then review and merge. Run with `bun scripts/heavy.ts -- node cloud/tests/shift.mjs`.                                                                                                      |
 | `device`, `bridge`, `team`              | Outbound compute, loopback MCP, multiple agents, team isolation and fallback                                                                                                                                                                                                                                   |

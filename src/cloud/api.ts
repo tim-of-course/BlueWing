@@ -2,6 +2,11 @@ import { apiVersion } from './protocol';
 
 let memberId: string | undefined;
 let expired: (() => void) | undefined;
+let service: { origin: string; token: string } | undefined;
+/** The uploader runs outside the site, with a link in place of a cookie. */
+export function connectApi(origin: string, token: string) {
+  service = { origin, token };
+}
 // A different tab can replace a cookie between opening a project and saving.
 export function bindMember(id: string, onExpired?: () => void) {
   memberId = id;
@@ -31,6 +36,7 @@ export async function request(
   values.set('x-bluewing-members-v1', '1');
   values.set('x-bluewing-members-v2', '1');
   if (memberId) values.set('x-bluewing-member', memberId);
+  if (service) values.set('authorization', 'Bearer ' + service.token);
   const init: RequestInit = {
     method,
     headers: values,
@@ -45,7 +51,7 @@ export async function request(
     values.set('content-type', 'application/json');
     init.body = JSON.stringify(input);
   }
-  const response = await fetch('/api/' + path, init);
+  const response = await fetch((service?.origin ?? '') + '/api/' + path, init);
   if (!response.ok) {
     if (response.status === 401) expired?.();
     const data = (await response.json().catch(() => ({}))) as {

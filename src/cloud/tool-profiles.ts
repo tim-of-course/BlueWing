@@ -35,6 +35,9 @@ export const toolProfiles = {
     task: 'Coordinate a queue with work_start and activity. Use work_review before work_submit. Only publish reviewed changes when authorized.',
     tools: [
       ...shared,
+      'project_create',
+      'plan_upload',
+      'project_import',
       'activity',
       'project_changes',
       'estimate',

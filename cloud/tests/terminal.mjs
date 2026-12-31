@@ -320,7 +320,24 @@ try {
     code: liveClaim.code,
     edit: true,
   });
-  assert.equal((await run(['status'])).access, 'edit');
+  const connected = await run(['status']);
+  assert.equal(connected.access, 'edit');
+  assert.equal(connected.allProjects, true);
+  // One approval reaches a project that did not exist yet.
+  const created = await run(['call', 'project_create'], { name: 'Next job' });
+  const next = created.result.projectId;
+  assert.notEqual(next, projectId);
+  const elsewhere = await run(['call', 'project_edit'], {
+    projectId: next,
+    takeoffId: 'main',
+    expectedRevision: 0,
+    commands: [{ name: 'project.rename', payload: { name: 'Second job' } }],
+  });
+  assert.equal(elsewhere.result.changed, true);
+  assert.equal(
+    (await qa.api('/api/projects/' + next)).snapshot.name,
+    'Second job',
+  );
   const write = await run(['call', 'project_edit'], {
     takeoffId: 'main',
     expectedRevision: 1,

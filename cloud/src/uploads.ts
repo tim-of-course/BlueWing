@@ -1,0 +1,99 @@
+import {
+  body,
+  hash,
+  id,
+  now,
+  requireThat,
+  secret,
+  uid,
+  type Actor,
+} from './common';
+import { room, type Env } from './env';
+import { unwrap } from './ledger';
+
+/** Files are too large for an MCP message, and should not pass through a model.
+ * An agent runs the uploader where the files are, with a link that lasts an
+ * hour. It can add PDFs to one project, or import new projects when none is
+ * named. It cannot read anything, and ends with the connection that made it. */
+export async function issueUpload(
+  env: Env,
+  actor: Actor,
+  origin: string,
+  projectId?: string,
+) {
+  const token = secret('bwu_');
+  const expires = now() + 3600;
+  const issued = await env.DIRECTORY.prepare(
+    `INSERT INTO credentials(id,member_id,kind,digest,label,project_id,writable,expires,parent_id)
+     SELECT ?,member_id,'token',?,'Upload',?,1,min(expires,?),id FROM credentials
+     WHERE id=? AND member_id=? AND writable=1 AND project_id IS NULL AND expires>unixepoch()
+     AND (SELECT count(*) FROM credentials WHERE parent_id=? AND expires>unixepoch())<64`,
+  )
+    .bind(
+      uid(),
+      await hash(token),
+      projectId ?? null,
+      expires,
+      actor.key,
+      actor.id,
+      actor.key,
+    )
+    .run();
+  requireThat(
+    issued.meta.changes === 1,
+    409,
+    'This connection ended, or has too many open upload links. Reuse a recent link.',
+  );
+  const link = [origin, 'upload', ...(projectId ? [projectId] : []), token];
+  return {
+    download: origin + '/bluewing-upload.mjs',
+    run: `node bluewing-upload.mjs ${link.join('/')} ${projectId ? '"plans.pdf"' : '"job.bluewing"'}`,
+    expiresAt: new Date(expires * 1000).toISOString(),
+    instructions:
+      'Download the uploader, then run it on the computer that has the files with Node.js 22.13 or later. Pass more files as extra arguments. Keep the link private.',
+    withoutTerminal: projectId
+      ? `Ask the user to open ${origin}/?project=${projectId} and drop the PDFs into the project.`
+      : `Ask the user to open ${origin} and use Settings → Projects → Project files and history → Import .bluewing.`,
+  };
+}
+
+/** The only requests an upload link can make. */
+export function allowsUpload(
+  actor: Actor,
+  method: string,
+  path: string,
+  action: string,
+) {
+  if (['GET', 'HEAD'].includes(method)) return false;
+  return (
+    action.startsWith('assets/') ||
+    (actor.projectId ? action === 'pages' : path.startsWith('/api/imports/'))
+  );
+}
+
+/** Attach the pages of an uploaded PDF. The project places them after its
+ * other sheets, so an edit made during the upload is never a conflict. */
+export async function addPages(
+  env: Env,
+  actor: Actor,
+  projectId: string,
+  request: Request,
+) {
+  requireThat(actor.upload, 403, 'Use an upload link.');
+  const { operationId, pages } = await body(request, 1_500_000);
+  requireThat(Array.isArray(pages), 400, 'Send the pages of one PDF.');
+  const saved = unwrap(
+    await room(env, actor, projectId).edit(actor, {
+      operationId: id(operationId),
+      expectedRevision: 0,
+      name: 'batch',
+      payload: {
+        commands: pages.map((payload: unknown) => ({
+          name: 'sheet.put',
+          payload,
+        })),
+      },
+    }),
+  );
+  return { revision: saved.revision };
+}

@@ -850,6 +850,30 @@ export class Ledger {
     });
     return value;
   }
+  /** Uploaded pages only add sheets, so they follow whatever was saved last. */
+  private appendPages(edit: Edit, revision: number): Edit {
+    const { sheets } = this.session.accepted;
+    let order = Math.max(
+      -1,
+      ...Object.values(sheets).map((sheet) => sheet.order ?? sheet.pageIndex),
+    );
+    const { commands } = edit.payload as { commands: CommandCall[] };
+    return {
+      ...edit,
+      expectedRevision: revision,
+      payload: {
+        commands: commands.map((call) => {
+          const page = fields(call.payload);
+          requireThat(
+            !Object.hasOwn(sheets, id(page.id)),
+            409,
+            'A sheet with this ID already exists.',
+          );
+          return { ...call, payload: { ...page, order: ++order } };
+        }),
+      },
+    };
+  }
   async edit(
     actor: Actor,
     edit: Edit,
@@ -858,13 +882,15 @@ export class Ledger {
     boundOperation?: Operation,
   ): Promise<EditResult> {
     requireWrite(actor, scope);
-    verifyEdit(edit, actor.kind !== 'session');
+    const agent = actor.kind !== 'session' && !actor.upload;
+    verifyEdit(edit, agent);
     const op =
       boundOperation ?? (await operation(actor, edit.operationId, edit));
     const prior = this.replay(op) as EditResult | undefined;
     if (prior) return { ...prior, replayed: true };
     const revision = this.head;
-    if (actor.kind !== 'session')
+    if (actor.upload) edit = this.appendPages(edit, revision);
+    if (agent)
       requireThat(
         edit.expectedRevision === revision,
         409,

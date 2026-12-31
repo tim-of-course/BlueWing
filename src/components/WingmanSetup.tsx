@@ -352,7 +352,6 @@ export default function WingmanSetup(props: {
               fallback={
                 <TerminalSetup
                   projectId={projectId() ?? ''}
-                  name={c.project()?.name ?? ''}
                   viewer={viewer}
                   external={external()}
                   onApproving={() => setBaseline(props.lastReply() ?? 0)}
@@ -410,15 +409,18 @@ export default function WingmanSetup(props: {
                   <CopyField label="URL" value={location.origin + '/mcp'} />
                 </li>
                 <li>
-                  <h3>Allow access to one project</h3>
+                  <h3>Allow access</h3>
                   <p>
-                    In Bluewing, select <b>{c.project()?.name}</b>.{' '}
+                    Your AI can open every project in your organization,
+                    including new ones.{' '}
                     {viewer ? (
                       'Your viewer role allows reading only. Replies stay in your AI app.'
                     ) : (
                       <>
                         Choose <b>Propose changes</b> for replies and private
-                        drafts only.
+                        drafts only. Choose <b>Edit live</b> to also let it
+                        create projects, upload plans and import .bluewing
+                        files.
                       </>
                     )}{' '}
                     Review and <b>Allow</b>.
@@ -426,7 +428,8 @@ export default function WingmanSetup(props: {
                   <Show when={!viewer && readOnly()}>
                     <p class="setup-warning">
                       Your AI has read-only access. Disconnect Bluewing in your
-                      AI app, then reconnect and choose Propose changes.
+                      AI app, then reconnect and choose Propose changes or Edit
+                      live.
                     </p>
                   </Show>
                 </li>
@@ -463,7 +466,6 @@ export default function WingmanSetup(props: {
 }
 function TerminalSetup(props: {
   projectId: string;
-  name: string;
   viewer: boolean;
   external: boolean;
   onApproving(): void;
@@ -626,7 +628,7 @@ Keep it running while I approve in Bluewing. ${after}`;
             <h3>Terminal connected</h3>
             <p>
               {props.viewer || props.external
-                ? 'Continue in your AI chat. Your AI can now use this project.'
+                ? 'Continue in your AI chat. Your AI can now use your projects.'
                 : 'Your AI can now reply in Wingman. If it stopped before sending a greeting, ask it to resume the same prompt.'}
             </p>
           </>
@@ -669,8 +671,8 @@ Keep it running while I approve in Bluewing. ${after}`;
                   <b>{device().code}</b>.
                 </p>
                 <p>
-                  It can read <b>{props.name}</b>, your Wingman chat and your
-                  organization’s skills and assembly library.{' '}
+                  It can read every project in your organization, including new
+                  ones, plus your Wingman chat, skills and assembly library.{' '}
                   {props.viewer
                     ? 'Replies stay in your AI app.'
                     : 'It can reply and suggest changes.'}
@@ -682,14 +684,14 @@ Keep it running while I approve in Bluewing. ${after}`;
                       checked={edit()}
                       onChange={(e) => setEdit(e.currentTarget.checked)}
                     />
-                    Allow live edits to this project
+                    Allow live edits, new projects and uploads
                   </label>
                 </Show>
                 <details>
                   <summary>Connection options</summary>
                   <p>
                     Access lasts 90 days. Revoke it in Settings → Agents.
-                    Subagents can use the same project permissions.
+                    Subagents can use the same permissions.
                   </p>
                   <label>
                     <input

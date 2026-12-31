@@ -128,9 +128,8 @@ test('OAuth browser sign-in, denial, approval and PKCE token exchange', async ({
     );
     await page.getByLabel('Access key').fill(key.trim());
     await submit('Continue', 303);
-    const select = page.getByRole('combobox', { name: 'Share', exact: true });
-    await expect(select).toBeVisible();
-    await select.selectOption('*');
+    await expect(page.getByRole('combobox')).toHaveCount(1);
+    await expect(page.locator('body')).toContainText(/every project/i);
     await submit('Deny', 302);
     await expect(page.getByText('Back in the test client')).toBeVisible();
     expect(callback?.searchParams.get('state')).toBe(denied.state);
@@ -211,7 +210,6 @@ test('OAuth browser sign-in, denial, approval and PKCE token exchange', async ({
       .click();
     await expect(setup.getByLabel('URL')).toHaveValue(rpc);
     const approved = await authorize();
-    await select.selectOption(project.id);
     await page
       .getByRole('combobox', { name: 'Access', exact: true })
       .selectOption('draft');
@@ -238,7 +236,7 @@ test('OAuth browser sign-in, denial, approval and PKCE token exchange', async ({
     );
     expect(grant).toMatchObject({
       kind: 'grant',
-      projectId: project.id,
+      projectId: null,
       writable: 2,
       noCloudJobs: 1,
     });

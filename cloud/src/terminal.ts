@@ -77,7 +77,7 @@ export async function pairingApi(
   if (!pending && request.method === 'GET') {
     const approved = await db
       .prepare(
-        'SELECT project_id AS project FROM credentials WHERE id=? AND member_id=? AND terminal=1 AND expires>unixepoch()',
+        'SELECT coalesce(project_id,home_project_id) AS project FROM credentials WHERE id=? AND member_id=? AND terminal=1 AND expires>unixepoch()',
       )
       .bind(key, actor.id)
       .first();
@@ -106,7 +106,7 @@ export async function pairingApi(
   const [issued] = await db.batch([
     db
       .prepare(
-        `INSERT INTO credentials(id,member_id,kind,digest,label,project_id,writable,expires,no_cloud_jobs,terminal)
+        `INSERT INTO credentials(id,member_id,kind,digest,label,home_project_id,writable,expires,no_cloud_jobs,terminal)
    SELECT t.id,t.member_id,'token',t.digest,'Terminal · '||t.device,t.project_id,
    CASE WHEN ?=1 AND t.writable=2 THEN 1 ELSE t.writable END,
    unixepoch()+7776000,max(t.no_cloud_jobs,?),1
@@ -181,7 +181,7 @@ export async function terminalApi(env: Env, request: Request, path: string) {
       const key = id(input.invitation);
       const active = await db
         .prepare(
-          'SELECT project_id AS projectId, digest=? AS sameKey FROM credentials WHERE id=? AND terminal=1 AND parent_id IS NULL AND expires>unixepoch()',
+          'SELECT coalesce(project_id,home_project_id) AS projectId, digest=? AS sameKey FROM credentials WHERE id=? AND terminal=1 AND parent_id IS NULL AND expires>unixepoch()',
         )
         .bind(digest, key)
         .first<{ projectId: string; sameKey: number }>();
@@ -242,12 +242,21 @@ export async function terminalApi(env: Env, request: Request, path: string) {
     if (pending) return json({ pending: true }, 202);
   }
   const actor = await authenticate(env, 'token', bearer);
-  requireThat(
-    actor.terminal && actor.projectId,
-    403,
-    'Terminal connections only',
-  );
+  requireThat(actor.terminal, 403, 'Terminal connections only');
   await limit(env.API_LIMIT, actor.id);
+  // The project it was set up from can since have been deleted.
+  const home = await db
+    .prepare(
+      `SELECT p.id AS projectId, p.name AS project, c.expires FROM credentials c
+       LEFT JOIN projects p ON p.id=coalesce(c.project_id,c.home_project_id) AND p.ready=1 WHERE c.id=?`,
+    )
+    .bind(actor.key)
+    .first<{
+      projectId: string | null;
+      project: string | null;
+      expires: number;
+    }>();
+  requireThat(home, 401, 'Connection ended');
   if (path === '/api/terminal/worker' && request.method === 'POST') {
     requireThat(!actor.parentId, 403, 'Only a lead can create a worker');
     const input = await body(request, 1024);
@@ -255,8 +264,8 @@ export async function terminalApi(env: Env, request: Request, path: string) {
     const key = id(input.connection);
     const issued = await db
       .prepare(
-        `INSERT OR IGNORE INTO credentials(id,member_id,kind,digest,label,project_id,writable,expires,no_cloud_jobs,terminal,parent_id)
-      SELECT ?,member_id,'token',?,'Worker · '||?,project_id,writable,min(expires,unixepoch()+86400),no_cloud_jobs,1,id
+        `INSERT OR IGNORE INTO credentials(id,member_id,kind,digest,label,project_id,home_project_id,writable,expires,no_cloud_jobs,terminal,parent_id)
+      SELECT ?,member_id,'token',?,'Worker · '||?,project_id,home_project_id,writable,min(expires,unixepoch()+86400),no_cloud_jobs,1,id
       FROM credentials WHERE id=? AND terminal=1 AND parent_id IS NULL AND expires>unixepoch()
       AND (SELECT count(*) FROM credentials WHERE parent_id=? AND expires>unixepoch())<64`,
       )
@@ -273,25 +282,18 @@ export async function terminalApi(env: Env, request: Request, path: string) {
       409,
       'Connection expired or worker limit reached',
     );
-    return json({ projectId: actor.projectId });
+    return json({ projectId: home.projectId });
   }
   requireThat(
     approval || (path === '/api/terminal/status' && request.method === 'GET'),
     404,
     'Unknown terminal operation',
   );
-  const row = await db
-    .prepare(
-      'SELECT p.name AS project, c.expires FROM credentials c JOIN projects p ON p.id=c.project_id WHERE c.id=?',
-    )
-    .bind(actor.key)
-    .first();
-  requireThat(row, 401, 'Connection ended');
   return json({
-    ...row,
+    ...home,
     member: actor.name,
     organization: actor.orgName,
-    projectId: actor.projectId,
+    allProjects: !actor.projectId,
     worker: !!actor.parentId,
     access:
       actor.role === 'viewer'

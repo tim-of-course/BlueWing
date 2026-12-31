@@ -11,6 +11,8 @@ export interface Actor extends Account {
   writable: boolean;
   draftOnly: boolean;
   computeOnly: number;
+  /** An upload link, which can only send files. */
+  upload?: boolean;
   noCloudJobs: number;
 }
 export type Fields = Record<string, unknown>;

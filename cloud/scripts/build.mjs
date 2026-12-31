@@ -40,6 +40,17 @@ copyFileSync(
   resolve(root, 'cloud/cli/bluewing-cloud.mjs'),
   resolve(staged, 'bluewing-cloud.mjs'),
 );
+execFileSync(
+  'bun',
+  [
+    'build',
+    'cloud/client/upload.ts',
+    '--target=node',
+    '--minify',
+    '--outfile=' + resolve(staged, 'bluewing-upload.mjs'),
+  ],
+  { cwd: root, stdio: 'inherit' },
+);
 copyFileSync(resolve(root, 'cloud/headers'), resolve(staged, '_headers'));
 // Vite clears its output first. Keep the directory being watched by local
 // Wrangler intact on Windows, then retire obsolete hashed asset files.

@@ -70,6 +70,7 @@ export async function authenticate(
     ...result,
     writable: result.writable === 1,
     draftOnly: result.writable === 2,
+    upload: kind === 'token' && handle.startsWith('bwu_'),
   };
 }
 export async function session(env: Env, request: Request) {
@@ -190,12 +191,14 @@ export async function checkProject(
     return { linked: actor.scopedLinks };
   const result = await env.DIRECTORY.prepare(
     `SELECT EXISTS (SELECT 1 FROM assets WHERE project_id=projects.id AND source_project_id IS NOT NULL) AS linked
-     FROM projects WHERE id=? AND org_id=? AND (ready=1 OR (ready=0 AND revision=-1 AND creator=?))`,
+     FROM projects WHERE id=? AND org_id=? AND ((ready=1 AND ?) OR (ready=0 AND revision=-1 AND creator=?))`,
   )
     .bind(
       projectId,
       actor.orgId,
-      upload && actor.kind === 'session' ? actor.id : null,
+      // A link for importing can only reach its member's unpublished imports.
+      actor.upload ? 0 : 1,
+      upload && (actor.kind === 'session' || actor.upload) ? actor.id : null,
     )
     .first<{ linked: number }>();
   requireThat(result, 404, 'Project not found');
