@@ -74,11 +74,14 @@ bun run test:core
 bun run test:platform
 bun x --no-install tsc --noEmit -p cloud
 bun x --no-install tsc --noEmit -p cloud/client
+bun x --no-install tsc --noEmit -p cloud/cli
 bun x --no-install tsc --noEmit -p cloud/renderer
-bun test cloud/tests/ledger.test.mjs cloud/tests/directory-plans.test.mjs cloud/tests/sign-in.test.mjs cloud/tests/identity.test.mjs cloud/tests/skills.test.mjs cloud/tests/command-guide.test.mjs cloud/tests/trash.test.mjs cloud/tests/renderer-busy.test.mjs cloud/tests/pdf-index.test.mjs
-node --test cloud/renderer/test.mjs cloud/renderer/heartbeat.test.mjs cloud/scripts/rates.test.mjs
+bun test cloud/tests/ledger.test.mjs cloud/tests/directory-plans.test.mjs cloud/tests/sign-in.test.mjs cloud/tests/identity.test.mjs cloud/tests/skills.test.mjs cloud/tests/trash.test.mjs cloud/tests/renderer-busy.test.mjs cloud/tests/pdf-index.test.mjs cloud/tests/estimate-changes.test.mjs cloud/tests/kept-quantities.test.mjs cloud/tests/command-guide.test.mjs
+node --test cloud/renderer/test.mjs cloud/renderer/pool.test.mjs cloud/renderer/heartbeat.test.mjs cloud/scripts/rates.test.mjs
 bun run test:cloud
 ```
+
+`estimate-changes` compares cloud estimates with a fresh calculation over random edits. The project's object sends the renderer a random name for the saved revision and the edits since recent ones, and the renderer steps from a revision it still holds. After any miss, the Worker sends the whole project as before, and only an answer is charged. Names of the latest 16 revisions are saved in one `model-names` row, which adds one row write to each edit. Earlier releases ignore the row. A stepped revision keeps the finished quantities of every takeoff that `untouchedTakeoffs` finds unedited. If a calculation starts to read another part of the project, compare that part there. `kept-quantities` fails until you do.
 
 Run `bun test cloud/tests/previews.test.mjs` for shared page previews. These 640-pixel images sit under `.pdf.preview/` beside a PDF over 4 MiB, with the same access rules. Only the web editor reads them, and they can be deleted at any time.
 
@@ -100,6 +103,7 @@ With the two local processes running, use `node cloud/tests/NAME.mjs` for the fo
 | `burst`                                 | Guarded cloud pool test. Run `bun scripts/heavy.ts -- node cloud/tests/burst.mjs` in an otherwise idle QA organization. From 40 concurrent crop calls and 32 more repeats, only 32 distinct jobs should use the daily allowance.                                                                               |
 | `scan`                                  | PNG and JPEG output, shared transforms, cache isolation and inspection on noisy synthetic paper                                                                                                                                                                                                                |
 | `large-project`                         | Agents, a person and a helper on a made-up project that runs on the project server. Set `BLUEWING_TRACES=61000` and `BLUEWING_AGENTS=6` for about 50 MB.                                                                                                                                                       |
+| `uploads`                               | The CLI uploads PDFs and starts projects. Checks saved bytes, sheet order, repeats, lost replies, isolation, pause and denied access.                                                                                                                                                                          |
 | `smoke`, `large`                        | Authenticated project, plan details, estimates, 3D, multipart source, crop and cache paths                                                                                                                                                                                                                     |
 | `leases`                                | Four simultaneous standby clients compete for a stopped worker's lease. Verify the final save, a single winner, renewal, retained ordinary assignments and stale attempt fencing.                                                                                                                              |
 | `queue`                                 | Six clients drain 24 assignments. Check claim retries, blocked and stopped workers, stale saves, completion, discard, privacy and replay.                                                                                                                                                                      |

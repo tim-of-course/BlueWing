@@ -488,6 +488,8 @@ An owner can open **Settings → Team → Cloud jobs today** to view the count a
 
 The two cloud renderers have two processing threads each. The organization ID selects the same preferred renderer for PDF and quantity requests. When it already has 16 distinct local jobs, the controller can send up to 16 more jobs to the other renderer. This can happen at most once per job. The request keeps its normal per-organization storage and cache keys. A busy pool can still decline work.
 
+Each thread has one PDF open and drops it for the next. The next PDF of the same organization can reuse the running thread, which saves loading the PDF engine again. The controller sends a hash of the organization ID with each job for this. A thread never opens PDFs of two organizations, because a damaged file could affect the PDFs that share its memory. A new thread still opens the next PDF after an error or a damaged PDF, without that hash, or while the whole process holds 1 GiB or more. A job that fails in a reused thread within 10 seconds is tried once more in a new one. The order of jobs does not depend on reuse. Calculations do not use PDFium, so they can borrow any idle thread.
+
 The renderer controller joins simultaneous requests with the same key before reserving a job in D1. A short, bounded memory cache also covers the interval while trusted results are being written to R2. An agent that receives `CLOUD_JOB_LIMIT` can use a device, use cached results or wait for a new allowance. Reads, edits, storage and identity checks still use Cloudflare. A daily job count cannot guarantee a dollar amount. Job duration, idle time, requests, storage and other account activity affect the bill.
 
 ## Cost model

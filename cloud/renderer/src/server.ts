@@ -110,6 +110,8 @@ sockets.on('connection', (socket) => {
       size: number;
       task: ComputeTask;
       indexed?: boolean;
+      /** An opaque name for the organization. Older hosts send none. */
+      scope?: string;
     };
     try {
       message = JSON.parse(raw.toString('utf8')) as typeof message;
@@ -140,6 +142,7 @@ sockets.on('connection', (socket) => {
         message.indexed
           ? (begin, end) => read({ directory: true, begin, end })
           : undefined,
+        message.scope,
       )
       .then(
         (bytes) => {
