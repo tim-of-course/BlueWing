@@ -17,17 +17,24 @@ interface Attachment {
   key: string;
   ready: boolean;
   capacity: number;
+  since?: number;
+  /** When it was found not to be answering. The next message or ping ends it. */
+  silent?: number;
   pages?: boolean;
   pull?: boolean;
   survey?: boolean;
   compact?: ModelBase['compact'];
   model?: ModelBase;
   bases?: ModelBase[];
+  /** Edit text sent since the last answered ping. */
+  unread?: { ping: number | null; length: number };
 }
 interface Lease {
   socket: WebSocket;
   resolve: (bytes: ArrayBuffer | null) => void;
   retry?: () => void;
+  /** When the device was asked if it is there. Removed by any message. */
+  asked?: number;
 }
 export interface DeviceReply {
   source: 'web' | 'helper' | 'team';
@@ -42,6 +49,18 @@ export interface DeviceRoute {
 }
 /** A job without its project names a revision that a device must already have. */
 type DeviceJob = DeviceRequest['job'] | ModelUpdate | ReuseRequest['job'];
+/** An edit to include in a notice, and the project a reader must have. */
+export interface LiveEdit {
+  projectId: string;
+  text(member: string): string;
+}
+/** A socket does not report its backlog. A phone that stops reading also stops
+ * pinging, so its queue in this object cannot grow past this many characters. */
+const maxUnread = 200_000;
+/** An edit goes only where a fetch from the editor would be answered now. */
+const canFetch = (project: string) => `(${project} IS NULL OR (c.kind='session'
+  AND EXISTS (SELECT 1 FROM projects p WHERE p.id=${project} AND p.org_id=m.org_id
+  AND p.ready=1 AND (c.project_id IS NULL OR c.project_id=p.id))))`;
 const attachment = (socket: WebSocket) =>
   socket.deserializeAttachment() as Attachment;
 const online = (socket: WebSocket) => socket.readyState === WebSocket.OPEN;
@@ -77,36 +96,69 @@ export class Devices {
       key: actor.key,
       ready: device === 'helper' || device === 'team',
       capacity: 1,
+      since: Date.now(),
     } satisfies Attachment);
     return new Response(null, { status: 101, webSocket: pair[0] });
   }
-  private async valid(socket: WebSocket) {
+  private pinged(socket: WebSocket) {
+    return this.ctx.getWebSocketAutoResponseTimestamp(socket)?.getTime() ?? 0;
+  }
+  private silent(socket: WebSocket) {
+    const { silent } = attachment(socket);
+    return silent !== undefined && this.pinged(socket) <= silent;
+  }
+  private usable(socket: WebSocket) {
+    return online(socket) && attachment(socket).ready && !this.silent(socket);
+  }
+  /** Tell a slow device from one that is gone. Every helper and tab that has
+   * named a model answers at once if it lacks the one in a request, even while
+   * it works on a job. No device has this one. */
+  private ask(lease: Lease) {
+    const { bases, model } = attachment(lease.socket);
+    if (!bases && !model) return;
+    lease.asked = Date.now();
+    try {
+      lease.socket.send(
+        JSON.stringify({
+          kind: 'model',
+          jobId: uid(),
+          job: { workId: 'none' },
+        }),
+      );
+    } catch {
+      delete lease.asked;
+    }
+  }
+  private async valid(socket: WebSocket, projectId: string | null = null) {
     const { key, member } = attachment(socket);
     const valid = await this.env.DIRECTORY.prepare(
       `SELECT 1 FROM credentials c JOIN members m ON m.id=c.member_id
-      WHERE c.id=? AND c.member_id=? AND c.expires>unixepoch() AND m.disabled=0`,
+      WHERE c.id=?1 AND c.member_id=?2 AND c.expires>unixepoch() AND m.disabled=0 AND ${canFetch('?3')}`,
     )
-      .bind(key, member)
+      .bind(key, member, projectId)
       .first();
     if (!valid) this.close(socket);
     return !!valid;
   }
   // One current access check for a group of sockets, with no grace period
   // after revocation. A live edit can have many open browser subscribers.
-  private async authorized(sockets: WebSocket[]) {
+  private async authorized(
+    sockets: WebSocket[],
+    projectId: string | null = null,
+  ) {
     const open = sockets.filter(online);
     const one = open[0];
     if (!one) return [];
     if (open.length === 1)
-      return (await this.valid(one)) && online(one) ? [one] : [];
+      return (await this.valid(one, projectId)) && online(one) ? [one] : [];
     const keys = Array.from(new Set(open.map((s) => attachment(s).key)));
     const valid = new Map<string, string>();
     for (let i = 0; i < keys.length; i += 500) {
       const found = await this.env.DIRECTORY.prepare(
         `SELECT c.id,c.member_id AS member FROM credentials c JOIN members m ON m.id=c.member_id
-         WHERE c.id IN (SELECT value FROM json_each(?)) AND c.expires>unixepoch() AND m.disabled=0`,
+         WHERE c.id IN (SELECT value FROM json_each(?1)) AND c.expires>unixepoch() AND m.disabled=0 AND ${canFetch('?2')}`,
       )
-        .bind(JSON.stringify(keys.slice(i, i + 500)))
+        .bind(JSON.stringify(keys.slice(i, i + 500)), projectId)
         .all<{ id: string; member: string }>();
       for (const row of found.results) valid.set(row.id, row.member);
     }
@@ -118,21 +170,42 @@ export class Devices {
       return false;
     });
   }
-  async broadcast(message: LiveNotice, member?: string) {
-    const text = JSON.stringify(message);
+  /** Open editors, on any screen. Helpers have no project on view. */
+  viewers(member?: string) {
     const sockets = member
       ? this.ctx.getWebSockets('member:' + member)
       : this.ctx.getWebSockets();
-    const viewers = sockets.filter((s) =>
+    return sockets.filter((s) =>
       ['web', 'watch'].includes(attachment(s).device),
     );
-    const targets = await this.authorized(viewers).catch(() => {
-      for (const socket of viewers) this.close(socket);
-      return [];
-    });
+  }
+  private hasRoom(socket: WebSocket, length: number) {
+    const current = attachment(socket);
+    const ping =
+      this.ctx.getWebSocketAutoResponseTimestamp(socket)?.getTime() ?? null;
+    const { unread } = current;
+    const total = (unread?.ping === ping ? unread.length : 0) + length;
+    if (total > maxUnread) return false;
+    socket.serializeAttachment({
+      ...current,
+      unread: { ping, length: total },
+    } satisfies Attachment);
+    return true;
+  }
+  /** Each editor receives the edit, or the message alone and fetches it. */
+  async broadcast(message: LiveNotice, member?: string, edit?: LiveEdit) {
+    const text = JSON.stringify(message);
+    const viewers = this.viewers(member);
+    const targets = await this.authorized(viewers, edit?.projectId).catch(
+      () => {
+        for (const socket of viewers) this.close(socket);
+        return [];
+      },
+    );
     for (const socket of targets) {
       try {
-        socket.send(text);
+        const full = edit?.text(attachment(socket).member);
+        socket.send(full && this.hasRoom(socket, full.length) ? full : text);
       } catch {
         this.close(socket);
       }
@@ -142,11 +215,11 @@ export class Devices {
     const devices = [
       ...this.ctx.getWebSockets('member:' + actor.id),
       ...this.ctx.getWebSockets('team'),
-    ].filter((s) => attachment(s).ready);
+    ].filter((s) => this.usable(s));
     const slots: ComputeReport['available'] = { web: 0, helper: 0, team: 0 };
     for (const socket of await this.authorized(devices)) {
-      const { device, ready, capacity } = attachment(socket);
-      if (ready && device !== 'watch')
+      const { device, capacity } = attachment(socket);
+      if (device !== 'watch' && this.usable(socket))
         slots[device] += Math.max(0, capacity - this.busy(socket));
     }
     return slots;
@@ -156,22 +229,27 @@ export class Devices {
       ...this.ctx.getWebSockets('member:' + actor.id),
       ...this.ctx.getWebSockets('team'),
     ].map((socket) => {
-      const { device, ready, capacity } = attachment(socket);
+      const { device, capacity } = attachment(socket);
+      const ready = this.usable(socket);
       return { device, ready, capacity, inFlight: this.busy(socket) };
     });
   }
+  // Without a ready device, the caller goes straight to the cloud. A key that
+  // may not use the cloud can still retry a device that missed its last job.
   ready(actor: Actor) {
     return this.ctx
       .getWebSockets('member:' + actor.id)
-      .some((s) => online(s) && attachment(s).ready);
+      .some(
+        (s) =>
+          online(s) &&
+          attachment(s).ready &&
+          (actor.noCloudJobs === 1 || !this.silent(s)),
+      );
   }
   batches(actor: Actor, team: boolean) {
     return this.ctx
       .getWebSockets(team ? 'team' : 'member:' + actor.id)
-      .some((s) => {
-        const { ready, pages } = attachment(s);
-        return ready && pages && online(s);
-      });
+      .some((s) => attachment(s).pages && this.usable(s));
   }
   // A base is a hint only. The ledger verifies the head and builds the
   // suffix, and dispatch checks that the same base is still available.
@@ -180,8 +258,8 @@ export class Devices {
     for (const socket of this.ctx.getWebSockets(
       team ? 'team' : 'member:' + actor.id,
     )) {
-      const { ready, bases, compact } = attachment(socket);
-      if (!ready || !bases || !online(socket)) continue;
+      const { bases, compact } = attachment(socket);
+      if (!bases || !this.usable(socket)) continue;
       for (const base of bases) {
         if (base.workId && base.workId !== workId) continue;
         if (
@@ -220,9 +298,14 @@ export class Devices {
     const hasHelper =
       !team &&
       (!deviceOnly || modelCharacters > 0) &&
-      this.ctx.getWebSockets('member:' + actor.id).some((socket) => {
-        const { device, ready } = attachment(socket);
-        return device === 'helper' && ready && online(socket);
+      this.ctx.getWebSockets('member:' + actor.id).some((s) => {
+        const { device, ready } = attachment(s);
+        return (
+          device === 'helper' &&
+          ready &&
+          online(s) &&
+          (deviceOnly || !this.silent(s))
+        );
       });
     const weight = !small && (hasHelper || team) ? modelCharacters : 0;
     const result = this.dispatch(
@@ -234,6 +317,7 @@ export class Devices {
         : 0,
       team,
       weight,
+      deviceOnly || team,
     ).finally(() => {
       this.work.delete(key);
     });
@@ -251,20 +335,34 @@ export class Devices {
     until: number,
     team: boolean,
     weight: number,
+    required: boolean,
   ): Promise<DeviceReply | null> {
     // Never lend a coworker's machine or trust their pixels. A helper can stay
     // awake independently of the browser and gets first refusal.
     const queue = team ? 'team' : actor.id;
-    const sockets = this.ctx.getWebSockets(
-      team ? 'team' : 'member:' + actor.id,
-    );
+    const sockets = this.ctx
+      .getWebSockets(team ? 'team' : 'member:' + actor.id)
+      .map((socket) => ({ socket, ...attachment(socket) }));
+    // After a network change, a helper's old connection can stay open with
+    // nobody behind it. If its pings stopped before a newer device of the same
+    // kind connected, it goes last. A working one pings again within seconds.
+    const last = ({ socket, device }: (typeof sockets)[number]) => {
+      const ping = this.pinged(socket);
+      const replaced =
+        ping > 0 &&
+        sockets.some((s) => s.device === device && (s.since ?? 0) > ping);
+      return Number(device === 'web') * 2 + Number(replaced);
+    };
+    sockets.sort((a, b) => last(a) - last(b));
     let saturated = false;
-    for (const source of team
-      ? (['team'] as const)
-      : (['helper', 'web'] as const)) {
-      for (const socket of sockets) {
-        const { device, ready, capacity, pages, survey } = attachment(socket);
-        if (device !== source || !ready || !online(socket)) continue;
+    // A job that must stay on a device can still try a silent one, when no
+    // other device can take it.
+    for (const silent of required ? [false, true] : [false]) {
+      if (silent && saturated) break;
+      for (const { socket, device: source } of sockets) {
+        const { ready, capacity, pages, survey } = attachment(socket);
+        if (source === 'watch' || !ready || !online(socket)) continue;
+        if (this.silent(socket) !== silent) continue;
         if ('additionalPages' in job && !pages) continue;
         if (job.task.kind === 'image' && job.task.survey && !survey) continue;
         if (
@@ -280,6 +378,7 @@ export class Devices {
         if (!(await this.valid(socket))) continue;
         const current = attachment(socket);
         if (!current.ready || !online(socket)) continue;
+        if (this.silent(socket) !== silent) continue;
         if (this.busy(socket) >= current.capacity) {
           saturated = true;
           continue;
@@ -351,19 +450,27 @@ export class Devices {
                 fingerprint,
               } satisfies DeviceRequest);
         const bytes = await new Promise<ArrayBuffer | null>((resolve) => {
-          const timer = setTimeout(
-            () => {
-              finish(null);
-            },
-            large
-              ? source === 'web'
-                ? 10_000
-                : 20_000
-              : source === 'web'
-                ? 2400
-                : 6500,
-          );
+          const limit = large
+            ? source === 'web'
+              ? 10_000
+              : 20_000
+            : source === 'web'
+              ? 2400
+              : 6500;
+          const question = setTimeout(() => {
+            this.ask(lease);
+          }, limit / 2);
+          const timer = setTimeout(() => {
+            const { asked } = lease;
+            if (asked !== undefined && this.pinged(socket) < asked)
+              socket.serializeAttachment({
+                ...attachment(socket),
+                silent: Date.now(),
+              } satisfies Attachment);
+            finish(null);
+          }, limit);
           const finish = (data: ArrayBuffer | null) => {
+            clearTimeout(question);
             clearTimeout(timer);
             this.pending.delete(jobId);
             resolve(data);
@@ -447,13 +554,29 @@ export class Devices {
         line.add(resume);
       });
       if (ready)
-        return this.dispatch(actor, job, fingerprint, until, team, weight);
+        return this.dispatch(
+          actor,
+          job,
+          fingerprint,
+          until,
+          team,
+          weight,
+          required,
+        );
     }
     return null;
   }
   message(socket: WebSocket, data: string | ArrayBuffer) {
-    const current = attachment(socket);
+    let current = attachment(socket);
     if (current.device === 'watch') return;
+    // Anything it says proves it is there, even an answer that came too late.
+    for (const lease of this.pending.values())
+      if (lease.socket === socket) delete lease.asked;
+    if (current.silent !== undefined) {
+      current = { ...current };
+      delete current.silent;
+      socket.serializeAttachment(current);
+    }
     if (data === 'members:2' && current.device !== 'web') {
       socket.serializeAttachment({ ...current, compact: 2 });
       return;

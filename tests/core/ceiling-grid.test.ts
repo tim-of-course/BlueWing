@@ -297,6 +297,129 @@ void test('a notch can split one tile cell into separate material patches withou
   }
 });
 
+void test('a notch wall along part of a tile edge keeps every tile', () => {
+  const input = fixture(12, 6);
+  // The notch floor covers the middle of one tile edge and half of the next.
+  input.boundary = points([
+    [0, 0],
+    [12, 0],
+    [12, 6],
+    [5, 6],
+    [5, 2],
+    [2.5, 2],
+    [2.5, 6],
+    [0, 6],
+  ]);
+  const result = checked(input);
+  const tiles = (cell: string) =>
+    result.surfaces
+      .filter((tile) => tile.id.startsWith(`ceiling/tile/${cell}/`))
+      .map((tile) => [tile.id, tile.area]);
+  assert.deepEqual(tiles('1/0'), [['ceiling/tile/1/0/0', 4]]);
+  assert.deepEqual(tiles('1/1'), [['ceiling/tile/1/1/0', 1]]);
+  assert.deepEqual(tiles('2/1'), [['ceiling/tile/2/1/0', 2]]);
+  assert.equal(result.surfaces.length, 18);
+
+  // Both sides of the notch share the tile above its floor.
+  input.boundary = points([
+    [0, 0],
+    [2, 0],
+    [2, 4],
+    [1.25, 4],
+    [1.25, 2],
+    [0.75, 2],
+    [0.75, 4],
+    [0, 4],
+  ]);
+  assert.deepEqual(
+    checked(input).surfaces.map((tile) => [tile.id, tile.area]),
+    [
+      ['ceiling/tile/0/0/0', 4],
+      ['ceiling/tile/0/1/0', 1.5],
+      ['ceiling/tile/0/1/1', 1.5],
+    ],
+  );
+});
+
+void test('notched rooms on whole feet cover their exact area', () => {
+  const shapes = (a: number, b: number): [number, number][][] => [
+    // L
+    [
+      [0, 0],
+      [12, 0],
+      [12, b],
+      [a, b],
+      [a, 12],
+      [0, 12],
+    ],
+    // U
+    [
+      [0, 0],
+      [12, 0],
+      [12, 12],
+      [12 - a, 12],
+      [12 - a, b],
+      [a, b],
+      [a, 12],
+      [0, 12],
+    ],
+    // T
+    [
+      [a, 0],
+      [12 - a, 0],
+      [12 - a, b],
+      [12, b],
+      [12, 12],
+      [0, 12],
+      [0, b],
+      [a, b],
+    ],
+    // Plus
+    [
+      [a, 0],
+      [12 - a, 0],
+      [12 - a, b],
+      [12, b],
+      [12, 12 - b],
+      [12 - a, 12 - b],
+      [12 - a, 12],
+      [a, 12],
+      [a, 12 - b],
+      [0, 12 - b],
+      [0, b],
+      [a, b],
+    ],
+  ];
+  const turn = (point: Point, rotation: number) => ({
+    x: 40 + point.x * Math.cos(rotation) - point.y * Math.sin(rotation),
+    y: 9 + point.x * Math.sin(rotation) + point.y * Math.cos(rotation),
+  });
+  for (const system of ['2x2', '2x4'] as const)
+    for (const rotation of [0, 0.3])
+      for (const offset of [0, 1])
+        for (let a = 1; a < 6; a++)
+          for (let b = 1; b < 6; b++)
+            for (const shape of shapes(a, b)) {
+              const boundary = points(shape).map((p) => turn(p, rotation));
+              const input: CeilingGridInput = {
+                ...fixture(),
+                system,
+                rotation,
+                origin: turn({ x: offset, y: offset }, rotation),
+                boundary,
+              };
+              const tiles = checked(input).surfaces;
+              const reversed = checked({
+                ...input,
+                boundary: [...boundary].reverse(),
+              }).surfaces;
+              assert.deepEqual(
+                reversed.map((tile) => tile.id),
+                tiles.map((tile) => tile.id),
+              );
+            }
+});
+
 void test('rotation and translated grid origin preserve exact quantities and move generated geometry', () => {
   const original = fixture(5, 7);
   const expected = checked(original);
