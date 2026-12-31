@@ -132,12 +132,32 @@ function onBoundary(point: Point, polygon: readonly Point[]) {
   });
 }
 
-/** All disjoint interior spans of an axis-aligned line, including concave rooms. */
+/** Whether a room edge through this point runs against `direction` on the axis. */
+function opposesBoundary(
+  point: Point,
+  polygon: readonly Point[],
+  axis: 'x' | 'y',
+  direction: 1 | -1,
+) {
+  return polygon.some((a, i) => {
+    const b = polygon[(i + 1) % polygon.length];
+    return (
+      b !== undefined &&
+      onEdge(point, a, b) &&
+      (b[axis] - a[axis]) * direction < 0
+    );
+  });
+}
+
+/** All disjoint interior spans of an axis-aligned line, including concave rooms.
+ * With a tile edge's direction, stretches along room edges count too, unless the
+ * room edge runs the other way: there the tile only touches the room's outside.
+ * Each stretch is tested before joining, as a notch may cover part of an edge. */
 function spans(
   polygon: readonly Point[],
   axis: 'x' | 'y',
   station: number,
-  boundary = false,
+  direction?: 1 | -1,
   minimum = -Infinity,
   maximum = Infinity,
 ): [number, number][] {
@@ -173,8 +193,12 @@ function spans(
       axis === 'x'
         ? { x: (a + b) / 2, y: station }
         : { x: station, y: (a + b) / 2 };
-    const edge = onBoundary(midpoint, polygon);
-    if (edge ? !boundary : !pointInPolygon(midpoint, polygon)) continue;
+    if (
+      onBoundary(midpoint, polygon)
+        ? !direction || opposesBoundary(midpoint, polygon, axis, direction)
+        : !pointInPolygon(midpoint, polygon)
+    )
+      continue;
     const previous = result.at(-1);
     if (previous && Math.abs(previous[1] - a) <= EPS) previous[1] = b;
     else result.push([a, b]);
@@ -243,29 +267,16 @@ export function clipPolygonToRectangle(
       continue;
     segments.push([point(a, b, low), point(a, b, high)]);
   }
-  for (const [axis, station, min, max, reverse] of [
-    ['x', y, x, right, false],
-    ['y', right, y, top, false],
-    ['x', top, x, right, true],
-    ['y', x, y, top, true],
+  for (const [axis, station, min, max, direction] of [
+    ['x', y, x, right, 1],
+    ['y', right, y, top, 1],
+    ['x', top, x, right, -1],
+    ['y', x, y, top, -1],
   ] as const) {
-    for (const [a, b] of spans(polygon, axis, station, true, min, max)) {
+    for (const [a, b] of spans(polygon, axis, station, direction, min, max)) {
       const start = axis === 'x' ? { x: a, y: station } : { x: station, y: a };
       const end = axis === 'x' ? { x: b, y: station } : { x: station, y: b };
-      const oriented: [Point, Point] = reverse ? [end, start] : [start, end];
-      const midpoint = { x: (start.x + end.x) / 2, y: (start.y + end.y) / 2 };
-      const opposingBoundary = polygon.some((p, i) => {
-        const q = polygon[(i + 1) % polygon.length];
-        return (
-          q !== undefined &&
-          onEdge(midpoint, p, q) &&
-          (q.x - p.x) * (oriented[1].x - oriented[0].x) +
-            (q.y - p.y) * (oriented[1].y - oriented[0].y) <
-            0
-        );
-      });
-      // A tile merely touching the outside of a concave notch has no area.
-      if (!opposingBoundary) segments.push(oriented);
+      segments.push(direction < 0 ? [end, start] : [start, end]);
     }
   }
   const nodes: Point[] = [];

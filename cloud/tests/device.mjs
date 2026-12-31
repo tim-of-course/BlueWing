@@ -12,6 +12,13 @@ import assert from 'node:assert/strict';
 import process from 'node:process';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
+import { setTimeout as delay } from 'node:timers/promises';
+
+// Stop the helper's event loop on request, like a laptop going to sleep. Its
+// connection stays open.
+const sleeper =
+  'data:text/javascript,process.on("message",(ms)=>' +
+  'Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,ms))';
 
 const browser = new Pilot();
 await browser.login();
@@ -20,7 +27,7 @@ const { id: projectId } = await browser.create(
 );
 const base = '/api/projects/' + projectId;
 const { credential, token } = await browser.access(projectId, false);
-let client, device;
+let client, device, returned;
 try {
   const assetId = uuid();
   await browser.upload(projectId, assetId);
@@ -30,27 +37,35 @@ try {
   assert.ok(
     !available.includes('project_edit') && available.includes('sheet_render'),
   );
-  device = spawn(process.execPath, [deviceScript, origin, projectId], {
-    env: { ...process.env, BLUEWING_MCP_TOKEN: token },
-    windowsHide: true,
-    stdio: ['ignore', 'pipe', 'inherit'],
-  });
-  await new Promise((resolve, reject) => {
-    const timer = setTimeout(
-      () => reject(new Error('Device failed to connect')),
-      15000,
+  const start = async () => {
+    const helper = spawn(
+      process.execPath,
+      ['--import', sleeper, deviceScript, origin, projectId],
+      {
+        env: { ...process.env, BLUEWING_MCP_TOKEN: token },
+        windowsHide: true,
+        stdio: ['ignore', 'pipe', 'inherit', 'ipc'],
+      },
     );
-    device.once('exit', () => {
-      clearTimeout(timer);
-      reject(new Error('Helper exited'));
-    });
-    device.stdout.on('data', (chunk) => {
-      if (chunk.toString().includes('is ready')) {
+    await new Promise((resolve, reject) => {
+      const timer = setTimeout(
+        () => reject(new Error('Device failed to connect')),
+        15000,
+      );
+      helper.once('exit', () => {
         clearTimeout(timer);
-        resolve();
-      }
+        reject(new Error('Helper exited'));
+      });
+      helper.stdout.on('data', (chunk) => {
+        if (chunk.toString().includes('is ready')) {
+          clearTimeout(timer);
+          resolve();
+        }
+      });
     });
-  });
+    return helper;
+  };
+  device = await start();
   const run = (name, args = {}, error = false) =>
     call(client, name, { projectId, ...args }, error);
   const info = await run('activity');
@@ -116,6 +131,30 @@ try {
     'Twelve parallel requests for six crops completed on two helper slots.',
   );
   console.log('Two concurrent personal jobs and a local calculation passed.');
+  // A sleeping helper costs one timeout. The next crops do not wait for it.
+  const crop = async (maxDimension, compute = 'auto') => {
+    const started = Date.now();
+    const { meta } = await run('sheet_render', {
+      compute,
+      regions: [{ sheetId: 'sheet', maxDimension }],
+    });
+    return { source: meta.source, ms: Date.now() - started };
+  };
+  device.send(20_000);
+  await delay(300);
+  const asleep = [await crop(521), await crop(522), await crop(523)];
+  console.log('Asleep', asleep);
+  assert.ok(asleep.every((item) => item.source === 'cloud'));
+  assert.ok(asleep[0].ms >= 6500);
+  assert.ok(asleep.slice(1).every((item) => item.ms < 5000));
+  assert.equal((await run('activity')).devices[0].ready, false);
+  // It reconnects while the server still holds the old connection open.
+  returned = await start();
+  const back = [await crop(524), await crop(525, 'device')];
+  console.log('Reconnected', back);
+  assert.ok(back.every((item) => item.source === 'helper' && item.ms < 5000));
+  returned.kill();
+  await once(returned, 'exit');
   device.kill();
   await once(device, 'exit');
   const fallback = await run('sheet_render', { regions });
@@ -127,7 +166,8 @@ try {
     'Cloud fallback image matches the helper PNG. Device-only respected.',
   );
 } finally {
-  if (device?.exitCode === null) device.kill();
+  for (const helper of [device, returned])
+    if (helper?.exitCode === null) helper.kill();
   await client?.close();
   await browser.revoke(credential);
   await browser.signout();

@@ -134,6 +134,8 @@ export interface ModelTask {
   detail?: { index: number; field: string };
   render?: ConstructionOptions;
   impact?: Changes;
+  /** The room's name for this exact project, for a cloud renderer to keep. */
+  model?: string;
 }
 export type ComputeTask = SheetTask | ModelTask;
 export interface Job {
@@ -184,9 +186,25 @@ export interface PullRequest {
   workId: string;
   revision: number;
 }
-/** An estimate whose project the renderer already has. The model names the
- * exact takeoff and project content, so it can never match anything else. */
-export type ModelReference = ReuseRequest['job'] & { model: string };
+/** An estimate whose project the renderer already has, or can step to. The
+ * model names one exact saved state, so it can never match anything else. */
+export type ModelReference = ReuseRequest['job'] & {
+  model: string;
+  from?: ModelSteps;
+};
+export interface NamedModel {
+  model: string;
+  revision: number;
+}
+/** How a renderer reaches a saved state from one it may still hold. */
+export interface ModelSteps {
+  /** The named state's own revision. */
+  revision: number;
+  /** Earlier states of this project or draft, newest first. */
+  held: NamedModel[];
+  /** Saved edits after the oldest of them. */
+  changes: WireChange[];
+}
 export function reuseModel(
   request: ReuseRequest,
   project: Project,
