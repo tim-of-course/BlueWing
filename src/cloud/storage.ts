@@ -73,6 +73,12 @@ function oneEdit(revision: number, sync: Partial<ProjectSync> | undefined) {
   return { revision, changes, history };
 }
 
+/** A hidden tab may fall this many edits behind before it catches up. The
+ * server merges an edit made up to 50 behind, so one made just after showing
+ * the tab still saves. */
+const hiddenLag = 25;
+const hidden = () => document.visibilityState === 'hidden';
+
 class HostedSession extends ProjectSession {
   private timeline: ProjectSync['history'];
   private tail = Promise.resolve();
@@ -606,7 +612,12 @@ export class CloudStorage implements ProjectStorage {
       this.publish({ type: 'notice', notice });
       if (message.kind === 'message' || message.kind === 'control')
         void this.chat.refresh();
-      this.current?.announced(message.revision, sync);
+      if (
+        this.current &&
+        message.revision >
+          this.current.observation.expectedRevision + (hidden() ? hiddenLag : 0)
+      )
+        this.current.announced(message.revision, sync);
     };
     socket.onclose = () => {
       if (this.socket !== socket) return;
