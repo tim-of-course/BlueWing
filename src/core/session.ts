@@ -43,6 +43,7 @@ import {
   ownedCollections,
   takeoffDraft,
   takeoffProject,
+  untouchedTakeoffs,
 } from './takeoffs';
 import type {
   BranchInfo,
@@ -515,16 +516,28 @@ export function stepProject(
   project: Project,
   changes: Changes,
   direction: 'before' | 'after',
+  /** Copies made by earlier steps whose results nobody else can see. */
+  owned = new Set<object>(),
 ): Project {
+  const own = <T extends object>(value: T, copy: (value: T) => T): T => {
+    if (owned.has(value)) return value;
+    const result = copy(value);
+    owned.add(result);
+    return result;
+  };
   const next = { ...project };
   for (const key of new Set(changes.records.map((row) => row.collection)))
-    Object.assign(next, { [key]: copyRecords<Entity>(project[key]) });
+    Object.assign(next, {
+      [key]: own<Record<string, Entity>>(project[key], copyRecords),
+    });
   // Nested changes write through the extension maps.
   const detach = (target: Project | Takeoff, nested: NestedExtensions) => {
     if (nested.construction && target.construction)
-      target.construction = structuredClone(target.construction);
+      target.construction = own(target.construction, (value) =>
+        structuredClone(value),
+      );
     if (nested.review && target.review)
-      target.review = structuredClone(target.review);
+      target.review = own(target.review, (value) => structuredClone(value));
   };
   detach(next, changes);
   for (const { id, nested } of changes.records) {
@@ -1056,21 +1069,17 @@ export class ProjectSession {
     let next = this.#project;
     let invalidate = !Array.isArray(update);
     if (Array.isArray(update)) {
-      for (const [index, record] of update.entries()) {
+      const owned = new Set<object>();
+      for (const record of update) {
         if (record.revision <= next.revision) continue;
         if (record.revision !== next.revision + 1)
           throw new Error('Missing project revision');
         const change = unpackRevision(record, next.groups);
         // Older journals may omit the flag. Only explicit false permits reuse.
         invalidate ||= !Object.is(change.changes.calculationChanged, false);
-        // Share untouched records on a single commit. For longer catch-ups,
-        // make one private copy rather than copying each map for every step.
-        if (next === this.#project && index === update.length - 1)
-          next = stepProject(next, change.changes, change.direction);
-        else {
-          if (next === this.#project) next = structuredClone(next);
-          applyChanges(next, change.changes, change.direction);
-        }
+        // Untouched records stay shared with the frozen project. The steps in
+        // between are private, so each touched map is copied only once.
+        next = stepProject(next, change.changes, change.direction, owned);
         next.revision = change.revision;
       }
     } else {
@@ -1267,6 +1276,29 @@ export class ProjectSession {
       this.#takeoffCalculations.set(id, result);
     }
     return result;
+  }
+  /** Results finished so far. A later state can share them. */
+  get finishedCalculations(): CalculationSnapshot[] {
+    return [
+      ...(this.#calculation ? [this.#calculation] : []),
+      ...this.#takeoffCalculations.values(),
+    ];
+  }
+  /** Keep results of takeoffs that no edit since an earlier state touched. */
+  keepCalculations(
+    earlier: ProjectSession,
+    fits: (result: CalculationSnapshot) => boolean,
+  ): void {
+    const main = mainId(this.#project);
+    for (const id of untouchedTakeoffs(this.#project, earlier.#project)) {
+      const result =
+        id === main
+          ? earlier.#calculation
+          : earlier.#takeoffCalculations.get(id);
+      if (!result || !fits(result)) continue;
+      if (id === main) this.#calculation = result;
+      else this.#takeoffCalculations.set(id, result);
+    }
   }
   takeoffName(id: string): string | undefined {
     return this.#project.takeoffs[id]?.name;

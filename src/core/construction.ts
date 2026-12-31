@@ -318,7 +318,10 @@ export function validateConstruction(
   }
   for (const o of openings) {
     const w = data.walls[o.wallId];
-    requireValue(w, 'opening wall is missing');
+    requireValue(
+      w,
+      'opening wall is missing. Use assignmentId/geometryId as wallId',
+    );
     numeric(o.distance, 'opening distance', 0);
     positive(o.width, 'opening width');
     numeric(o.sill, 'opening sill', 0);

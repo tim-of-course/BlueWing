@@ -20,7 +20,7 @@ export const toolProfiles = {
     ],
   },
   trace: {
-    task: 'Use the assigned workId or claim with work_next. Use sheet_inspect, read command_guide before editing, save on work_edit, then check work_review. Report ready through work_next for queued work.',
+    task: 'Claim queued work with work_next and inspect. In parallel, read closer crops and command_guide for geometry.put, group.updateMembers and opening.put. Send the whole region as one work_next finish, with inspect for the next. To see traces first, use work_edit, render, then report ready. For an assigned workId, use work_edit with review true.',
     tools: [
       ...shared,
       'sheet_inspect',
@@ -32,7 +32,7 @@ export const toolProfiles = {
     ],
   },
   lead: {
-    task: 'Coordinate a queue with work_start and activity. Use work_review before work_submit. Only publish reviewed changes when authorized.',
+    task: 'Coordinate a queue with work_start and activity. Review drafts with work_review, then pass each check to one parallel work_submit. Only publish reviewed changes when authorized.',
     tools: [
       ...shared,
       'activity',

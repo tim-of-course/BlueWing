@@ -23,6 +23,7 @@ export interface Env {
   MEMBERSHIP_JOURNAL?: string;
   SOURCE_REUSE?: string;
   WORKSPACE_STORAGE?: string;
+  RELEASE?: WorkerVersionMetadata;
 }
 
 // All room methods exchange plain data. The SDK's recursive proxy type drops
