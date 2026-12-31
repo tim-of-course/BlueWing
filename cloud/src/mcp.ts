@@ -4,7 +4,6 @@ import {
   type CallToolResult,
 } from '@modelcontextprotocol/server';
 import { z } from 'zod';
-import { commandRegistry } from '../../src/core/commands';
 import {
   isToolProfile,
   toolProfiles,
@@ -56,9 +55,10 @@ import {
 } from './compute';
 import { readImage } from './chat';
 import { attempt, unwrap } from './ledger';
-import { startProject } from './transfers';
+import { createProject, newName } from './create';
 import { issueUpload } from './uploads';
 import { listSkills, readSkill } from './skills';
+import { commandGuide } from './command-guide';
 import { takeoffGuide } from '../../src/app/takeoff-guide';
 import type { Next, QueueView } from './queue';
 import { collections, modelCommands, readCommands } from './queries';
@@ -94,6 +94,9 @@ const call = z.object({
   payload: z.record(z.string(), z.unknown()).optional(),
 });
 const commands = z.array(call).min(1).max(300);
+const draftCommands = commands.describe(
+  'Start new record IDs with workId’s first 8 characters.',
+);
 const edit = {
   ...project,
   expectedRevision: z.int().nonnegative(),
@@ -305,6 +308,11 @@ function createServer(
             }
           }
           const output = await action(args, offer);
+          // A message can be what ended a wait.
+          if (name === 'work_next' && args.waitSeconds)
+            unread = (
+              await room(env, actor, id(args.projectId)).contact(actor, name)
+            ).unread;
           if (unread)
             output.content.push({
               type: 'text',
@@ -325,9 +333,13 @@ function createServer(
           const known = error instanceof Problem;
           if (!known)
             console.error('MCP tool failure', name, diagnostic(error));
+          // A full queue moves sooner than a limit per minute.
+          const { retryAfterSeconds = 60 } = (
+            known ? (error.details ?? {}) : {}
+          ) as { retryAfterSeconds?: number };
           const failure = {
             status: known ? error.status : 500,
-            ...(known && error.status === 429 ? { retryAfterSeconds: 60 } : {}),
+            ...(known && error.status === 429 ? { retryAfterSeconds } : {}),
             error: known
               ? error.message
               : 'Unable to finish. Retry with the same operation ID.',
@@ -569,6 +581,7 @@ function createServer(
             workId && !review ? { ...job, workId } : job,
             args.compute,
             sources,
+            started,
           );
           routes.push(result.source);
           const key = wholePage(job.task) && keys.get(job);
@@ -650,7 +663,12 @@ function createServer(
         const projectId = digest
           .slice(0, 32)
           .replace(/^(.{8})(.{4})(.{4})(.{4})/, '$1-$2-$3-$4-');
-        const project = await startProject(env, actor, projectId, args.name);
+        const project = await createProject(
+          env,
+          actor,
+          projectId,
+          await newName(env, actor, projectId, args.name),
+        );
         return result({
           projectId,
           name: project.name,
@@ -678,7 +696,7 @@ function createServer(
   }
   tool(
     'project_read',
-    'Get sheet index, takeoffs, counts and current revision, or filter one collection. Optional workId reads that fixed head. Bounds filter traces and annotations by bounding box. For groups over 64 members, pass the returned members filter. To add or remove only a few traces use group.updateMembers. Geometry measurements include all points. Use nextPointOffset for traces over 500 points.',
+    'Get sheet index, takeoffs, counts and current revision, or filter one collection. Optional workId reads that fixed head. Bounds filter traces and annotations by bounding box. For groups over 64 members, pass the returned members filter. Change members with group.updateMembers. Geometry measurements include all points. Use nextPointOffset for traces over 500 points.',
     {
       ...target,
       ...pagination,
@@ -707,25 +725,13 @@ function createServer(
     'command_guide',
     'Discover available edit commands, then pass names for exact payload schemas and examples. Use the same payload in preview and edit.',
     { names: z.array(key).max(10).optional(), search: key.optional() },
-    (args) => {
-      const names = args.names as string[] | undefined;
-      const filter =
-        typeof args.search === 'string' ? args.search.toLowerCase() : '';
-      const list = commandRegistry.filter(
-        (c) =>
-          c.mutates &&
-          !c.name.startsWith('history.') &&
-          !c.name.startsWith('branch.') &&
-          !['batch', 'sheet.put'].includes(c.name) &&
-          (!names || names.includes(c.name)) &&
-          (c.name + ' ' + c.description).toLowerCase().includes(filter),
-      );
-      return result(
-        names
-          ? list
-          : list.map(({ name, description }) => ({ name, description })),
-      );
-    },
+    (args) =>
+      result(
+        commandGuide(
+          args.names as string[] | undefined,
+          args.search as string | undefined,
+        ),
+      ),
   );
   tool(
     'skill_read',
@@ -779,7 +785,7 @@ function createServer(
   );
   tool(
     'sheet_render',
-    'Return 1–6 exact PDF crops with pixel transforms. Set maxDimension for the longest edge (default 1536). Omit bounds for a full page. Use combined for overlays. Keep PNG for linework, or set jpegQuality for scans.',
+    'Return 1–6 exact PDF crops with pixel transforms. Set maxDimension for the longest edge (default 1536). Omit bounds for a full page. Use combined for overlays.',
     {
       ...target,
       ...placement,
@@ -841,7 +847,7 @@ function createServer(
   );
   tool(
     'sheet_inspect',
-    'Inspect one detail in one call. Get calibration, embedded labels, exact vector segments and up to 16 intersecting traces with measurements, groups and assignments at one revision. Specify maxDimension or maxImageBytes for an image (combined by default). Limit and near affect PDF segments. Use project_read for more records. Verify scans and obscured lines visually.',
+    'Get one detail’s calibration, embedded labels, exact vector segments and up to 16 intersecting traces with measurements, groups and assignments. Specify maxDimension or maxImageBytes for an image (combined by default). Limit and near affect PDF segments. Use project_read for more records. Verify scans and obscured lines visually.',
     {
       ...target,
       ...placement,
@@ -983,7 +989,7 @@ function createServer(
   );
   tool(
     'activity',
-    'Read claims, devices, job counts, pause status and edits. For one queue use queueView counts for progress, tickets for ready and blocked revisions. Page using nextWorkOffset as workOffset. One coordinator can pass revision as after, workCursor as afterWork and waitSeconds up to 25. Set waitForBatch to skip routine queue updates until settled, blocked or a lease is due. A live edit or message can wake it sooner. Set messagesOnly to sleep through edits and queue updates until a message, a pause or waitSeconds.',
+    'Read claims, devices, job counts, pause status and edits. For one queue use queueView counts for progress, tickets for ready and blocked revisions. Page using nextWorkOffset as workOffset. One coordinator can pass revision as after, workCursor as afterWork and waitSeconds up to 25. Set waitForBatch to sleep through edits and routine queue updates until settled, blocked, a lease is due or a message. Set messagesOnly to sleep through edits and queue updates until a message, a pause or waitSeconds.',
     {
       ...project,
       after: z.int().nonnegative().optional(),
@@ -1188,7 +1194,7 @@ function createServer(
   );
   tool(
     'work_next',
-    'Claim a draft with a unique worker name. Set inspect to {} for its first sheet inspection, adding maxDimension for a crop. The claim comes first, even on inspection failure. Pass workId, revision and attempt to work_edit. Report ready or blocked, optionally taking more work. Use status finish with report.commands to save and review a final batch at expectedRevision before taking the next job. Check saved.status. Warnings or conflicts block the saved draft. Release keeps edits. Optional leaseSeconds permits takeover after expiry. Renew with status renew, leaseSeconds and takeNext false. If empty, use activity and retry at nextExpiry (Unix seconds) without a report. Use a new operationId per pull, the same one on retry.',
+    'Claim a draft with a unique worker name. Add inspect ({} for data, maxDimension for a crop) to see it too. The claim holds even if inspection fails. Report finish with the whole batch, at the expectedRevision before it, to save, review and claim the next draft in one call. Warnings or conflicts make saved.status blocked. Or use work_edit, then report ready or blocked. Release keeps edits. leaseSeconds permits takeover after expiry. Renew with status renew, leaseSeconds and takeNext false. A null assignment means stop, unless waiting is true: then repeat the identical call. Only if more work is coming, pull without a report and with waitSeconds, up to 50 and under your client timeout, to sleep until a task is free. New operationId per pull, same one on retry.',
     {
       ...project,
       operationId: key,
@@ -1205,6 +1211,7 @@ function createServer(
         })
         .optional(),
       leaseSeconds: z.int().min(15).max(86_400).optional(),
+      waitSeconds: z.int().min(0).max(50).optional(),
       report: z
         .strictObject({
           workId: key,
@@ -1212,7 +1219,7 @@ function createServer(
           attempt: z.int().positive(),
           status: z.enum(['ready', 'blocked', 'release', 'renew', 'finish']),
           note: z.string().min(1).max(320).optional(),
-          commands: commands.optional(),
+          commands: draftCommands.optional(),
         })
         .optional(),
     },
@@ -1235,6 +1242,9 @@ function createServer(
               ),
             }
           : {}),
+        ...(args.waitSeconds
+          ? { waitSeconds: integer(args.waitSeconds, 'waitSeconds', 0, 50) }
+          : {}),
         ...(report
           ? {
               report: {
@@ -1251,6 +1261,11 @@ function createServer(
         ...args,
         workId: input.report?.workId,
       });
+      requireThat(
+        !report || !input.waitSeconds,
+        400,
+        'Report without waitSeconds. If no task comes back, pull again with it.',
+      );
       let receipt = unwrap(
         report
           ? await head.next(actor, projectId, op, input)
@@ -1263,6 +1278,17 @@ function createServer(
           await draft.next(actor, projectId, op, input, handoff),
         );
       }
+      if ('waiting' in receipt)
+        return result(
+          unwrap(
+            await live.standby(
+              actor,
+              input.queue,
+              input.worker,
+              input.waitSeconds ?? 0,
+            ),
+          ),
+        );
       // A claim is already durable. A declined device or unavailable crop
       // may never turn it into a failed claim or cause an automatic re-pull.
       const committed = result(receipt);
@@ -1320,11 +1346,12 @@ function createServer(
     tool(
       branch ? 'work_edit' : 'project_edit',
       branch
-        ? 'Save an atomic batch on a private workspace. Pass its exact revision, unique operationId and the attempt from work_next for queued tasks. Set review true for a fresh conflict and overlap check after saving. A reviewError still means the edit is saved.'
+        ? 'Save one atomic batch on a private workspace. Pass its revision, and the attempt from work_next if queued. Set review true to check conflicts and overlaps too. The edit is saved even with a reviewError.'
         : 'Save one atomic live edit batch. Use work_start for parallel work. Reuse an operationId only for an identical retry.',
       branch
         ? {
             ...edit,
+            commands: draftCommands,
             workId: key,
             attempt: z.int().positive().optional(),
             review: z.boolean().optional(),
@@ -1389,7 +1416,7 @@ function createServer(
   }
   tool(
     'work_review',
-    'Check a workspace against live before committing. Returns conflicts, overlap warnings, liveRevision and changed IDs (default 40). Pass next as offset for more. With quantities true, offset and limit page through material changes using data.next instead. Pin expectedLiveRevision to page or submit. Does not merge.',
+    'Check a workspace against live before committing. Returns conflicts, overlap warnings, liveRevision, check and changed IDs (default 40). Pass next as offset for more. With quantities true, offset and limit page through material changes using data.next instead. Pin expectedLiveRevision to page. Pass check to work_submit. To approve many drafts, review them all in parallel, then submit every check in one call. Does not merge.',
     {
       ...project,
       ...placement,
@@ -1421,7 +1448,9 @@ function createServer(
           address,
           integer(args.expectedRevision, 'expectedRevision'),
           args.expectedLiveRevision as number | undefined,
-          args.quantities ? page : undefined,
+          args.quantities
+            ? { ...page, cloud: args.compute === 'cloud' }
+            : undefined,
           args.quantities ? undefined : page,
         ),
       );
@@ -1431,7 +1460,7 @@ function createServer(
   );
   tool(
     'work_submit',
-    'Submit work in order or use parallel for independent scopes. For queued work pass the ready ticket attempt. Each merge is atomic and independently retryable. Conflicts leave work open. Optional expectedLiveRevision pins one reviewed proposal. Set rejectDuplicates to stop on possible double counting.',
+    'Submit work in order or use parallel for independent scopes. For queued work pass the ready ticket attempt. Each merge is atomic and independently retryable. Conflicts leave work open. Pass check from work_review to merge only what was reviewed. It covers the draft and the live data it changes or depends on, but not unrelated live edits or other traces in a shared group, so purchase totals can differ from the preview. If the draft has warnings or changes a sheet, an existing assembly, a level or a project setting, any live edit stops its check, so submit it first. expectedLiveRevision requires that nothing changed in live. Set rejectDuplicates to stop on possible double counting.',
     {
       ...project,
       parallel: z.boolean().optional(),
@@ -1441,6 +1470,7 @@ function createServer(
             workId: key,
             expectedRevision: z.int().nonnegative(),
             operationId: key,
+            check: z.string().max(128).optional(),
             expectedLiveRevision: z.int().nonnegative().optional(),
             rejectDuplicates: z.boolean().optional(),
             attempt: z.int().positive().optional(),
@@ -1456,15 +1486,19 @@ function createServer(
         // Never turn its siblings' committed revisions into a batch error.
         const outcome = await attempt(async () => {
           const { head, address } = objects({ ...args, workId: s.workId });
+          const revision =
+            s.expectedLiveRevision === undefined
+              ? undefined
+              : integer(s.expectedLiveRevision, 'expectedLiveRevision');
           return unwrap(
             await head.submit(
               actor,
               address,
               id(s.operationId),
               integer(s.expectedRevision, 'expectedRevision'),
-              s.expectedLiveRevision === undefined
-                ? undefined
-                : integer(s.expectedLiveRevision, 'expectedLiveRevision'),
+              s.check === undefined
+                ? revision
+                : { check: s.check as string, revision },
               s.rejectDuplicates as boolean | undefined,
               s.attempt as number | undefined,
             ),

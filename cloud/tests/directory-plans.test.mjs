@@ -86,11 +86,15 @@ for (const statistics of [false, true])
           for (const { detail } of db
             .query('EXPLAIN QUERY PLAN ' + sql)
             .all()) {
+            // Unfinished uploads and uncounted images are few, whoever owns them.
             assert.doesNotMatch(
               detail,
-              /staged_assets|^SCAN (?!stored_bytes|json_each|CONSTANT)/,
+              /staged_assets(?! \(ready=\? AND created>\?\))|^SCAN (?!stored_bytes|json_each|CONSTANT|f USING COVERING INDEX uncounted_attachments)/,
               sql,
             );
+            // The total must not visit each project's files.
+            if (sql.includes('stored_bytes'))
+              assert.doesNotMatch(detail, /org_projects|project_attachments/);
           }
           const bind = (...args) => ({
             all: async () => ({ results: db.query(sql).all(...args) }),

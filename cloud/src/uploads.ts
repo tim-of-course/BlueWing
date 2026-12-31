@@ -10,6 +10,7 @@ import {
 } from './common';
 import { room, type Env } from './env';
 import { unwrap } from './ledger';
+import type { CommandCall } from '../../src/core/types';
 
 /** Files are too large for an MCP message, and should not pass through a model.
  * An agent runs the uploader where the files are, with a link that lasts an
@@ -67,33 +68,41 @@ export function allowsUpload(
   if (['GET', 'HEAD'].includes(method)) return false;
   return (
     action.startsWith('assets/') ||
-    (actor.projectId ? action === 'pages' : path.startsWith('/api/imports/'))
+    (actor.projectId ? action === 'sheets' : path.startsWith('/api/imports/'))
   );
+}
+
+export async function checkPaused(env: Env, actor: Actor, projectId: string) {
+  const { stopped } = await room(env, actor, projectId).contact(
+    actor,
+    'upload',
+  );
+  requireThat(!stopped, 409, 'The user has paused agents.');
 }
 
 /** Attach the pages of an uploaded PDF. The project places them after its
  * other sheets, so an edit made during the upload is never a conflict. */
-export async function addPages(
+export async function addSheets(
   env: Env,
   actor: Actor,
   projectId: string,
   request: Request,
 ) {
-  requireThat(actor.upload, 403, 'Use an upload link.');
-  const { operationId, pages } = await body(request, 1_500_000);
-  requireThat(Array.isArray(pages), 400, 'Send the pages of one PDF.');
+  const { sheets, operationId } = await body(request, 1_500_000);
+  requireThat(Array.isArray(sheets), 400, 'Send the new sheets');
   const saved = unwrap(
     await room(env, actor, projectId).edit(actor, {
-      operationId: id(operationId),
-      expectedRevision: 0,
       name: 'batch',
       payload: {
-        commands: pages.map((payload: unknown) => ({
+        commands: sheets.map((payload): CommandCall => ({
           name: 'sheet.put',
           payload,
         })),
       },
+      operationId: id(operationId),
+      expectedRevision: 0,
+      addSheets: true,
     }),
   );
-  return { revision: saved.revision };
+  return { revision: saved.revision, added: saved.result.changed };
 }

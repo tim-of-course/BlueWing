@@ -102,9 +102,9 @@ async function addPlan(path: string, projectId: string, token: string) {
       },
     );
     const { revision } = await retry(() =>
-      api<{ revision: number }>(`projects/${projectId}/pages`, 'POST', {
+      api<{ revision: number }>(`projects/${projectId}/sheets`, 'POST', {
         operationId: id,
-        pages,
+        sheets: pages,
       }),
     );
     return { projectId, sheets: pages.length, revision };

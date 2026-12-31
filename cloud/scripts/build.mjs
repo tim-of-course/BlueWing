@@ -36,6 +36,9 @@ for (const name of [
   contents[name] = new Uint8Array(readFileSync(resolve(renderer, name)));
 }
 writeFileSync(resolve(staged, 'bluewing-device.zip'), zipSync(contents));
+execFileSync(process.execPath, [resolve(root, 'cloud/cli/pdf.mjs'), staged], {
+  stdio: 'inherit',
+});
 copyFileSync(
   resolve(root, 'cloud/cli/bluewing-cloud.mjs'),
   resolve(staged, 'bluewing-cloud.mjs'),

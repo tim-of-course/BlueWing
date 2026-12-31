@@ -84,8 +84,8 @@ test('a link reaches one project or its own imports, and dies with its connectio
   const allowed = (actor, method, action) =>
     allowsUpload(actor, method, '/api/projects/live/' + action, action);
   assert.ok(allowed(plans, 'PUT', 'assets/a/1'));
-  assert.ok(allowed(plans, 'POST', 'pages'));
-  assert.ok(!allowed(imports, 'POST', 'pages'));
+  assert.ok(allowed(plans, 'POST', 'sheets'));
+  assert.ok(!allowed(imports, 'POST', 'sheets'));
   for (const actor of [plans, imports])
     for (const [method, action] of [
       ['GET', 'assets/a'],
@@ -159,12 +159,12 @@ for (const [where, large] of [
         expectedRevision: 0,
         name: 'batch',
         payload: { commands: ids.map((id, i) => page(id, i)) },
+        addSheets: true,
       });
     const saved = unwrap(await send('first', 'a', 'b'));
     assert.equal(saved.revision, 2);
     assert.equal(unwrap(await send('first', 'a', 'b')).replayed, true);
-    const again = await send('second', 'a');
-    assert.throws(() => unwrap(again), /already exists/);
+    assert.equal(unwrap(await send('second', 'a')).result.changed, false);
     unwrap(await send('third', 'c'));
     const text = await new Response(unwrap(await live.model())).text();
     for (const [id, order] of [

@@ -417,10 +417,10 @@ export default function WingmanSetup(props: {
                       'Your viewer role allows reading only. Replies stay in your AI app.'
                     ) : (
                       <>
-                        Choose <b>Propose changes</b> for replies and private
-                        drafts only. Choose <b>Edit live</b> to also let it
-                        create projects, upload plans and import .bluewing
-                        files.
+                        <b>Edit live projects</b> also lets it create projects,
+                        upload plans and import .bluewing files. Choose{' '}
+                        <b>Propose changes</b> for replies and private drafts
+                        only.
                       </>
                     )}{' '}
                     Review and <b>Allow</b>.

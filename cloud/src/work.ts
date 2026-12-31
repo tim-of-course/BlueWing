@@ -9,7 +9,7 @@ import type { Project, Geometry, Sheet } from '../../src/core/types';
 import type { Box, Job, ModelTask } from '../../src/cloud/jobs';
 import { indexChanges } from '../../src/cloud/change-index';
 import { sheetBounds } from './queries';
-import { takeoffProject } from '../../src/core/takeoffs';
+import { ownership } from '../../src/core/takeoffs';
 import {
   fields,
   id as identifier,
@@ -24,6 +24,7 @@ import {
 import { command, type Ledger, type Operation, type Accepted } from './ledger';
 import type { Ticket } from './queue';
 import { referencedTargets, dependencySignature } from './dependencies';
+import { reviewCheck } from './review-check';
 
 export interface Work {
   id: string;
@@ -44,11 +45,16 @@ export interface Address {
   projectId: string;
   workId: string;
 }
+/** What a submission was reviewed against: an exact live revision, the check
+ * that work_review returned, or both. The check shares this field so a server
+ * that predates it finds no matching revision and refuses to merge. */
+export type Reviewed =
+  number | { check: string; revision?: number | undefined };
 export interface Submission {
   address: Address;
   operationId: string;
   revision: number;
-  expectedLiveRevision?: number;
+  expectedLiveRevision?: Reviewed;
   rejectDuplicates?: boolean;
   patch: Changes;
   dependencies: {
@@ -311,18 +317,24 @@ interface Page {
   limit: number;
   offset: number;
 }
+export interface Quantities extends Page {
+  /** Name the project, so a cloud renderer can reuse its estimate. */
+  cloud?: boolean;
+}
 /** Check a draft against the live project without changing either. */
 export async function reviewWork(
   ledger: Ledger,
   work: Work,
   proposal: Submission,
-  quantities?: Page | null,
+  quantities?: Quantities | null,
   recordPage?: Page | null,
 ) {
   const { session } = ledger;
   const live = session.accepted as Project;
   const warnings = await reviewPatch(live, work, proposal);
-  const changed = await command(() => session.previewChanges(proposal.patch));
+  const changed = await command(() =>
+    session.previewChanges(proposal.patch, ledger.server?.sound()),
+  );
   const offset = recordPage?.offset ?? 0;
   const { total, records } = indexChanges(
     proposal.patch,
@@ -342,6 +354,7 @@ export async function reviewWork(
     changed,
     changedRecords: total,
     warnings,
+    check: await reviewCheck(live, work, proposal, warnings),
     records,
     next: offset + records.length < total ? offset + records.length : null,
   };
@@ -353,13 +366,16 @@ export async function reviewWork(
     409,
     'Quantity impact requires the reviewed takeoff to still exist.',
   );
+  const { cloud, ...page } = quantities;
   const task: Omit<ModelTask, 'project'> = {
     kind: 'calculate',
     takeoffId: work.takeoffId,
     command: { name: 'impact' },
     impact: proposal.patch,
-    ...quantities,
+    ...page,
   };
+  if (cloud && !ledger.server)
+    task.model = ledger.modelName(summary.liveRevision);
   const job = {
     projectId: proposal.address.projectId,
     revision: summary.liveRevision,
@@ -383,6 +399,16 @@ export async function mergeWork(
   const { session } = ledger;
   const live = session.accepted as Project;
   const warnings = await reviewPatch(live, work, proposal);
+  const reviewed = proposal.expectedLiveRevision;
+  if (typeof reviewed === 'object')
+    requireThat(
+      reviewed.check === (await reviewCheck(live, work, proposal, warnings)),
+      409,
+      warnings.length
+        ? 'This check no longer matches, and the draft has possible duplicate traces. Run work_review again.'
+        : 'This check no longer matches. The draft or something it depends on changed. Run work_review again.',
+      { warnings },
+    );
   const merged = await command(() =>
     session.mergeChanges(proposal.patch, actor.id),
   );
@@ -435,6 +461,7 @@ export function checkWorkArea(
 ) {
   if (!work.bounds) return;
   requireThat(sheet, 409, 'The claimed sheet is unavailable.');
+  const outside = new Set<string>();
   for (const row of changes.records) {
     requireThat(
       row.collection !== 'sheets',
@@ -442,16 +469,24 @@ export function checkWorkArea(
       'A regional workspace cannot change a whole sheet.',
     );
     if (row.collection !== 'geometries') continue;
-    for (const trace of [row.before, row.after]) {
-      if (trace)
-        requireThat(
-          ownsTrace(work.bounds, sheet, trace as Geometry),
-          409,
-          'This trace belongs to another area. Check its bounding box center in page units.',
-          { geometryId: row.id, sheetId: sheet.id, bounds: work.bounds },
-        );
-    }
+    for (const trace of [row.before, row.after])
+      if (trace && !ownsTrace(work.bounds, sheet, trace as Geometry))
+        outside.add(row.id);
   }
+  // Name every trace so one retry can fix the whole batch.
+  const [first] = outside;
+  requireThat(
+    first === undefined,
+    409,
+    'This trace belongs to another area. Check its bounding box center in page units.',
+    {
+      geometryId: first,
+      geometryIds: [...outside].slice(0, 100),
+      ...(outside.size > 100 ? { total: outside.size } : {}),
+      sheetId: sheet.id,
+      bounds: work.bounds,
+    },
+  );
 }
 function source({
   assetId,
@@ -580,23 +615,36 @@ export async function submission(
         membershipGroups,
       ),
     },
-    groups: Object.fromEntries(
-      Object.entries(base.groups).filter(([id]) => assignedGroups.has(id)),
-    ),
-    traces: Object.fromEntries(
-      Object.entries(base.geometries).filter(
-        ([id]) => relatedTraces.has(id) && !changedTraces.has(id),
-      ),
+    groups: pickRecords(base.groups, (id) => assignedGroups.has(id)),
+    traces: pickRecords(
+      base.geometries,
+      (id) => relatedTraces.has(id) && !changedTraces.has(id),
     ),
     sources: Object.fromEntries(
       Object.values(base.sheets)
         .filter((s) => sheets.has(s.id))
         .map((s) => [s.id, source(s)]),
     ),
-    recipes: Object.fromEntries(
-      Object.entries(base.recipes).filter(([id]) => recipes.has(id)),
-    ),
+    recipes: pickRecords(base.recipes, (id) => recipes.has(id)),
   };
+}
+/** Some records, in the order of the project. */
+function pickRecords<T>(
+  records: Record<string, T>,
+  keep: (id: string) => boolean,
+): Record<string, T> {
+  const some: Record<string, T> = {};
+  for (const id in records) if (keep(id)) some[id] = records[id] as T;
+  return some;
+}
+/** Only traces of this takeoff on the proposed sheets can overlap. */
+function sheetTraces(live: Project, takeoffId: string, proposed: Geometry[]) {
+  const sheets = new Set(proposed.map((g) => g.sheetId));
+  const owns = ownership(live, 'geometries', takeoffId);
+  return pickRecords(
+    live.geometries,
+    (id) => sheets.has(live.geometries[id]?.sheetId ?? '') && owns(id),
+  );
 }
 export async function reviewPatch(
   live: Project,
@@ -608,9 +656,10 @@ export async function reviewPatch(
     409,
     'This takeoff was deleted',
   );
+  const reviewed = proposal.expectedLiveRevision;
+  const revision = typeof reviewed === 'object' ? reviewed.revision : reviewed;
   requireThat(
-    proposal.expectedLiveRevision === undefined ||
-      proposal.expectedLiveRevision === live.revision,
+    revision === undefined || revision === live.revision,
     409,
     'The live project changed since review. Review again.',
   );
@@ -675,7 +724,7 @@ export async function reviewPatch(
   }
   const warnings = proposed.length
     ? traceOverlaps(
-        takeoffProject(live, work.takeoffId).geometries,
+        sheetTraces(live, work.takeoffId, proposed),
         proposed,
         replaced,
         21,

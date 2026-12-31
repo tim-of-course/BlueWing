@@ -988,14 +988,20 @@ function CloudMenu(props: {
                       </label>
                       <label>
                         Key permission
-                        <select
-                          name="access"
-                          disabled={teamKey() || user().role === 'viewer'}
+                        <Show
+                          when={!teamKey() && user().role !== 'viewer'}
+                          fallback={
+                            <select disabled>
+                              <option>Read only</option>
+                            </select>
+                          }
                         >
-                          <option value="read">Read only</option>
-                          <option value="draft">Propose changes</option>
-                          <option value="edit">Edit live</option>
-                        </select>
+                          <select name="access">
+                            <option value="edit">Edit live</option>
+                            <option value="draft">Propose changes</option>
+                            <option value="read">Read only</option>
+                          </select>
+                        </Show>
                       </label>
                     </div>
                     <Show when={user().role === 'owner'}>

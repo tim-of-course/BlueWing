@@ -1,6 +1,18 @@
 import { authenticate, checkProject, limit } from './access';
-import { body, hash, id, json, requireThat, uid, type Actor } from './common';
+import { assetApi } from './assets';
+import {
+  body,
+  hash,
+  id,
+  json,
+  requireThat,
+  requireWrite,
+  uid,
+  type Actor,
+} from './common';
+import { createProject, newName } from './create';
 import type { Env } from './env';
+import { addSheets, checkPaused } from './uploads';
 
 // These endpoints are for a signed-in editor only. The invitation in a
 // prompt identifies a pending request. It never authorizes a device.
@@ -149,6 +161,62 @@ function token(value: unknown, worker = false) {
   return value;
 }
 
+/** Upload one PDF part by part, the same way the editor does. Pages join
+ * the project through `sheets` once the file is saved. */
+async function upload(
+  env: Env,
+  actor: Actor,
+  project: string,
+  path: string,
+  request: Request,
+) {
+  requireWrite(actor);
+  const [asset, part = '', ...more] = path.split('/');
+  requireThat(
+    !more.length && request.method !== 'GET' && request.method !== 'HEAD',
+    404,
+    'Unknown terminal operation',
+  );
+  const key = id(asset);
+  if (part === 'start') {
+    await checkPaused(env, actor, project);
+    // The CLI names a file by its contents, so an abandoned upload whose
+    // parts have expired would otherwise block the same file forever.
+    await env.DIRECTORY.prepare(
+      'DELETE FROM assets WHERE project_id=? AND id=? AND ready=0 AND created<=unixepoch()-604800',
+    )
+      .bind(project, key)
+      .run();
+  }
+  return assetApi(env, actor, project, key, part, request);
+}
+
+/** Start a project. A terminal limited to one project gets a separate
+ * connection to the new one, with the same member, limits and expiry. */
+async function create(
+  env: Env,
+  actor: Actor,
+  home: string | null,
+  request: Request,
+) {
+  requireThat(!actor.parentId, 403, 'Only a lead can create a project');
+  requireWrite(actor);
+  if (home) await checkPaused(env, actor, home);
+  const input = await body(request, 2048);
+  const projectId = id(input.id);
+  // A CLI from before connections covered every project always asks for one.
+  const terminal =
+    actor.projectId || input.connection !== undefined
+      ? {
+          connection: id(input.connection),
+          digest: await hash(token(input.token)),
+        }
+      : undefined;
+  const name = await newName(env, actor, projectId, input.name);
+  await createProject(env, actor, projectId, name, terminal);
+  return json({ projectId, project: name }, 201);
+}
+
 // Cookie-free terminal endpoints. These only accept an explicit bearer.
 // The terminal generates its private key locally, before submitting a claim.
 export async function terminalApi(env: Env, request: Request, path: string) {
@@ -283,6 +351,19 @@ export async function terminalApi(env: Env, request: Request, path: string) {
       'Connection expired or worker limit reached',
     );
     return json({ projectId: home.projectId });
+  }
+  if (path === '/api/terminal/projects' && request.method === 'POST')
+    return create(env, actor, home.projectId, request);
+  const assets = '/api/terminal/assets/';
+  const sheets = path === '/api/terminal/sheets' && request.method === 'POST';
+  if (sheets || path.startsWith(assets)) {
+    const chosen = new URL(request.url).searchParams.get('project');
+    const project = chosen === null ? home.projectId : id(chosen);
+    requireThat(project, 404, 'Choose a project with --project');
+    await checkProject(env, actor, project);
+    return sheets
+      ? json(await addSheets(env, actor, project, request))
+      : upload(env, actor, project, path.slice(assets.length), request);
   }
   requireThat(
     approval || (path === '/api/terminal/status' && request.method === 'GET'),

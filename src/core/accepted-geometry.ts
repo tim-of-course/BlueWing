@@ -10,7 +10,12 @@ export function isAcceptedGeometry(value: unknown): boolean {
   );
 }
 
-export function rememberGeometry(project: Project): void {
-  for (const entry of Object.values(project.geometries))
-    acceptedGeometry.add(entry);
+export function rememberGeometry(
+  { geometries }: Project,
+  ids = Object.keys(geometries),
+): void {
+  for (const id of ids) {
+    const entry = geometries[id];
+    if (entry) acceptedGeometry.add(entry);
+  }
 }

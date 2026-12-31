@@ -12,6 +12,7 @@ import {
   hiddenLayerPdf,
   linearizedPdf,
   nestedPagesPdf,
+  pathsPdf,
   planClarityPdf,
   rotatedCropPdf,
   sheetTextPdf,
@@ -1040,6 +1041,27 @@ async function backgroundPause(cancel: boolean) {
   }
 }
 
+async function lines() {
+  const bytes = pathsPdf(
+    ['10 20 m 110 20 l 110 70 l h S q 2 0 0 2 100 50 cm /X Do Q'],
+    '0 0 m 20 5 l S',
+  );
+  const documents = new PdfDocuments(() => Promise.resolve(bytes.slice()));
+  try {
+    const [sheet] = await documents.import('lines', 'Lines.pdf', bytes);
+    if (!sheet) throw new Error('Missing line fixture sheet');
+    const { segments } = await documents.lines(sheet, {
+      bounds: { x: 0, y: 0, width: 1000, height: 800 },
+      axis: 'any',
+      minLength: 1,
+      limit: 10,
+    });
+    return segments;
+  } finally {
+    await documents.clear();
+  }
+}
+
 async function nameCache() {
   const bytes = new Uint8Array(
     await (await fetch('/tests/fixtures/sheet-name-plan.pdf')).arrayBuffer(),
@@ -1379,6 +1401,7 @@ const harness = {
   cappedExport,
   fractionalExport,
   singleImageClarity,
+  lines,
   nameCache,
   backgroundPause,
   yielding,

@@ -147,6 +147,52 @@ try {
     w.revision,
     'and picked one winner. Renewal, ordinary claim, stale save and duplicate receipts verified.',
   );
+
+  // A client gives up while it waits, then work arrives. It must not be
+  // given the task, whether or not the server noticed that it left.
+  const later = 'Later';
+  const hold = (worker) => ({
+    queue: later,
+    worker,
+    operationId: uuid(),
+    waitSeconds: 40,
+  });
+  const abandoned = hold('Gone');
+  await assert.rejects(
+    clients[1].callTool(
+      { name: 'work_next', arguments: { projectId, ...abandoned } },
+      { timeout: 1000 },
+    ),
+  );
+  const waits = hold('Patient');
+  const patient = standbys[1]('work_next', waits);
+  await delay(500);
+  const begin = (scope) =>
+    run('work_start', {
+      queue: later,
+      operationId: uuid(),
+      agents: [{ scope, sheetId: 'sheet', takeoffId: 'main', agent: scope }],
+    });
+  const { work } = await begin('West');
+  const since = Date.now();
+  await delay(1000);
+  const free = await run('activity', { queue: later, queueView: 'counts' });
+  assert.deepEqual([free.counts.pending, free.counts.claimed], [1, 0]);
+  assert.equal((await patient).waiting, true);
+  const elapsed = Date.now() - since;
+  assert.ok(elapsed < 20_000);
+  const { assignment } = await run('work_next', waits);
+  assert.equal(assignment.workId, work[0].workId);
+  assert.equal(assignment.attempt, 1);
+  // The lost client can still come back with the same call.
+  await begin('Center');
+  const back = await run('work_next', abandoned);
+  assert.notEqual(back.assignment.workId, assignment.workId);
+  console.log(
+    'A client that left while waiting was given nothing. The next worker woke after',
+    elapsed,
+    'ms.',
+  );
 } finally {
   await Promise.all(clients.map((c) => c.close()));
   await owner.revoke(key.credential);

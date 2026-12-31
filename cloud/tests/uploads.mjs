@@ -1,7 +1,7 @@
-// An agent connected once creates a project, uploads its plans and imports a
-// desktop file, all with the downloaded uploader and no browser.
-import assert from 'node:assert/strict';
+// The real CLI uploads drawings and starts projects without an open editor.
+import { Pilot, origin, uuid } from './pilot.mjs';
 import { execFile } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
 import {
   copyFileSync,
   mkdtempSync,
@@ -10,259 +10,375 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import process from 'node:process';
-import { DatabaseSync } from 'node:sqlite';
-import {
-  Pilot,
-  call,
-  connect,
-  deviceScript,
-  openLoopback,
-  origin,
-  sheet,
-  uuid,
-} from './pilot.mjs';
+import assert from 'node:assert/strict';
 
-const fixture = readFileSync('tests/fixtures/sheet-name-plan.pdf');
-const root = mkdtempSync(join(tmpdir(), 'bw-upload-'));
-const qa = new Pilot();
-await qa.login();
-const keys = [];
-const clients = [];
-const open = async (body, endpoint) => {
-  const issued = await qa.api(
-    '/api/connections',
-    'POST',
-    { label: 'Upload check', projectId: null, ...body },
-    201,
-  );
-  keys.push(issued.credential);
-  const client = await connect(issued.token, endpoint);
-  clients.push(client);
-  return { ...issued, client };
-};
-const script = join(root, 'bluewing-upload.mjs');
-/** Run the command a tool returned, on files in this folder. */
-const upload = (issued, files, fail = false) =>
+const home = mkdtempSync(join(tmpdir(), 'bw-upload-'));
+const native = process.argv[2];
+const run = (args, fail = false) =>
   new Promise((done, reject) => {
-    const [, , link] = issued.run.split(' ');
     execFile(
-      process.execPath,
-      [script, link, ...files.map((file) => join(root, file))],
-      { windowsHide: true, timeout: 60000 },
-      (error, stdout, stderr) => {
+      native ? resolve(native) : process.execPath,
+      [...(native ? [] : ['cloud/cli/bluewing-cloud.mjs']), ...args],
+      {
+        env: {
+          ...process.env,
+          BLUEWING_CONNECTION: '',
+          BLUEWING_CLOUD_HOME: home,
+        },
+        timeout: 60000,
+        windowsHide: true,
+      },
+      (error, out, err) => {
         try {
-          assert.equal(Boolean(error), fail, stdout + stderr);
-          assert.ok(!(stdout + stderr).includes('bwu_'));
-          done(stdout ? JSON.parse(stdout) : stderr);
-        } catch (cause) {
-          reject(cause);
+          assert.equal(!!error, fail, args[0] + ' ' + err.slice(-400));
+          assert(!/bw[mw]_[A-Za-z0-9_-]{43}/.test(out + err));
+          done(JSON.parse(fail ? err.trim().split('\n').at(-1) : out));
+        } catch (e) {
+          reject(e);
         }
       },
     );
   });
-const read = async (id) => (await qa.api('/api/projects/' + id)).snapshot;
-const token = ({ run }) => /bwu_[\w-]{43}/.exec(run)[0];
-const status = async (ticket, path, method = 'GET', body) => {
-  const response = await fetch(origin + path, {
+const raw = (connection, path, method, data) => {
+  const { token } = JSON.parse(readFileSync(join(home, connection + '.json')));
+  return fetch(origin + '/api/terminal/' + path, {
     method,
     headers: {
-      authorization: 'Bearer ' + ticket,
-      'x-bluewing-api': '1',
-      'content-type': 'application/json',
+      authorization: 'Bearer ' + token,
+      ...(data ? { 'content-type': 'application/json' } : {}),
     },
-    ...(body ? { body: JSON.stringify(body) } : {}),
+    ...(data ? { body: JSON.stringify(data) } : {}),
   });
-  await response.body?.cancel();
-  return response.status;
 };
-/** The same tables the desktop app saves. */
-function desktop(path, name) {
-  const db = new DatabaseSync(path);
-  db.exec(`CREATE TABLE project (slot INTEGER PRIMARY KEY CHECK(slot=1), id TEXT NOT NULL, name TEXT NOT NULL, revision INTEGER NOT NULL CHECK(revision>=0), format_version INTEGER NOT NULL);
-    CREATE TABLE records (collection TEXT NOT NULL, id TEXT NOT NULL, data TEXT NOT NULL, PRIMARY KEY(collection,id));
-    CREATE TABLE assets (id TEXT PRIMARY KEY, name TEXT NOT NULL, data BLOB NOT NULL);
-    PRAGMA user_version=1;`);
-  db.prepare('INSERT INTO project VALUES(1,?,?,4,?)').run(
-    uuid(),
-    name,
-    empty.formatVersion,
+const plan = join(home, 'Plan.pdf');
+copyFileSync('tests/fixtures/sheet-name-plan.pdf', plan);
+// More than one 8 MiB part. PDF readers allow data after the last marker.
+const large = join(home, 'Large.pdf');
+writeFileSync(
+  large,
+  Buffer.concat([
+    Buffer.from('%PDF-1.7\n%' + 'x'.repeat(9 * 1024 * 1024) + '\n'),
+    onePage(9 * 1024 * 1024 + 11),
+  ]),
+);
+function onePage(offset) {
+  const objects = [
+    '<</Type/Catalog/Pages 2 0 R>>',
+    '<</Type/Pages/Kids[3 0 R]/Count 1>>',
+    '<</Type/Page/Parent 2 0 R/MediaBox[0 0 2592 1728]/Rotate 90>>',
+  ];
+  let text = '';
+  const at = objects.map((body, i) => {
+    const start = offset + text.length;
+    text += `${i + 1} 0 obj${body}endobj\n`;
+    return String(start).padStart(10, '0') + ' 00000 n \n';
+  });
+  const xref = offset + text.length;
+  return Buffer.from(
+    `${text}xref\n0 4\n0000000000 65535 f \n${at.join('')}trailer<</Size 4/Root 1 0 R>>\nstartxref\n${xref}\n%%EOF`,
   );
-  const record = db.prepare('INSERT INTO records VALUES(?,?,?)');
-  for (const [id, takeoff] of Object.entries(empty.takeoffs))
-    record.run('takeoffs', id, JSON.stringify(takeoff));
-  for (const id of [
-    'construction',
-    'review',
-    'standardSizes',
-    'allowSpecialOrderStuds',
-    'notes',
-    'categoryColors',
-  ])
-    if (empty[id] !== undefined)
-      record.run('extensions', id, JSON.stringify(empty[id]));
-  record.run('sheets', 'sheet', JSON.stringify(sheet('plan').payload));
-  record.run(
-    'geometries',
-    'count',
-    JSON.stringify({
-      id: 'count',
-      name: 'Doors',
-      kind: 'count',
-      sheetId: 'sheet',
-      points: [{ x: 20, y: 30 }],
-    }),
-  );
-  db.prepare('INSERT INTO assets VALUES(?,?,?)').run('plan', 'A2.pdf', fixture);
-  db.close();
 }
-let empty;
-let helper;
+
+const qa = new Pilot();
+await qa.login();
+const credentials = [];
+const created = [];
 try {
-  const download = await fetch(origin + '/bluewing-upload.mjs');
-  assert.equal(download.status, 200);
-  writeFileSync(script, Buffer.from(await download.arrayBuffer()));
-  writeFileSync(join(root, 'A.pdf'), fixture);
-  copyFileSync('tests/fixtures/assessment-plan.pdf', join(root, 'B.pdf'));
-  writeFileSync(join(root, 'broken.pdf'), 'Not a PDF');
+  const { id: projectId } = await qa.create('Uploads ' + uuid().slice(0, 8));
+  created.push(projectId);
+  const pair = async (edit) => {
+    const { invitation } = await qa.api(
+      '/api/pairings',
+      'POST',
+      { projectId },
+      201,
+    );
+    credentials.push(invitation);
+    const { code } = await run(['connect', origin + '/pair/' + invitation]);
+    await qa.api('/api/pairings/' + invitation, 'POST', {
+      projectId,
+      code,
+      edit,
+    });
+    return invitation;
+  };
+  const lead = await pair(true);
+  const on = (connection, ...args) => [...args, '--connection', connection];
+  const sheets = async (project = projectId) =>
+    Object.values(
+      (await qa.api('/api/projects/' + project)).snapshot.sheets,
+    ).sort((a, b) => a.order - b.order);
 
-  const lead = await open({ writable: true });
-  const name = 'Agent project ' + uuid().slice(0, 6);
-  const operationId = uuid();
-  const created = await call(lead.client, 'project_create', {
-    operationId,
-    name,
-  });
-  const { projectId } = created;
-  assert.equal(
-    (await call(lead.client, 'project_create', { operationId, name }))
-      .projectId,
-    projectId,
-  );
-  const base = '/api/projects/' + projectId;
-  empty = await read(projectId);
-  assert.equal(empty.name, name);
-  assert.ok(
-    (await call(lead.client, 'project_list')).projects.some(
-      (p) => p.id === projectId,
-    ),
-  );
-
-  const plans = await call(lead.client, 'plan_upload', { projectId });
-  const first = await upload(plans, ['A.pdf']);
-  assert.equal(first.added[0].sheets, 2);
-  // Repeating a command finds what it already added.
-  const both = await upload(plans, ['A.pdf', 'B.pdf']);
-  assert.equal(both.added.length, 2);
-  const partial = await upload(plans, ['broken.pdf'], true);
-  assert.equal(partial.failed.length, 1);
-  await upload(plans, ['missing.pdf'], true);
-  const { sheets } = await read(projectId);
-  const pages = Object.values(sheets).sort((a, b) => a.order - b.order);
+  const first = await run(on(lead, 'upload', plan, large));
   assert.deepEqual(
-    pages.map((page) => page.order),
-    [0, 1, 2],
+    first.uploaded.map((f) => [f.file, f.pages, f.revision]),
+    [
+      ['Plan.pdf', 2, 1],
+      ['Large.pdf', 1, 2],
+    ],
   );
-  const source = await qa.request(base + '/assets/' + pages[0].assetId);
-  assert.deepEqual(Buffer.from(await source.arrayBuffer()), fixture);
-  const image = await call(lead.client, 'sheet_render', {
-    projectId,
-    regions: [{ sheetId: pages[0].id, maxDimension: 384 }],
+  const pages = await sheets();
+  assert.deepEqual(
+    pages.map((s) => [s.order, s.pageIndex, s.width, s.height]),
+    [
+      [0, 0, 612, 396],
+      [1, 1, 612, 396],
+      [2, 0, 1728, 2592],
+    ],
+  );
+  const saved = await qa.request(
+    '/api/projects/' + projectId + '/assets/' + pages[2].assetId,
+  );
+  assert(Buffer.from(await saved.arrayBuffer()).equals(readFileSync(large)));
+  // The server and the agent's own tools can read what it uploaded.
+  const titles = join(home, 'text.json');
+  writeFileSync(titles, JSON.stringify({ sheetId: pages[0].id }));
+  const { result } = await run(
+    on(lead, 'call', 'sheet_text', '--file', titles),
+  );
+  assert.match(JSON.stringify(result), /"text":"[^"]{5}/);
+  const again = await run(on(lead, 'upload', plan));
+  assert.deepEqual(
+    [again.uploaded[0].alreadyInProject, again.uploaded[0].revision],
+    [true, 2],
+  );
+
+  // Interrupted after the server reserved the file.
+  const third = join(home, 'Third.pdf');
+  copyFileSync(plan, third);
+  const reserved = [];
+  const { createServer } = await import('node:http');
+  const relay = createServer((request, response) => {
+    void (async () => {
+      const chunks = [];
+      for await (const chunk of request) chunks.push(chunk);
+      const { host, connection, ...headers } = request.headers;
+      (void host, connection);
+      delete headers['transfer-encoding'];
+      const reply = await fetch(origin + request.url, {
+        method: request.method,
+        headers,
+        ...(chunks.length ? { body: Buffer.concat(chunks) } : {}),
+      });
+      const body = Buffer.from(await reply.arrayBuffer());
+      // Lose the first answer to every step once it has been carried out.
+      const lost =
+        request.url.startsWith('/api/terminal/') &&
+        !reserved.includes(request.url) &&
+        request.method !== 'GET';
+      reserved.push(request.url);
+      if (lost) return response.destroy();
+      response.writeHead(reply.status, {
+        'content-type': reply.headers.get('content-type'),
+      });
+      response.end(body);
+    })().catch(() => response.destroy());
   });
-  assert.ok(image.image.startsWith('iVBOR'));
-
-  desktop(join(root, 'job.bluewing'), 'Desktop job');
-  const intake = await call(lead.client, 'project_import');
-  const { added } = await upload(intake, ['job.bluewing']);
-  const imported = await read(added[0].projectId);
-  assert.equal(imported.name, 'Desktop job');
-  assert.equal(imported.geometries.count.name, 'Doors');
-  assert.equal(imported.sheets.sheet.name, sheet('plan').payload.name);
-
-  // A link writes files where it was issued for. It reads nothing.
-  for (const [ticket, id] of [
-    [token(plans), projectId],
-    [token(intake), added[0].projectId],
-  ]) {
-    for (const path of [
-      '/api/account',
-      '/api/projects/' + id,
-      '/api/projects/' + id + '/assets/' + pages[0].assetId,
-      '/api/projects/' + id + '/messages',
-    ])
-      assert.ok([401, 403, 404].includes(await status(ticket, path)), path);
-    assert.ok(
-      [401, 403].includes(
-        await status(ticket, '/mcp', 'POST', {
-          jsonrpc: '2.0',
-          id: 1,
-          method: 'tools/list',
-        }),
-      ),
+  await new Promise((ready) => relay.listen(0, '127.0.0.1', ready));
+  try {
+    const flaky = uuid();
+    writeFileSync(
+      join(home, flaky + '.json'),
+      JSON.stringify({
+        ...JSON.parse(readFileSync(join(home, lead + '.json'))),
+        origin: 'http://127.0.0.1:' + relay.address().port,
+      }),
+      { mode: 0o600 },
     );
-    assert.ok(
-      [401, 403].includes(
-        await status(ticket, '/api/projects/' + id + '/edit', 'POST', {}),
-      ),
-    );
-  }
-  assert.ok(
-    [403, 404].includes(
-      await status(
-        token(plans),
-        '/api/projects/' + added[0].projectId + '/pages',
-        'POST',
-        { operationId: uuid(), pages: [] },
-      ),
-    ),
-  );
-  assert.ok(
-    !(await qa.api('/api/account')).connections.some(
-      (c) => c.label === 'Upload',
-    ),
-  );
-
-  // Less access never shows the tools that add projects or files.
-  const adding = ['project_create', 'plan_upload', 'project_import'];
-  for (const access of [
-    { writable: false },
-    { draftOnly: true },
-    { writable: true, projectId },
-  ]) {
-    const { client } = await open(access);
-    const { tools } = await client.listTools();
-    assert.ok(!tools.some((tool) => adding.includes(tool.name)));
+    const recovered = await run(on(flaky, 'upload', third));
+    assert.equal(recovered.uploaded[0].pages, 2);
+    assert(reserved.filter((path) => path.endsWith('/complete')).length === 2);
+    assert.equal((await sheets()).length, 5);
+    const name = 'Retried ' + uuid().slice(0, 8);
+    const retried = await run(on(flaky, 'create', name));
+    created.push(retried.projectId);
+    const { projects } = await qa.api('/api/account');
+    assert.equal(projects.filter((p) => p.name === name).length, 1);
+    rmSync(join(home, flaky + '.json'));
+  } finally {
+    relay.close();
   }
 
-  // A key for every project also works through a helper on this computer.
-  assert.ok(deviceScript);
-  helper = await openLoopback(projectId, lead.token);
-  const local = await connect(lead.token, helper.endpoint);
-  clients.push(local);
-  for (const id of [projectId, added[0].projectId])
-    assert.equal(
-      (await call(local, 'project_read', { projectId: id })).projectId,
+  const name = 'Started by an agent ' + uuid().slice(0, 8);
+  const made = await run(on(lead, 'create', name));
+  created.push(made.projectId);
+  assert.equal(made.connection, undefined);
+  assert.match(
+    (await run(on(lead, 'create', name.toUpperCase()), true)).error,
+    /already exists/,
+  );
+  // The same connection reaches the project it started.
+  const sent = await run(on(lead, 'upload', plan, '--project', made.projectId));
+  assert.equal(sent.projectId, made.projectId);
+  assert.equal((await sheets(made.projectId)).length, 2);
+  assert.equal((await sheets()).length, 5);
+  await run(on(lead, 'upload', plan, '--project', uuid()), true);
+
+  // A connection to one project, which older CLIs still request, stays on it
+  // and gets a separate connection for each project it starts.
+  const single = uuid();
+  const singleName = 'One project ' + uuid().slice(0, 8);
+  const only = {
+    id: uuid(),
+    name: singleName,
+    connection: single,
+    token: 'bwm_' + randomBytes(32).toString('base64url'),
+  };
+  assert.equal((await raw(lead, 'projects', 'POST', only)).status, 201);
+  created.push(only.id);
+  credentials.push(single);
+  writeFileSync(
+    join(home, single + '.json'),
+    JSON.stringify({ origin, token: only.token, projectId: only.id }),
+    { mode: 0o600 },
+  );
+  const status = await run(on(single, 'status'));
+  const parent = await run(on(lead, 'status'));
+  assert.deepEqual(
+    [status.project, status.access, status.expires, status.allProjects],
+    [singleName, 'edit', parent.expires, false],
+  );
+  assert.equal(parent.allProjects, true);
+  await run(on(single, 'upload', plan));
+  assert.equal((await sheets(only.id)).length, 2);
+  await run(on(single, 'upload', plan, '--project', projectId), true);
+  const other = join(home, 'other.json');
+  writeFileSync(other, JSON.stringify({ projectId }));
+  await run(on(single, 'call', 'project_read', '--file', other), true);
+  const keyless = { id: uuid(), name: 'Keyless' };
+  assert.equal((await raw(single, 'projects', 'POST', keyless)).status, 400);
+  const next = await run(on(single, 'create', 'Next ' + uuid().slice(0, 8)));
+  created.push(next.projectId);
+  credentials.push(next.connection);
+  assert.equal(
+    (await run(on(next.connection, 'status'))).projectId,
+    next.projectId,
+  );
+  const listed = (await qa.api('/api/account')).connections.map((c) => c.id);
+  assert(listed.includes(next.connection));
+
+  // Creating never opens a project that exists, or restores a revoked key.
+  const reopen = (id, title) =>
+    raw(lead, 'projects', 'POST', {
       id,
-    );
-  const detail = { sheetId: 'sheet', maxDimension: 320 };
-  const other = await call(local, 'sheet_render', {
-    projectId: added[0].projectId,
-    regions: [detail],
-  });
-  assert.ok(other.image.startsWith('iVBOR'));
+      name: title,
+      connection: uuid(),
+      token: 'bwm_' + 'b'.repeat(43),
+    });
+  const web = 'Private ' + uuid().slice(0, 8);
+  const { id: webId } = await qa.create(web);
+  created.push(webId);
+  assert.equal((await reopen(webId, web)).status, 409);
+  const brief = await run(
+    on(single, 'create', 'Revoked ' + uuid().slice(0, 8)),
+  );
+  created.push(brief.projectId);
+  await qa.revoke(brief.connection);
+  assert.equal((await reopen(brief.projectId, brief.project)).status, 409);
+  await run(on(brief.connection, 'status'), true);
 
-  await qa.revoke(keys.shift());
-  const ended = await upload(plans, ['A.pdf'], true);
-  assert.match(ended.failed[0].error, /\w/);
-  assert.equal(await status(token(plans), base + '/pages', 'POST', {}), 401);
+  // Another editor can add a file that is already in the project.
+  const editor = new Pilot();
+  const { key } = await qa.api(
+    '/api/members',
+    'POST',
+    { name: 'Second editor', role: 'editor' },
+    201,
+  );
+  const member = await editor.login(key);
+  try {
+    const { invitation } = await editor.api(
+      '/api/pairings',
+      'POST',
+      { projectId },
+      201,
+    );
+    const { code } = await run(['connect', origin + '/pair/' + invitation]);
+    await editor.api('/api/pairings/' + invitation, 'POST', {
+      projectId,
+      code,
+      edit: true,
+    });
+    const repeat = await run(on(invitation, 'upload', plan));
+    assert.equal(repeat.uploaded[0].alreadyInProject, true);
+  } finally {
+    await qa.api('/api/members/' + member.id, 'DELETE');
+  }
+  assert.match(
+    (await run(on(lead, 'upload', home), true)).error,
+    /Cannot read this file/,
+  );
+
+  const { connection: worker } = await run(on(lead, 'worker'));
+  await run(on(worker, 'create', 'Denied'), true);
+  const workerCreate = {
+    id: uuid(),
+    connection: uuid(),
+    name: 'Denied',
+    token: 'bwm_' + 'a'.repeat(43),
+  };
+  assert.equal(
+    (await raw(worker, 'projects', 'POST', workerCreate)).status,
+    403,
+  );
+
+  const broken = join(home, 'Broken.pdf');
+  writeFileSync(broken, 'not a pdf');
+  assert.match(
+    (await run(on(lead, 'upload', broken), true)).error,
+    /Could not read this PDF/,
+  );
+
+  await qa.api('/api/projects/' + projectId + '/pause', 'POST', {
+    paused: true,
+  });
+  const fourth = join(home, 'Fourth.pdf');
+  copyFileSync(plan, fourth);
+  assert.match((await run(on(lead, 'upload', fourth), true)).error, /paused/);
+  await qa.api('/api/projects/' + projectId + '/pause', 'POST', {
+    paused: false,
+  });
+
+  const proposer = await pair(false);
+  assert.match(
+    (await run(on(proposer, 'upload', plan), true)).error,
+    /live edit access/,
+  );
+  const start = { name: 'x.pdf', bytes: 100 };
+  const denied = await Promise.all([
+    raw(proposer, 'assets/' + uuid() + '/start', 'POST', start),
+    raw(proposer, 'sheets', 'POST', {
+      operationId: uuid(),
+      sheets: [pages[0]],
+    }),
+    raw(proposer, 'projects', 'POST', workerCreate),
+  ]);
+  assert.deepEqual(
+    denied.map((r) => r.status),
+    [403, 403, 403],
+  );
+  // A file digest must not let an agent link another project's PDF.
+  const probe = await raw(lead, 'assets/' + uuid() + '/start', 'POST', {
+    ...start,
+    partHashes: '0'.repeat(64),
+  });
+  assert.equal(probe.status, 403);
+  const missing = await raw(lead, 'sheets', 'POST', {
+    operationId: uuid(),
+    sheets: [{ ...pages[0], id: uuid(), assetId: uuid() }],
+  });
+  assert.equal(missing.status, 409);
+  await run(on(lead, 'logout'));
+  assert.equal((await run(on(single, 'status'))).project, singleName);
   console.log(
-    'One connection created a project, uploaded plans, imported a desktop file, repeated safely and lost its upload links when revoked.',
+    'Uploads, multipart bytes, sheet order, repeats, lost replies, new projects, isolation, pause and denied access passed.',
   );
 } finally {
-  for (const client of clients) await client.close().catch(() => {});
-  helper?.device.kill();
-  for (const key of keys) await qa.revoke(key);
+  for (const key of credentials) await qa.revoke(key);
+  for (const id of created)
+    await qa.api('/api/projects/' + id + '/trash', 'POST');
   await qa.signout();
-  rmSync(root, { recursive: true, force: true });
+  rmSync(home, { recursive: true, force: true });
 }

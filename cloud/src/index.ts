@@ -9,14 +9,10 @@ import {
   session,
 } from './access';
 import { assetApi } from './assets';
-import { imageApi } from './chat';
+import { countImages, imageApi } from './chat';
+import { createProject } from './create';
 import { callback, identityApi } from './identity';
-import {
-  copyProject,
-  importProject,
-  startProject,
-  storageReport,
-} from './transfers';
+import { copyProject, importProject, storageReport } from './transfers';
 import {
   body,
   failure,
@@ -33,7 +29,7 @@ import { unwrap } from './ledger';
 import { skillApi } from './skills';
 import { terminalApi, pairingApi } from './terminal';
 import { emptyTrash, recoverProject, trashProject } from './trash';
-import { addPages, allowsUpload } from './uploads';
+import { addSheets, allowsUpload, checkPaused } from './uploads';
 import { provider } from './oauth';
 export { ProjectRoom, WorkRoom } from './rooms';
 export { RenderHost } from './compute';
@@ -69,7 +65,7 @@ function projectReply(request: Request, sync: object, edit?: object) {
 
 async function create(env: Env, actor: Actor, request: Request) {
   const input = await body(request, 2048);
-  return json(await startProject(env, actor, id(input.id), input.name), 201);
+  return json(await createProject(env, actor, input.id, input.name), 201);
 }
 async function api(request: Request, env: Env, url: URL) {
   const path = url.pathname;
@@ -153,8 +149,12 @@ async function api(request: Request, env: Env, url: URL) {
   await checkProject(env, actor, projectId, action.startsWith('assets/'));
   if (action === 'copy' && method === 'POST')
     return copyProject(env, actor, projectId, request);
-  if (action === 'pages' && method === 'POST')
-    return json(await addPages(env, actor, projectId, request));
+  if (action === 'sheets' && method === 'POST') {
+    requireThat(actor.upload, 403, 'Use an upload link.');
+    return json(await addSheets(env, actor, projectId, request));
+  }
+  if (actor.upload && actor.projectId && action.endsWith('/start'))
+    await checkPaused(env, actor, projectId);
   const object = room(env, actor, projectId);
   if (action === 'proposals' && method === 'GET') {
     requireWrite(actor);
@@ -351,7 +351,8 @@ export default {
       return failure(error);
     }
   },
-  scheduled(_event: ScheduledController, env: Env) {
-    return emptyTrash(env);
+  async scheduled(_event: ScheduledController, env: Env) {
+    await emptyTrash(env);
+    await countImages(env);
   },
 } satisfies ExportedHandler<Env>;
