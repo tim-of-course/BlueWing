@@ -205,6 +205,7 @@ async function processJob({ job }: DeviceRequest) {
       if (stats) console.log('Directory network bytes', index.length);
       return index;
     },
+    projectId,
   );
 }
 
