@@ -7,7 +7,7 @@ import { Buffer } from 'node:buffer';
 import { URL } from 'node:url';
 import { SourceReads } from './src/reads.ts';
 import { fitJpeg, validJpeg } from '../../src/cloud/jpeg.ts';
-import { createCanvas } from '@napi-rs/canvas';
+import { createCanvas, loadImage } from '@napi-rs/canvas';
 
 test('budgeted JPEGs require valid dimensions and byte counts, and bound encoder work', async () => {
   const expected = { width: 200, height: 100 };
@@ -230,6 +230,76 @@ for (const large of [false, true]) {
     },
   );
 }
+
+test('a zoomed crop of a scan matches the whole sheet at that zoom', async (t) => {
+  const canvas = createCanvas(1200, 800);
+  const ctx = canvas.getContext('2d');
+  ctx.fillStyle = '#fff';
+  ctx.fillRect(0, 0, 1200, 800);
+  for (let i = 0; i < 150; i++) {
+    ctx.beginPath();
+    ctx.moveTo((i * 97) % 1200, 0);
+    ctx.lineTo((i * 61) % 1200, 800);
+    ctx.stroke();
+  }
+  const scans = {
+    DCTDecode: ['DeviceRGB', await canvas.encode('jpeg', 90)],
+    JPXDecode: [
+      'DeviceGray',
+      readFileSync(new URL('../../tests/fixtures/scan.jp2', import.meta.url)),
+    ],
+  };
+  for (const [filter, [space, scan]] of Object.entries(scans)) {
+    const form = 'q 600 0 0 400 0 0 cm /Scan Do Q';
+    const bytes = pdfFile([
+      '<< /Type /Catalog /Pages 2 0 R >>',
+      '<< /Type /Pages /Kids [3 0 R] /Count 1 >>',
+      '<< /Type /Page /Parent 2 0 R /MediaBox [50 20 650 420] /Resources << /XObject << /Form 5 0 R >> >> /Contents 4 0 R >>',
+      '<< /Length 29 >>\nstream\nq 1 0 0 1 50 20 cm /Form Do Q\nendstream',
+      `<< /Type /XObject /Subtype /Form /BBox [0 0 600 400] /Resources << /XObject << /Scan 6 0 R >> >> /Length ${form.length} >>\nstream\n${form}\nendstream`,
+      `<< /Type /XObject /Subtype /Image /Width 1200 /Height 800 /ColorSpace /${space} /BitsPerComponent 8 /Filter [/ASCIIHexDecode /${filter}] /Length ${scan.length * 2} >>\nstream\n${scan.toString('hex')}\nendstream`,
+    ]);
+    const worker = new Worker(new URL('./build/engine.mjs', import.meta.url));
+    t.after(() => worker.terminate());
+    const draw = async (bounds, dimension) => {
+      const png = await new Promise((resolve, reject) => {
+        const receive = (reply) => {
+          if (reply.range) {
+            const { begin, end } = reply.range;
+            provide(reply.range, bytes.subarray(begin, end));
+            return;
+          }
+          worker.off('message', receive);
+          if (reply.error) reject(new Error(reply.error));
+          else resolve(Buffer.from(reply.bytes));
+        };
+        worker.on('message', receive);
+        worker.postMessage({
+          task: {
+            kind: 'image',
+            mode: 'plan',
+            sheet: { ...sheet, width: 600, height: 400 },
+            bounds,
+            dimension,
+          },
+          size: bytes.length,
+        });
+      });
+      const image = await loadImage(png);
+      const context = createCanvas(image.width, image.height).getContext('2d');
+      context.drawImage(image, 0, 0);
+      return context;
+    };
+    const whole = await draw({ x: 0, y: 0, width: 600, height: 400 }, 1200);
+    const crop = await draw({ x: 200, y: 100, width: 100, height: 75 }, 200);
+    assert.ok(
+      Buffer.from(crop.getImageData(0, 0, 200, 150).data).equals(
+        Buffer.from(whole.getImageData(400, 200, 200, 150).data),
+      ),
+      filter,
+    );
+  }
+});
 
 test('vector probe composes a nested form, object and display matrix, ignoring fills and curves', async (t) => {
   const form =
