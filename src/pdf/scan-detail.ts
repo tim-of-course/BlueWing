@@ -1,4 +1,8 @@
-import type { PdfRuntimeModule, Ptr } from '@embedpdf/engine-runtime';
+import {
+  NULL_PTR,
+  type PdfRuntimeModule,
+  type Ptr,
+} from '@embedpdf/engine-runtime';
 import { compose, type Matrix } from './vector-lines';
 
 /** A JPEG or JPEG 2000 image, placed on the page by `matrix`. */
@@ -6,7 +10,23 @@ export interface Scan {
   width: number;
   height: number;
   jpeg: boolean;
+  /** Bytes in a decoded pixel. Only read for JPEG 2000. */
+  depth: number;
   matrix: Matrix;
+}
+
+/** Color components in a JPEG 2000 file, or 3 if its header is not readable. */
+export function components(head: Uint8Array): number {
+  // The SIZ segment always comes first. Its sizes precede the count.
+  for (let i = 0; i + 41 < head.length; i++)
+    if (
+      head[i] === 0xff &&
+      head[i + 1] === 0x4f &&
+      head[i + 2] === 0xff &&
+      head[i + 3] === 0x51
+    )
+      return (head[i + 40] ?? 0) * 256 + (head[i + 41] ?? 0);
+  return 3;
 }
 
 export function findScans({ fn, mem }: PdfRuntimeModule, page: Ptr): Scan[] {
@@ -22,12 +42,23 @@ export function findScans({ fn, mem }: PdfRuntimeModule, page: Ptr): Scan[] {
     if (size < 2 || size > 24) return '';
     return String.fromCharCode(...mem.readBytes(buffer, size - 1));
   }
-  function visit(parent: Ptr, basis: Matrix, depth: number) {
-    const count = depth
+  function depth(image: Ptr) {
+    const size = fn.FPDFImageObj_GetImageDataRaw(image, NULL_PTR, 0);
+    const data = size ? mem.alloc(size) : NULL_PTR;
+    if (!data) return 3;
+    try {
+      fn.FPDFImageObj_GetImageDataRaw(image, data, size);
+      return components(mem.readBytes(data, Math.min(size, 4096)));
+    } finally {
+      mem.free(data);
+    }
+  }
+  function visit(parent: Ptr, basis: Matrix, level: number) {
+    const count = level
       ? fn.FPDFFormObj_CountObjects(parent)
       : fn.FPDFPage_CountObjects(parent);
     for (let i = 0; i < count; i++) {
-      const object = depth
+      const object = level
         ? fn.FPDFFormObj_GetObject(parent, i)
         : fn.FPDFPage_GetObject(parent, i);
       if (!object) continue;
@@ -43,7 +74,7 @@ export function findScans({ fn, mem }: PdfRuntimeModule, page: Ptr): Scan[] {
         read(5),
       ]);
       if (type === 5) {
-        if (depth < 10) visit(object, matrix, depth + 1);
+        if (level < 10) visit(object, matrix, level + 1);
         continue;
       }
       const name = filter(object);
@@ -54,6 +85,7 @@ export function findScans({ fn, mem }: PdfRuntimeModule, page: Ptr): Scan[] {
         width: Number(mem.peek(buffer, 'i32', 0)),
         height: Number(mem.peek(buffer, 'i32', 4)),
         jpeg,
+        depth: jpeg ? 0 : depth(object),
         matrix,
       });
     }
@@ -70,6 +102,10 @@ export function findScans({ fn, mem }: PdfRuntimeModule, page: Ptr): Scan[] {
 // 4 bytes a pixel, which PDFium needs four times over while it works. That is
 // 24 × 36 inches at 200 dpi. PDFium reads a large JPEG a row at a time.
 const maxBytes = 160_000_000;
+// A large JPEG 2000 takes seconds to decode, so it must fit the renderer's store
+// of decoded images. Otherwise every crop decodes it again, and a busy renderer
+// runs out of time. Color fits up to 150 dpi at 24 × 36 inches, gray at 200 dpi.
+const maxDecoded = 64 * 1024 * 1024;
 const levels = (ratio: number) => Math.floor(Math.log2(Math.max(1, ratio)));
 
 /** PDFium halves a scan until it only just covers the bitmap, as if the bitmap
@@ -104,7 +140,12 @@ export function scanRows(
     if (scan.jpeg) continue;
     // Rows added for one scan must not take another past its limit.
     let half = 1;
-    while ((scan.width * scan.height * 4) / half ** 2 > maxBytes) half *= 2;
+    const pixels = scan.width * scan.height;
+    while (
+      pixels * 4 > maxBytes * half ** 2 ||
+      pixels * scan.depth > maxDecoded * half ** 2
+    )
+      half *= 2;
     if (half > 1) limit = Math.min(limit, Math.floor(scan.height / half));
   }
   return Math.max(height, Math.min(rows, limit));

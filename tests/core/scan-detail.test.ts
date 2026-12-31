@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
-import { scanRows } from '../../src/pdf/scan-detail';
+import { components, scanRows } from '../../src/pdf/scan-detail';
 
 // The halvings PDFium makes for a bitmap of this size.
 const halvings = (scan: number[], width: number, rows: number, most = 3) => {
@@ -8,9 +9,16 @@ const halvings = (scan: number[], width: number, rows: number, most = 3) => {
   const ratio = Math.min(Math.floor(w / width), Math.floor(h / rows));
   return Math.min(most, Math.floor(Math.log2(Math.max(1, ratio))));
 };
-const scan = (size: number[], jpeg: boolean, zoom = 1) => {
+const scan = (size: number[], jpeg: boolean, zoom = 1, depth = 1) => {
   const [width = 0, height = 0] = size;
-  return { width, height, jpeg, across: width * zoom, down: height * zoom };
+  return {
+    width,
+    height,
+    jpeg,
+    depth,
+    across: width * zoom,
+    down: height * zoom,
+  };
 };
 const crops: [number, number][] = [
   [1024, 683],
@@ -60,19 +68,31 @@ void test('added rows and JPEG 2000 decodes stay within the limit, and no scan g
         }
 });
 
-void test('a 200 dpi JPEG 2000 sheet gets full detail and a 300 dpi one half', () => {
-  for (const [width, height] of crops.slice(0, 3)) {
-    const small = [7200, 4800],
-      large = [10800, 7200];
-    const rows = (size: number[]) =>
-      scanRows([scan(size, false)], width, height);
-    assert.equal(halvings(small, width, rows(small)), 0);
-    assert.equal(halvings(large, width, rows(large)), 1);
-  }
+void test('a JPEG 2000 sheet gets the most detail whose decode can be kept', () => {
+  const sheets: [number, number[], number][] = [
+    [1, [7200, 4800], 0],
+    [1, [10800, 7200], 1],
+    [3, [5400, 3600], 0],
+    [3, [7200, 4800], 1],
+  ];
+  for (const [width, height] of crops.slice(0, 2))
+    for (const [depth, size, expected] of sheets) {
+      const rows = scanRows([scan(size, false, 1, depth)], width, height);
+      assert.equal(halvings(size, width, rows), expected);
+    }
 });
 
 void test('crops without a scan that needs more keep their bitmap', () => {
   assert.equal(scanRows([], 1024, 683), 683);
   assert.equal(scanRows([scan([7200, 4800], true, 1 / 7)], 1029, 686), 686);
   assert.equal(scanRows([scan([7200, 4800], true)], 4096, 2731), 2731);
+});
+
+void test('a JPEG 2000 header gives its color components, or 3 when unreadable', () => {
+  const gray = readFileSync(new URL('../fixtures/scan.jp2', import.meta.url));
+  assert.equal(components(gray), 1);
+  const color = Uint8Array.from(gray);
+  color[gray.indexOf('ff4fff51', 0, 'hex') + 41] = 3;
+  assert.equal(components(color), 3);
+  assert.equal(components(gray.subarray(0, 60)), 3);
 });
