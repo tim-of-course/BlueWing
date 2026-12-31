@@ -253,7 +253,8 @@ export const constructionSchemas = {
       id: text,
       wallId: {
         ...text,
-        description: 'Applied wall ID from construction.inspect.',
+        description:
+          'assignmentId/geometryId, or a wall.put or wall.fromAssembly ID.',
       },
       distance: {
         ...nonnegative,

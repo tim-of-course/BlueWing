@@ -321,3 +321,34 @@ void test('incomplete modeled applications retain their own diagnostics without 
     ['a', 'b'],
   );
 });
+
+void test('an opening finds its wall by assignment and trace, or by a chosen wall ID', () => {
+  const f = fixture();
+  const use = structuredClone(f.project.assignments.use);
+  assert.ok(use?.geometryDetails);
+  delete use.geometryDetails.b;
+  f.run({ name: 'assignment.put', payload: use });
+  const door = (wallId: string) => {
+    f.run({
+      name: 'opening.put',
+      payload: {
+        id: 'door ' + wallId,
+        wallId,
+        distance: 1,
+        width: 1,
+        sill: 0,
+        height: 1,
+        jambCount: 1,
+      },
+    });
+  };
+  door('wall-a');
+  door('use/b');
+  assert.throws(() => {
+    door('b');
+  }, /opening wall is missing\. Use assignmentId\/geometryId as wallId/);
+  assert.deepEqual(Object.keys(f.project.construction?.openings ?? {}), [
+    'door wall-a',
+    'door use/b',
+  ]);
+});
