@@ -290,6 +290,11 @@ function createServer(
             }
           }
           const output = await action(args, offer);
+          // A message can be what ended a wait.
+          if (name === 'work_next' && args.waitSeconds)
+            unread = (
+              await room(env, actor, id(args.projectId)).contact(actor, name)
+            ).unread;
           if (unread)
             output.content.push({
               type: 'text',
@@ -1126,7 +1131,7 @@ function createServer(
   );
   tool(
     'work_next',
-    'Claim a draft with a unique worker name. Add inspect ({} for data, maxDimension for a crop) to see it too. The claim holds even if inspection fails. Report finish with the whole batch, at the expectedRevision before it, to save, review and claim the next draft in one call. Warnings or conflicts make saved.status blocked. Or use work_edit, then report ready or blocked. Release keeps edits. leaseSeconds permits takeover after expiry. Renew with status renew, leaseSeconds and takeNext false. If empty, retry at nextExpiry (Unix seconds) without a report. New operationId per pull, same one on retry.',
+    'Claim a draft with a unique worker name. Add inspect ({} for data, maxDimension for a crop) to see it too. The claim holds even if inspection fails. Report finish with the whole batch, at the expectedRevision before it, to save, review and claim the next draft in one call. Warnings or conflicts make saved.status blocked. Or use work_edit, then report ready or blocked. Release keeps edits. leaseSeconds permits takeover after expiry. Renew with status renew, leaseSeconds and takeNext false. A null assignment means stop, unless waiting is true: then repeat the identical call. Only if more work is coming, pull without a report and with waitSeconds, up to 50 and under your client timeout, to sleep until a task is free. New operationId per pull, same one on retry.',
     {
       ...project,
       operationId: key,
@@ -1143,6 +1148,7 @@ function createServer(
         })
         .optional(),
       leaseSeconds: z.int().min(15).max(86_400).optional(),
+      waitSeconds: z.int().min(0).max(50).optional(),
       report: z
         .strictObject({
           workId: key,
@@ -1173,6 +1179,9 @@ function createServer(
               ),
             }
           : {}),
+        ...(args.waitSeconds
+          ? { waitSeconds: integer(args.waitSeconds, 'waitSeconds', 0, 50) }
+          : {}),
         ...(report
           ? {
               report: {
@@ -1189,6 +1198,11 @@ function createServer(
         ...args,
         workId: input.report?.workId,
       });
+      requireThat(
+        !report || !input.waitSeconds,
+        400,
+        'Report without waitSeconds. If no task comes back, pull again with it.',
+      );
       let receipt = unwrap(
         report
           ? await head.next(actor, projectId, op, input)
@@ -1201,6 +1215,17 @@ function createServer(
           await draft.next(actor, projectId, op, input, handoff),
         );
       }
+      if ('waiting' in receipt)
+        return result(
+          unwrap(
+            await live.standby(
+              actor,
+              input.queue,
+              input.worker,
+              input.waitSeconds ?? 0,
+            ),
+          ),
+        );
       // A claim is already durable. A declined device or unavailable crop
       // may never turn it into a failed claim or cause an automatic re-pull.
       const committed = result(receipt);

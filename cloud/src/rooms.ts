@@ -57,6 +57,7 @@ import {
   pull,
   queuePage,
   queueProgress,
+  Standbys,
   type QueueView,
   workPage,
   type Next,
@@ -183,6 +184,34 @@ export class ProjectRoom extends DurableObject<Env> {
         )
       )
         watcher.finish(reason);
+    if (reason === 'work') this.standbys.check();
+    else if (reason !== 'revision' && member)
+      this.standbys.end(member, reason === 'message');
+  }
+  private standbys = new Standbys(this.ledger);
+  /** Sleep after an empty pull until it is worth pulling again. */
+  standby(actor: Actor, queue: string, worker: string, waitSeconds: number) {
+    return attempt(async () => {
+      const ended =
+        paused(this.ledger, actor) || unread(this.ledger, actor)
+          ? undefined
+          : await this.standbys.wait(actor, queue, worker, waitSeconds);
+      await checkWriter(this.env, actor, this.projectId, 'draft');
+      this.checkPause(actor);
+      // An error, so two agents with one name cannot keep waking each other.
+      requireThat(
+        ended !== 'replaced',
+        409,
+        'A newer call is waiting as this worker. Use a unique worker name.',
+      );
+      return {
+        assignment: null,
+        ...queueProgress(this.ledger, actor, queue),
+        workCursor: workCursor(this.ledger),
+        // With no place left, answer as an ordinary empty pull does.
+        ...(ended === 'full' ? {} : { waiting: true }),
+      };
+    });
   }
 
   private privateNotice(
