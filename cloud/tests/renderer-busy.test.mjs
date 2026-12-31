@@ -539,7 +539,7 @@ test('agents hear a short retry time for a full queue, and a minute at the limit
   const { DIRECTORY, PROJECTS } = env;
   Object.assign(env, cloud.env, { DIRECTORY, PROJECTS });
   const project = createProject('Queue', 'job');
-  await env.PROJECTS.getByName('org:job').initialize(project);
+  await env.PROJECTS.getByName('queue:job').initialize(project);
   const ask = async () => {
     const message = {
       jsonrpc: '2.0',
@@ -552,7 +552,7 @@ test('agents hear a short retry time for a full queue, and a minute at the limit
     };
     const reply = await mcp(
       env,
-      agent,
+      { ...agent, orgId: 'queue' },
       new Request('http://bluewing/mcp', {
         method: 'POST',
         headers: {
