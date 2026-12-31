@@ -197,7 +197,14 @@ afterEach(() => {
   globalThis.fetch = realFetch;
 });
 const patience = 10_000;
-const settle = () => new Promise((resolve) => setTimeout(resolve, 2));
+/** Let the hosts get as far as they can. They hash keys on another thread, so
+ * this waits for hashes of its own behind them, however busy the computer is. */
+async function settle() {
+  for (let turn = 0; turn < 5; turn++) {
+    await crypto.subtle.digest('SHA-256', new Uint8Array(1));
+    await new Promise((resolve) => setTimeout(resolve));
+  }
+}
 const input = (key, more) => ({
   key,
   source: null,
