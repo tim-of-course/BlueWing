@@ -143,6 +143,9 @@ export interface ProjectSync {
 export interface Edit extends CommandCall {
   operationId: string;
   expectedRevision: number;
+  /** Only add the pages of an uploaded PDF, after the sheets already there.
+   * Pages already in the project are left alone, so a retry is safe. */
+  addSheets?: true;
 }
 export interface EditResult {
   result: Omit<CommandResult, 'project'>;

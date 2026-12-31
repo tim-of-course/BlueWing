@@ -509,9 +509,12 @@ export class RenderHost extends DurableObject<Env> {
     task,
     orgId,
   }: RenderInput): Promise<Computed> {
-    const [size, assetKey] = await Promise.all([
+    const [size, assetKey, scope] = await Promise.all([
       source ? this.sizeOf(source) : 0,
       source ? hash(source) : 'model',
+      // Two hosts serve every organization. The renderer uses this to keep
+      // their PDFs in separate threads.
+      hash(orgId),
       reserve(this.env, orgId),
     ]);
     requireThat(size !== undefined, 404, 'PDF no longer available');
@@ -614,7 +617,9 @@ export class RenderHost extends DurableObject<Env> {
       });
       socket.binaryType = 'arraybuffer';
       socket.accept();
-      socket.send(JSON.stringify({ key: assetKey, size, task, indexed: true }));
+      socket.send(
+        JSON.stringify({ key: assetKey, size, task, indexed: true, scope }),
+      );
     });
     requireThat(valid(bytes, task), 502, 'Renderer returned invalid output');
     if (cacheable(task)) {
