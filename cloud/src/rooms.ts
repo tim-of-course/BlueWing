@@ -70,6 +70,7 @@ import {
   checkWorkArea,
   requireWork,
   type Address,
+  type Quantities,
   type Submission,
   type Submitted,
   type Work,
@@ -474,7 +475,7 @@ export class ProjectRoom extends DurableObject<Env> {
       if (cached) return { cached };
       const { remote } = this.ledger;
       const reference =
-        reuse && !remote && (await estimateReference(this.ledger, args));
+        reuse && !remote && estimateReference(this.ledger, args);
       if (reference) return { reference };
       const jobs = remote
         ? (await this.remote.run('prepare', args, from ?? null, null)).value
@@ -785,6 +786,51 @@ export class ProjectRoom extends DurableObject<Env> {
       return active(this.ledger).filter((item) => item.owner === actor.id);
     });
   }
+  private claims?: {
+    key: string;
+    turn: number;
+    size: number;
+    started: boolean;
+    check?: Promise<void> | undefined;
+  };
+  /** Claims queued back to back with one credential share a write check. As for
+   * any other write, it starts when the first of them reaches the front of the
+   * queue. The rest then commit without waiting on the network, and nothing
+   * else in the queue comes between. A claim that arrives later needs another check.
+   * After a failed check, the next claim makes its own. */
+  private claimCheck(actor: Actor) {
+    const key = JSON.stringify([
+      actor.orgId,
+      actor.id,
+      actor.key,
+      actor.role,
+      actor.writable,
+      actor.draftOnly,
+    ]);
+    const turn = this.ledger.turns;
+    let claims = this.claims;
+    if (
+      !claims ||
+      claims.started ||
+      claims.key !== key ||
+      claims.turn !== turn ||
+      claims.size >= 32
+    )
+      claims = this.claims = { key, turn, size: 0, started: false };
+    const shared = claims;
+    shared.size++;
+    shared.turn = turn + 1;
+    return async () => {
+      shared.started = true;
+      shared.check ??= checkWriter(this.env, actor, this.projectId, 'draft');
+      try {
+        await shared.check;
+      } catch (error) {
+        shared.check = undefined;
+        throw error;
+      }
+    };
+  }
   next(
     actor: Actor,
     operationId: string,
@@ -793,9 +839,10 @@ export class ProjectRoom extends DurableObject<Env> {
     handoff?: string,
     finish?: { op: Operation; saved: Finished },
   ) {
+    const check = this.claimCheck(actor);
     return this.ledger.run(async () => {
       this.checkPause(actor);
-      await checkWriter(this.env, actor, this.projectId, 'draft');
+      await check();
       const op =
         finish?.op ?? (await operation(actor, operationId, { next: input }));
       const { value, changed } = pull(
@@ -846,13 +893,13 @@ export class ProjectRoom extends DurableObject<Env> {
           ? this.ledger.exportBase(work.baseRevision)
           : this.ledger.snapshot(work.baseRevision)
         : undefined;
-      return { work, base };
+      return { work, base, live: this.ledger.modelName(work.baseRevision) };
     });
   }
   review(
     actor: Actor,
     proposal: Submission,
-    quantities?: { limit: number; offset: number },
+    quantities?: Quantities,
     recordPage?: { limit: number; offset: number },
   ) {
     return this.ledger.run(async () => {
@@ -1111,7 +1158,7 @@ export class WorkRoom extends DurableObject<Env> {
       // saved rows must reload its private journal, including after eviction.
       const first =
         args.kind !== 'calculate' && this.ledger.revision === undefined;
-      const { work, jobs } = await this.open(
+      const { work, jobs, live } = await this.open(
         actor,
         address,
         undefined,
@@ -1124,7 +1171,7 @@ export class WorkRoom extends DurableObject<Env> {
       if (this.ledger.remote)
         return (await this.remote.run('prepare', scoped, from ?? null, work))
           .value;
-      const reference = reuse && (await estimateReference(this.ledger, scoped));
+      const reference = reuse && estimateReference(this.ledger, scoped, live);
       if (reference) return { reference };
       return prepare(this.ledger, scoped, from, work);
     });
@@ -1333,7 +1380,7 @@ export class WorkRoom extends DurableObject<Env> {
     address: Address,
     expectedRevision: number,
     expectedLiveRevision?: number,
-    quantities?: { limit: number; offset: number },
+    quantities?: Quantities,
     recordPage?: { limit: number; offset: number },
   ) {
     return this.ledger.run(async () => {
