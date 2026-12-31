@@ -3,116 +3,28 @@ import init, {
   type SAHPoolUtil,
   type Sqlite3Static,
 } from '@sqlite.org/sqlite-wasm';
-import { api, bindMember, request, retry } from '../../src/cloud/api';
+import { bindMember, request } from '../../src/cloud/api';
 import { openProject } from '../../src/cloud/open-project';
-import { uploadSource } from '../../src/cloud/upload';
 import { createPdfRuntime } from '@embedpdf/engine-runtime';
 import wasmUrl from '@embedpdf/engine-runtime-wasm32/embedpdf.wasm?url';
-import { customFile } from '../../src/pdf/file-access';
-import { observeDirectory, smallFile } from '../../src/pdf/seek-index';
-import { projectLimit, projectLines } from '../../src/cloud/project-stream';
 import { validateProject } from '../../src/core/commands';
 import {
-  collections,
   projectSchemaSql,
   recordChanges,
 } from '../../src/platform/storage-model';
+import { importDesktopFile } from './desktop-file';
 
 const filename = '/transfer.bluewing';
 const progress = (status: string) => {
   postMessage({ status });
 };
 
-// The SQLite row stays pinned through the upload. Discover useful ranges
-// without allocating another copy of a large plan in the transfer worker.
-let reader: ReturnType<typeof createPdfRuntime> | undefined;
-async function directory(
-  length: number,
-  read: (offset: number, n: number) => Uint8Array,
-  pages: number[],
-) {
-  if (length <= smallFile) return [];
-  try {
-    reader ??= createPdfRuntime({ prefer: 'wasm', wasmUrl }).then((runtime) => {
-      runtime.fn.EPDF_InitThread();
-      return runtime;
-    });
-    const runtime = await reader;
-    const map = observeDirectory(read);
-    const { document: doc, release } = customFile(runtime, length, map.read);
-    if (!doc) {
-      release();
-      return [];
-    }
-    map.pages();
-    const box = runtime.mem.alloc(48);
-    try {
-      if (box)
-        for (const index of pages)
-          runtime.fn.EPDF_GetPageBoxByIndex(doc, index, 0, box);
-      return map.finish();
-    } finally {
-      if (box) runtime.mem.free(box);
-      runtime.fn.FPDF_CloseDocument(doc);
-      release();
-    }
-  } catch {
-    return [];
-  }
-}
-
-function readProject(db: Database) {
-  db.exec('PRAGMA trusted_schema=OFF; PRAGMA query_only=ON');
-  if (db.selectValue('PRAGMA user_version') !== 1)
-    throw new Error('Select a current Bluewing project file.');
-  for (const table of ['project', 'records', 'assets']) {
-    if (
-      db.selectValue('SELECT type FROM sqlite_schema WHERE name=?', [table]) !==
-      'table'
-    )
-      throw new Error('Invalid Bluewing database');
-  }
-  const row = db.selectObject(
-    'SELECT name,format_version FROM project WHERE slot=1',
-  );
-  if (!row || typeof row.name !== 'string')
-    throw new Error('The project is empty');
-  const result: Record<string, unknown> = {
-    id: crypto.randomUUID(),
-    name: row.name,
-    revision: 0,
-    formatVersion: row.format_version,
-  };
-  for (const kind of [...collections, 'extensions']) {
-    const records = db.selectObjects(
-      'SELECT id,data FROM records WHERE collection=? ORDER BY rowid',
-      [kind],
-    );
-    const entries = records.map((r) => {
-      if (typeof r.id !== 'string' || typeof r.data !== 'string')
-        throw new Error('Invalid Bluewing record');
-      return [r.id, JSON.parse(r.data) as unknown] as const;
-    });
-    if (kind !== 'extensions') result[kind] = Object.fromEntries(entries);
-    else
-      for (const [id, value] of entries) {
-        if (
-          ![
-            'construction',
-            'review',
-            'standardSizes',
-            'allowSpecialOrderStuds',
-            'notes',
-            'categoryColors',
-          ].includes(id)
-        )
-          throw new Error('This project contains unsupported fields.');
-        result[id] = value;
-      }
-  }
-  validateProject(result);
-  return result;
-}
+let runtime: ReturnType<typeof createPdfRuntime> | undefined;
+const openRuntime = () =>
+  (runtime ??= createPdfRuntime({ prefer: 'wasm', wasmUrl }).then((module) => {
+    module.fn.EPDF_InitThread();
+    return module;
+  }));
 
 async function importFile(
   pool: SAHPoolUtil,
@@ -127,96 +39,43 @@ async function importFile(
   });
   const db = new pool.OpfsSAHPoolDb(filename);
   try {
-    const project = readProject(db);
-    // Check before uploading what may be hundreds of megabytes of PDFs.
-    let size = 0;
-    for (const line of projectLines(project)) size += line.length;
-    if (size > projectLimit)
-      throw new Error(
-        `This takeoff is ${(size / 1e6).toFixed(1)} MB without its PDFs. The online limit is ${String(projectLimit / 1e6)} MB. Split the project and import each part.`,
-      );
-    const path = 'imports/' + project.id;
-    const assets = new Map<
-      string,
-      { key: string; name: string; length: number }
-    >();
-    for (const sheet of Object.values(project.sheets)) {
-      const original = sheet.assetId;
-      let entry = assets.get(original);
-      if (!entry) {
-        const row = db.selectObject(
-          'SELECT name,length(data) AS bytes FROM assets WHERE id=?',
-          [original],
-        );
-        if (
-          !row ||
-          typeof row.name !== 'string' ||
-          typeof row.bytes !== 'number' ||
-          row.bytes <= 0
-        )
-          throw new Error('Missing source PDF for ' + sheet.name);
-        entry = { key: crypto.randomUUID(), name: row.name, length: row.bytes };
-        assets.set(original, entry);
-      }
-      sheet.assetId = entry.key;
-    }
-    await retry(() => api(path, 'POST', { name: project.name, begin: true }));
-    try {
-      for (const [original, { key, name, length }] of assets) {
+    db.exec('PRAGMA trusted_schema=OFF; PRAGMA query_only=ON');
+    const imported = await importDesktopFile(
+      {
+        rows: (sql, ...values) =>
+          db.selectObjects(sql, values.length ? values : undefined),
         // Hold one row while R2 accepts its parts. Re-running substr() can read
         // the complete blob again on every part in SQLite.
-        const query = db.prepare('SELECT data FROM assets WHERE id=?');
-        try {
-          if (!query.bind([original]).step() || !query.pointer)
-            throw new Error('Missing ' + name);
-          const pointer = sqlite.capi.sqlite3_column_blob(query.pointer, 0);
-          if (
-            !pointer ||
-            sqlite.capi.sqlite3_column_bytes(query.pointer, 0) !== length
-          )
-            throw new Error('Cannot read ' + name);
-          const read = (offset: number, count: number) =>
-            sqlite.wasm
-              .heap8u()
-              .subarray(pointer + offset, pointer + offset + count);
-          const pages = Object.values(project.sheets)
-            .filter((s) => s.assetId === key)
-            .map((s) => s.pageIndex);
-          const blocks = await directory(length, read, pages);
-          await uploadSource(
-            'projects/' + project.id,
-            {
-              id: key,
-              name,
-              length,
-              blocks,
-              read(offset, count) {
-                return sqlite.wasm
+        source(id, length) {
+          const query = db.prepare('SELECT data FROM assets WHERE id=?');
+          try {
+            if (!query.bind([id]).step() || !query.pointer)
+              throw new Error('Missing source PDF');
+            const pointer = sqlite.capi.sqlite3_column_blob(query.pointer, 0);
+            if (
+              !pointer ||
+              sqlite.capi.sqlite3_column_bytes(query.pointer, 0) !== length
+            )
+              throw new Error('Cannot read a source PDF');
+            return {
+              view: (offset, count) =>
+                sqlite.wasm
                   .heap8u()
-                  .slice(pointer + offset, pointer + offset + count);
+                  .subarray(pointer + offset, pointer + offset + count),
+              close: () => {
+                query.finalize();
               },
-            },
-            (status) => {
-              if (status) progress(name + ' · ' + status);
-            },
-          );
-        } finally {
-          query.finalize();
-        }
-      }
-      progress('Saving project…');
-      const takeoff = new Blob(
-        Array.from(projectLines(project), (line) => line + '\n'),
-        { type: 'application/x-ndjson' },
-      );
-      const receipt = await retry(() =>
-        api<{ id: string; name: string }>(path, 'POST', takeoff),
-      );
-      return { imported: receipt };
-    } catch (error) {
-      await retry(() => api(path, 'DELETE')).catch(() => {});
-      throw error;
-    }
+            };
+          } catch (error) {
+            query.finalize();
+            throw error;
+          }
+        },
+      },
+      openRuntime,
+      progress,
+    );
+    return { imported };
   } finally {
     db.close();
   }

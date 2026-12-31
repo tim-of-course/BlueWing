@@ -7,14 +7,12 @@ import {
   json,
   requireThat,
   requireWrite,
-  str,
   uid,
   type Actor,
 } from './common';
-import { createProject } from './create';
-import { room, type Env } from './env';
-import { unwrap } from './ledger';
-import type { CommandCall } from '../../src/core/types';
+import { createProject, newName } from './create';
+import type { Env } from './env';
+import { addSheets, checkPaused } from './uploads';
 
 // These endpoints are for a signed-in editor only. The invitation in a
 // prompt identifies a pending request. It never authorizes a device.
@@ -91,7 +89,7 @@ export async function pairingApi(
   if (!pending && request.method === 'GET') {
     const approved = await db
       .prepare(
-        'SELECT project_id AS project FROM credentials WHERE id=? AND member_id=? AND terminal=1 AND expires>unixepoch()',
+        'SELECT coalesce(project_id,home_project_id) AS project FROM credentials WHERE id=? AND member_id=? AND terminal=1 AND expires>unixepoch()',
       )
       .bind(key, actor.id)
       .first();
@@ -115,13 +113,16 @@ export async function pairingApi(
     403,
     'Editing requires an editor account.',
   );
+  // A tab opened before connections covered every project offered only one.
+  const single = data.allProjects === true ? 0 : 1;
   // Atomically consume exactly the claim the editor saw. Check role, active
   // session, project and membership again in the issuing statement.
   const [issued] = await db.batch([
     db
       .prepare(
-        `INSERT INTO credentials(id,member_id,kind,digest,label,project_id,writable,expires,no_cloud_jobs,terminal)
-   SELECT t.id,t.member_id,'token',t.digest,'Terminal · '||t.device,t.project_id,
+        `INSERT INTO credentials(id,member_id,kind,digest,label,project_id,home_project_id,writable,expires,no_cloud_jobs,terminal)
+   SELECT t.id,t.member_id,'token',t.digest,'Terminal · '||t.device,
+   CASE WHEN ?=1 THEN t.project_id END,t.project_id,
    CASE WHEN ?=1 AND t.writable=2 THEN 1 ELSE t.writable END,
    unixepoch()+7776000,max(t.no_cloud_jobs,?),1
    FROM terminal_pairings t JOIN members m ON m.id=t.member_id
@@ -132,6 +133,7 @@ export async function pairingApi(
    AND (t.writable=0 OR m.role!='viewer')`,
       )
       .bind(
+        single,
         edit ? 1 : 0,
         data.noCloudJobs === true ? 1 : 0,
         key,
@@ -163,12 +165,8 @@ function token(value: unknown, worker = false) {
   return value;
 }
 
-async function checkPaused(env: Env, actor: Actor, project: string) {
-  const { stopped } = await room(env, actor, project).contact(actor, 'upload');
-  requireThat(!stopped, 409, 'The user has paused agents.');
-}
-/** Upload one PDF part by part, the same way the editor does. The connection
- * decides the project. Pages join it through `sheets` once the file is saved. */
+/** Upload one PDF part by part, the same way the editor does. Pages join
+ * the project through `sheets` once the file is saved. */
 async function upload(
   env: Env,
   actor: Actor,
@@ -197,35 +195,29 @@ async function upload(
   return assetApi(env, actor, project, key, part, request);
 }
 
-/** Start a project and give this terminal a separate connection to it. The new
- * connection has the same member, limits and expiry as the one that asked. */
+/** Start a project. A terminal limited to one project gets a separate
+ * connection to the new one, with the same member, limits and expiry. */
 async function create(
   env: Env,
   actor: Actor,
-  project: string,
+  home: string | null,
   request: Request,
 ) {
   requireThat(!actor.parentId, 403, 'Only a lead can create a project');
   requireWrite(actor);
-  await checkPaused(env, actor, project);
-  const db = env.DIRECTORY;
+  if (home) await checkPaused(env, actor, home);
   const input = await body(request, 2048);
   const projectId = id(input.id);
-  const connection = id(input.connection);
-  const name = str(input.name, 'project name', 250);
-  const digest = await hash(token(input.token));
-  const same = await db
-    .prepare(
-      'SELECT 1 FROM projects WHERE org_id=? AND ready=1 AND id<>? AND lower(name)=lower(?)',
-    )
-    .bind(actor.orgId, projectId, name)
-    .first();
-  requireThat(
-    !same,
-    409,
-    'A project with this name already exists. Use its saved connection, or ask the user for a setup prompt from that project.',
-  );
-  await createProject(env, actor, projectId, name, { connection, digest });
+  // A CLI from before connections covered every project always asks for one.
+  const terminal =
+    actor.projectId || input.connection !== undefined
+      ? {
+          connection: id(input.connection),
+          digest: await hash(token(input.token)),
+        }
+      : undefined;
+  const name = await newName(env, actor, projectId, input.name);
+  await createProject(env, actor, projectId, name, terminal);
   return json({ projectId, project: name }, 201);
 }
 
@@ -261,7 +253,7 @@ export async function terminalApi(env: Env, request: Request, path: string) {
       const key = id(input.invitation);
       const active = await db
         .prepare(
-          'SELECT project_id AS projectId, digest=? AS sameKey FROM credentials WHERE id=? AND terminal=1 AND parent_id IS NULL AND expires>unixepoch()',
+          'SELECT coalesce(project_id,home_project_id) AS projectId, digest=? AS sameKey FROM credentials WHERE id=? AND terminal=1 AND parent_id IS NULL AND expires>unixepoch()',
         )
         .bind(digest, key)
         .first<{ projectId: string; sameKey: number }>();
@@ -322,12 +314,21 @@ export async function terminalApi(env: Env, request: Request, path: string) {
     if (pending) return json({ pending: true }, 202);
   }
   const actor = await authenticate(env, 'token', bearer);
-  requireThat(
-    actor.terminal && actor.projectId,
-    403,
-    'Terminal connections only',
-  );
+  requireThat(actor.terminal, 403, 'Terminal connections only');
   await limit(env.API_LIMIT, actor.id);
+  // The project it was set up from can since have been deleted.
+  const home = await db
+    .prepare(
+      `SELECT p.id AS projectId, p.name AS project, c.expires FROM credentials c
+       LEFT JOIN projects p ON p.id=coalesce(c.project_id,c.home_project_id) AND p.ready=1 WHERE c.id=?`,
+    )
+    .bind(actor.key)
+    .first<{
+      projectId: string | null;
+      project: string | null;
+      expires: number;
+    }>();
+  requireThat(home, 401, 'Connection ended');
   if (path === '/api/terminal/worker' && request.method === 'POST') {
     requireThat(!actor.parentId, 403, 'Only a lead can create a worker');
     const input = await body(request, 1024);
@@ -335,8 +336,8 @@ export async function terminalApi(env: Env, request: Request, path: string) {
     const key = id(input.connection);
     const issued = await db
       .prepare(
-        `INSERT OR IGNORE INTO credentials(id,member_id,kind,digest,label,project_id,writable,expires,no_cloud_jobs,terminal,parent_id)
-      SELECT ?,member_id,'token',?,'Worker · '||?,project_id,writable,min(expires,unixepoch()+86400),no_cloud_jobs,1,id
+        `INSERT OR IGNORE INTO credentials(id,member_id,kind,digest,label,project_id,home_project_id,writable,expires,no_cloud_jobs,terminal,parent_id)
+      SELECT ?,member_id,'token',?,'Worker · '||?,project_id,home_project_id,writable,min(expires,unixepoch()+86400),no_cloud_jobs,1,id
       FROM credentials WHERE id=? AND terminal=1 AND parent_id IS NULL AND expires>unixepoch()
       AND (SELECT count(*) FROM credentials WHERE parent_id=? AND expires>unixepoch())<64`,
       )
@@ -353,55 +354,31 @@ export async function terminalApi(env: Env, request: Request, path: string) {
       409,
       'Connection expired or worker limit reached',
     );
-    return json({ projectId: actor.projectId });
+    return json({ projectId: home.projectId });
   }
   if (path === '/api/terminal/projects' && request.method === 'POST')
-    return create(env, actor, actor.projectId, request);
+    return create(env, actor, home.projectId, request);
   const assets = '/api/terminal/assets/';
-  if (path.startsWith(assets))
-    return upload(
-      env,
-      actor,
-      actor.projectId,
-      path.slice(assets.length),
-      request,
-    );
-  if (path === '/api/terminal/sheets' && request.method === 'POST') {
-    const { sheets, operationId } = await body(request, 1_500_000);
-    requireThat(Array.isArray(sheets), 400, 'Send the new sheets');
-    const saved = unwrap(
-      await room(env, actor, actor.projectId).edit(actor, {
-        name: 'batch',
-        payload: {
-          commands: sheets.map((payload): CommandCall => ({
-            name: 'sheet.put',
-            payload,
-          })),
-        },
-        operationId: id(operationId),
-        expectedRevision: 0,
-        addSheets: true,
-      }),
-    );
-    return json({ revision: saved.revision, added: saved.result.changed });
+  const sheets = path === '/api/terminal/sheets' && request.method === 'POST';
+  if (sheets || path.startsWith(assets)) {
+    const chosen = new URL(request.url).searchParams.get('project');
+    const project = chosen === null ? home.projectId : id(chosen);
+    requireThat(project, 404, 'Choose a project with --project');
+    await checkProject(env, actor, project);
+    return sheets
+      ? json(await addSheets(env, actor, project, request))
+      : upload(env, actor, project, path.slice(assets.length), request);
   }
   requireThat(
     approval || (path === '/api/terminal/status' && request.method === 'GET'),
     404,
     'Unknown terminal operation',
   );
-  const row = await db
-    .prepare(
-      'SELECT p.name AS project, c.expires FROM credentials c JOIN projects p ON p.id=c.project_id WHERE c.id=?',
-    )
-    .bind(actor.key)
-    .first();
-  requireThat(row, 401, 'Connection ended');
   return json({
-    ...row,
+    ...home,
     member: actor.name,
     organization: actor.orgName,
-    projectId: actor.projectId,
+    allProjects: !actor.projectId,
     worker: !!actor.parentId,
     access:
       actor.role === 'viewer'

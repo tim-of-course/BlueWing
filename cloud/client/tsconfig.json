@@ -1,5 +1,9 @@
 {
   "extends": "../../tsconfig.json",
-  "compilerOptions": { "skipLibCheck": true },
+  "compilerOptions": {
+    "skipLibCheck": true,
+    "typeRoots": ["../../node_modules/@types"],
+    "types": ["node", "../../node_modules/vite/client"]
+  },
   "include": ["*.ts"]
 }

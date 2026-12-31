@@ -1,6 +1,7 @@
 // The real CLI uploads drawings and starts projects without an open editor.
 import { Pilot, origin, uuid } from './pilot.mjs';
 import { execFile } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
 import {
   copyFileSync,
   mkdtempSync,
@@ -87,19 +88,20 @@ const created = [];
 try {
   const { id: projectId } = await qa.create('Uploads ' + uuid().slice(0, 8));
   created.push(projectId);
-  const pair = async (edit) => {
+  const pair = async (edit, from = projectId, allProjects = true) => {
     const { invitation } = await qa.api(
       '/api/pairings',
       'POST',
-      { projectId },
+      { projectId: from },
       201,
     );
     credentials.push(invitation);
     const { code } = await run(['connect', origin + '/pair/' + invitation]);
     await qa.api('/api/pairings/' + invitation, 'POST', {
-      projectId,
+      projectId: from,
       code,
       edit,
+      allProjects,
     });
     return invitation;
   };
@@ -193,7 +195,6 @@ try {
     const name = 'Retried ' + uuid().slice(0, 8);
     const retried = await run(on(flaky, 'create', name));
     created.push(retried.projectId);
-    credentials.push(retried.connection);
     const { projects } = await qa.api('/api/account');
     assert.equal(projects.filter((p) => p.name === name).length, 1);
     rmSync(join(home, flaky + '.json'));
@@ -204,25 +205,77 @@ try {
   const name = 'Started by an agent ' + uuid().slice(0, 8);
   const made = await run(on(lead, 'create', name));
   created.push(made.projectId);
-  credentials.push(made.connection);
+  assert.equal(made.connection, undefined);
   assert.match(
     (await run(on(lead, 'create', name.toUpperCase()), true)).error,
     /already exists/,
   );
-  const status = await run(on(made.connection, 'status'));
+  // The same connection reaches the project it started.
+  const sent = await run(on(lead, 'upload', plan, '--project', made.projectId));
+  assert.equal(sent.projectId, made.projectId);
+  assert.equal((await sheets(made.projectId)).length, 2);
+  assert.equal((await sheets()).length, 5);
+  await run(on(lead, 'upload', plan, '--project', uuid()), true);
+
+  // A tab opened before this offered only its own project.
+  const tab = await run(on(await pair(true, projectId, false), 'status'));
+  assert.deepEqual([tab.projectId, tab.allProjects], [projectId, false]);
+
+  // Trashing the project a terminal was set up in leaves it the others.
+  const { id: gone } = await qa.create('Trashed ' + uuid().slice(0, 8));
+  const stray = await pair(true, gone);
+  await qa.api('/api/projects/' + gone + '/trash', 'POST');
+  const adrift = await run(on(stray, 'status'));
+  assert.deepEqual([adrift.projectId, adrift.allProjects], [null, true]);
+  assert.match((await run(on(stray, 'upload', plan), true)).error, /is gone/);
+  const elsewhere = on(stray, 'upload', plan, '--project', made.projectId);
+  assert.equal((await run(elsewhere)).uploaded[0].alreadyInProject, true);
+  const fresh = await run(on(stray, 'create', 'Fresh ' + uuid().slice(0, 8)));
+  created.push(fresh.projectId);
+  await run(on(stray, 'worker'));
+
+  // A connection to one project, which older CLIs still request, stays on it
+  // and gets a separate connection for each project it starts.
+  const single = uuid();
+  const singleName = 'One project ' + uuid().slice(0, 8);
+  const only = {
+    id: uuid(),
+    name: singleName,
+    connection: single,
+    token: 'bwm_' + randomBytes(32).toString('base64url'),
+  };
+  assert.equal((await raw(lead, 'projects', 'POST', only)).status, 201);
+  created.push(only.id);
+  credentials.push(single);
+  writeFileSync(
+    join(home, single + '.json'),
+    JSON.stringify({ origin, token: only.token, projectId: only.id }),
+    { mode: 0o600 },
+  );
+  const status = await run(on(single, 'status'));
   const parent = await run(on(lead, 'status'));
   assert.deepEqual(
-    [status.project, status.access, status.expires],
-    [name, 'edit', parent.expires],
+    [status.project, status.access, status.expires, status.allProjects],
+    [singleName, 'edit', parent.expires, false],
   );
-  await run(on(made.connection, 'upload', plan));
-  assert.equal((await sheets(made.projectId)).length, 2);
-  // Each connection still reaches only its own project.
+  assert.equal(parent.allProjects, true);
+  await run(on(single, 'upload', plan));
+  assert.equal((await sheets(only.id)).length, 2);
+  await run(on(single, 'upload', plan, '--project', projectId), true);
   const other = join(home, 'other.json');
   writeFileSync(other, JSON.stringify({ projectId }));
-  await run(on(made.connection, 'call', 'project_read', '--file', other), true);
+  await run(on(single, 'call', 'project_read', '--file', other), true);
+  const keyless = { id: uuid(), name: 'Keyless' };
+  assert.equal((await raw(single, 'projects', 'POST', keyless)).status, 400);
+  const next = await run(on(single, 'create', 'Next ' + uuid().slice(0, 8)));
+  created.push(next.projectId);
+  credentials.push(next.connection);
+  assert.equal(
+    (await run(on(next.connection, 'status'))).projectId,
+    next.projectId,
+  );
   const listed = (await qa.api('/api/account')).connections.map((c) => c.id);
-  assert(listed.includes(made.connection));
+  assert(listed.includes(next.connection));
 
   // Creating never opens a project that exists, or restores a revoked key.
   const reopen = (id, title) =>
@@ -236,7 +289,9 @@ try {
   const { id: webId } = await qa.create(web);
   created.push(webId);
   assert.equal((await reopen(webId, web)).status, 409);
-  const brief = await run(on(lead, 'create', 'Revoked ' + uuid().slice(0, 8)));
+  const brief = await run(
+    on(single, 'create', 'Revoked ' + uuid().slice(0, 8)),
+  );
   created.push(brief.projectId);
   await qa.revoke(brief.connection);
   assert.equal((await reopen(brief.projectId, brief.project)).status, 409);
@@ -334,7 +389,7 @@ try {
   });
   assert.equal(missing.status, 409);
   await run(on(lead, 'logout'));
-  assert.equal((await run(on(made.connection, 'status'))).project, name);
+  assert.equal((await run(on(single, 'status'))).project, singleName);
   console.log(
     'Uploads, multipart bytes, sheet order, repeats, lost replies, new projects, isolation, pause and denied access passed.',
   );

@@ -29,6 +29,7 @@ import { unwrap } from './ledger';
 import { skillApi } from './skills';
 import { terminalApi, pairingApi } from './terminal';
 import { emptyTrash, recoverProject, trashProject } from './trash';
+import { addSheets, allowsUpload, checkPaused } from './uploads';
 import { provider } from './oauth';
 export { ProjectRoom, WorkRoom } from './rooms';
 export { RenderHost } from './compute';
@@ -63,7 +64,6 @@ function projectReply(request: Request, sync: object, edit?: object) {
 }
 
 async function create(env: Env, actor: Actor, request: Request) {
-  requireWrite(actor);
   const input = await body(request, 2048);
   return json(await createProject(env, actor, input.id, input.name), 201);
 }
@@ -73,6 +73,7 @@ async function api(request: Request, env: Env, url: URL) {
   const bearer = request.headers.get('authorization');
   if (path.startsWith('/api/terminal/')) return terminalApi(env, request, path);
   const device = !!bearer;
+  const uploading = !!bearer && /^Bearer bwu_/i.test(bearer);
   if (!device) sameSite(request);
   if (!device && path === '/api/login' && method === 'POST')
     return login(env, request);
@@ -85,7 +86,7 @@ async function api(request: Request, env: Env, url: URL) {
     request.headers.get('x-bluewing-members-v2') === '1'
       ? (2 as const)
       : request.headers.get('x-bluewing-members-v1') === '1';
-  if (device)
+  if (device && !uploading)
     requireThat(
       match &&
         ['GET', 'HEAD'].includes(method) &&
@@ -99,6 +100,11 @@ async function api(request: Request, env: Env, url: URL) {
     ? await authenticate(env, 'token', bearer.replace(/^Bearer /i, ''))
     : await session(env, request);
   requireThat(!actor.terminal, 403, 'Use the MCP endpoint');
+  requireThat(
+    !actor.upload || allowsUpload(actor, method, path, action),
+    403,
+    'This link can only upload files.',
+  );
   const member =
     action === 'live'
       ? url.searchParams.get('member')
@@ -143,6 +149,12 @@ async function api(request: Request, env: Env, url: URL) {
   await checkProject(env, actor, projectId, action.startsWith('assets/'));
   if (action === 'copy' && method === 'POST')
     return copyProject(env, actor, projectId, request);
+  if (action === 'sheets' && method === 'POST') {
+    requireThat(actor.upload, 403, 'Use an upload link.');
+    return json(await addSheets(env, actor, projectId, request));
+  }
+  if (actor.upload && actor.projectId && action.endsWith('/start'))
+    await checkPaused(env, actor, projectId);
   const object = room(env, actor, projectId);
   if (action === 'proposals' && method === 'GET') {
     requireWrite(actor);

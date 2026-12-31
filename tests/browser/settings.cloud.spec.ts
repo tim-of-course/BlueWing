@@ -112,11 +112,11 @@ test.describe('phone settings', () => {
 
     await button('Agents').tap();
     await dialog.getByText('Create a connection key').tap();
-    await dialog.getByLabel('Project access').selectOption('project');
+    await expect(dialog.getByLabel('Key permission')).toHaveValue('edit');
     await dialog.getByLabel('Key permission').selectOption('draft');
-    await expect(
-      dialog.getByText('Selected project · ' + project),
-    ).toBeVisible();
+    await expect(dialog.getByLabel('Helper project')).toHaveCount(0);
+    await dialog.getByLabel('Team helper').check();
+    await dialog.getByLabel('Helper project').selectOption('project');
     await button('Create key').scrollIntoViewIfNeeded();
     await expect(button('Create key')).toBeInViewport({ ratio: 1 });
     await check('Agents');

@@ -20,13 +20,13 @@ The script builds the renderer and invokes the [guarded browser build](../README
 
 ## Terminal AI
 
-Apply D1 migration 0007 before deploying the updated Worker. See [Terminal AI setup, permissions and packaging](../docs/terminal-ai.md) for the provider-independent CLI. The hosted build serves the Node file. Native executables are separate release artifacts.
+Apply every D1 migration, through 0012, before deploying the updated Worker. See [Terminal AI setup, permissions and packaging](../docs/terminal-ai.md) for the provider-independent CLI. The hosted build serves the Node file and the plan uploader that agents run. Native executables are separate release artifacts.
 
 ## Connect T3 and other stdio clients
 
 The [stdio adapter](scripts/mcp-stdio.mjs) uses the same MCP SDK as the pilot. It forwards requests to Bluewing over HTTPS. It starts no listener, renderer or model. A running device helper for the same Bluewing member and project can still supply compute.
 
-1. Open a test project. Under **Settings → Agents → Create a connection key**, issue a **Propose changes** key scoped to that project. Keep the organization login key out of MCP.
+1. Under **Settings → Agents → Create a connection key**, issue a **Propose changes** key. It covers every project in the organization. Keep the organization login key out of MCP.
 2. Store a JSON object with the fields `url` (the full HTTPS endpoint ending in `/mcp`) and `token` (the connection key without the Bearer prefix) in a private, user-only file outside the checkout. This file contains the raw key.
 3. From the repository root, run `bun build cloud/scripts/mcp-stdio.mjs --target=node --outfile=tmp/bluewing-t3-stdio.mjs`. Copy the bundle to a stable folder outside the worktree.
 4. In T3, add a command MCP server named `bluewing` for the intended project. Use the absolute path to Node as the command. Pass the absolute bundle and JSON paths as two arguments. Every new thread in that T3 project can use this grant.
@@ -76,7 +76,7 @@ bun x --no-install tsc --noEmit -p cloud
 bun x --no-install tsc --noEmit -p cloud/client
 bun x --no-install tsc --noEmit -p cloud/cli
 bun x --no-install tsc --noEmit -p cloud/renderer
-bun test cloud/tests/ledger.test.mjs cloud/tests/directory-plans.test.mjs cloud/tests/sign-in.test.mjs cloud/tests/identity.test.mjs cloud/tests/skills.test.mjs cloud/tests/trash.test.mjs cloud/tests/renderer-busy.test.mjs cloud/tests/pdf-index.test.mjs cloud/tests/estimate-changes.test.mjs cloud/tests/kept-quantities.test.mjs cloud/tests/command-guide.test.mjs cloud/tests/devices.test.mjs cloud/tests/waits.test.mjs cloud/tests/live-edits.test.mjs cloud/tests/review-check.test.mjs cloud/tests/work-area.test.mjs cloud/tests/storage-totals.test.mjs cloud/tests/hidden-tabs.test.mjs
+bun test cloud/tests/ledger.test.mjs cloud/tests/directory-plans.test.mjs cloud/tests/sign-in.test.mjs cloud/tests/identity.test.mjs cloud/tests/skills.test.mjs cloud/tests/trash.test.mjs cloud/tests/renderer-busy.test.mjs cloud/tests/pdf-index.test.mjs cloud/tests/estimate-changes.test.mjs cloud/tests/kept-quantities.test.mjs cloud/tests/command-guide.test.mjs cloud/tests/devices.test.mjs cloud/tests/waits.test.mjs cloud/tests/live-edits.test.mjs cloud/tests/review-check.test.mjs cloud/tests/work-area.test.mjs cloud/tests/storage-totals.test.mjs cloud/tests/hidden-tabs.test.mjs cloud/tests/uploads.test.mjs
 node --test cloud/renderer/test.mjs cloud/renderer/pool.test.mjs cloud/renderer/heartbeat.test.mjs cloud/scripts/rates.test.mjs
 bun run test:cloud
 ```
@@ -116,6 +116,7 @@ With the two local processes running, use `node cloud/tests/NAME.mjs` for the fo
 | `copies`                                | Independent project copies, pinned historical recovery, immutable source sharing, scoped access and pagination                                                                                                                                                                                                 |
 | `storage`                               | Accounted bytes for uploads, attachment and original storage, linked savings and stopped imports. Verifies access after a member is removed. Run alone on a QA organization.                                                                                                                                   |
 | `transfers`                             | Quota reservations, failed import cleanup, ownership checks and protection of published sources                                                                                                                                                                                                                |
+| `upload-links`                          | One connection creates a project, uploads PDFs and imports a `.bluewing` file with the downloaded uploader. Checks repeats, what a link can reach, and revocation.                                                                                                                                             |
 | `trash`                                 | Local server only. Trash ends every access, recovery is exact, and permanent deletion keeps a shared PDF until its last project is gone. It backdates its own projects and runs the hourly job.                                                                                                                |
 | `shift`                                 | Twelve MCP clients inspect and trace a synthetic plan, lose the personal helper for four rounds, verify quantities, then review and merge. Run with `bun scripts/heavy.ts -- node cloud/tests/shift.mjs`.                                                                                                      |
 | `device`, `bridge`, `team`              | Outbound compute, loopback MCP, multiple agents, team isolation and fallback                                                                                                                                                                                                                                   |
@@ -214,6 +215,8 @@ The checked-in bindings target the existing pilot. Use a Workers paid account wi
 ### Journal and source compatibility
 
 Before enabling compact group records on a deployment that still runs the original ledger, deploy this version with `--var MEMBERSHIP_JOURNAL:read --var SOURCE_REUSE:read --var WORKSPACE_STORAGE:read`. That release reads both formats, keeps writing full records and can serve both generations of client. Run `node cloud/tests/member-delta.mjs prepare`. Deploy normally to enable compact writes, then run `node cloud/tests/member-delta.mjs verify`. Repeat across another restart to exercise persisted deltas. A reader-only deployment remains safe for rollback. **Avoid any version that predates the decoder once compact writes begin.** Removing the variable or setting it to `read` stops new compact writes without rewriting history.
+
+Migration 0012 adds the home project of a terminal that covers every project. Apply it before deploying this Worker, or pairing fails. The previous Worker refuses these terminals, so reconnect them after a rollback.
 
 Migration 0011 keeps a running storage total for each organization. It and the Worker can be deployed in either order, and the previous Worker keeps exact totals with it too, so rolling back is safe. The storage details in the editor still add up every file, so a different total there is the sign of an error. This statement recounts every organization, repairs wrong totals and returns the ones it changed. No rows means all were right. A new organization with no saved files is also returned once, because its total starts with its first file. It reads every file once, so run it at a quiet time.
 

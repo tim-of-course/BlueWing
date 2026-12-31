@@ -319,8 +319,37 @@ try {
     projectId,
     code: liveClaim.code,
     edit: true,
+    allProjects: true,
   });
-  assert.equal((await run(['status'])).access, 'edit');
+  const connected = await run(['status']);
+  assert.equal(connected.access, 'edit');
+  assert.equal(connected.allProjects, true);
+  // One approval reaches a project that did not exist yet.
+  const created = await run(['call', 'project_create'], {
+    name: 'Next job ' + uuid(),
+  });
+  const next = created.result.projectId;
+  assert.notEqual(next, projectId);
+  const elsewhere = await run(['call', 'project_edit'], {
+    projectId: next,
+    takeoffId: 'main',
+    expectedRevision: 0,
+    commands: [{ name: 'project.rename', payload: { name: 'Second job' } }],
+  });
+  assert.equal(elsewhere.result.changed, true);
+  assert.equal(
+    (await qa.api('/api/projects/' + next)).snapshot.name,
+    'Second job',
+  );
+  // Its workers edit any project, but only the lead adds projects or links.
+  const { connection: helper } = await run(['worker', '--connection', liveId]);
+  const listed = await run(['tools', '--connection', helper]);
+  assert.ok(listed.includes('project_edit'));
+  for (const name of ['project_create', 'plan_upload', 'project_import']) {
+    assert.ok(!listed.includes(name));
+    await run(['call', name, '--connection', helper], { name: 'Denied' }, true);
+  }
+  await run(['logout', '--connection', helper]);
   const write = await run(['call', 'project_edit'], {
     takeoffId: 'main',
     expectedRevision: 1,

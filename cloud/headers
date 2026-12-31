@@ -14,6 +14,9 @@
   Cache-Control: no-cache
 /bluewing-pdf.mjs
   Cache-Control: no-cache
+/bluewing-upload.mjs
+  Content-Disposition: attachment; filename="bluewing-upload.mjs"
+  Cache-Control: no-cache
 /bluewing-cloud.mjs
   Content-Disposition: attachment; filename="bluewing-cloud.mjs"
   Cache-Control: no-cache

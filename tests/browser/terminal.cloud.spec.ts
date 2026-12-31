@@ -97,7 +97,9 @@ test('an estimator approves a separate terminal and receives a real test greetin
       .click();
     await button('Terminal AI').click();
     await expect(dialog.getByText(/Its setup code/)).toBeVisible();
-    const live = dialog.getByLabel('Allow live edits to this project');
+    const live = dialog.getByLabel(
+      'Allow live edits, new projects and uploads',
+    );
     await expect(live).toBeChecked();
     if (test.info().project.name === 'firefox') await live.uncheck();
     await dialog.getByText('Connection options').click();

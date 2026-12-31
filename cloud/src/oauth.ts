@@ -8,7 +8,6 @@ import {
   authenticate,
   issueAccess,
   limit,
-  listProjects,
   sameSite,
   session,
   signIn,
@@ -75,14 +74,8 @@ async function authorize(env: Env, req: Request) {
       throw e;
     });
     if (!actor) return prompt(env, req);
-    const [details, projects] = await Promise.all([
-      oauth.describeConsent(auth),
-      listProjects(env, actor),
-    ]);
+    const details = await oauth.describeConsent(auth);
     const consent = await oauth.beginConsent(auth);
-    const options = projects
-      .map((p) => `<option value="${escape(p.id)}">${escape(p.name)}</option>`)
-      .join('');
     return page(
       `<h1>Connect ${escape(details.clientName)}?</h1>
       <p>${details.clientDomain ? 'Published by ' + escape(details.clientDomain) + '.' : 'This app’s name is unverified.'} Access goes to <strong>${escape(details.redirectHost)}</strong>.
@@ -90,9 +83,8 @@ async function authorize(env: Env, req: Request) {
       <p>Signed in as ${escape(actor.name)} · ${escape(actor.orgName)}</p>
       <form method="post" action="/authorize"><input type="hidden" name="handle" value="${escape(consent.handle)}">
         <input type="hidden" name="member" value="${escape(actor.id)}">
-        <label>Share<select name="projectId" required>${options || '<option value="" selected disabled>Select access</option>'}<option value="*">All current and future organization projects</option></select></label>
-        <p>The app can read estimates, plan images and text, your Wingman messages and attachments in these projects, and the organization’s skills and assembly library. It can request calculations on connected devices or in the cloud.</p>
-        ${canWrite(actor) ? '<label>Access<select name="write"><option value="no">Read only</option><option value="draft">Propose changes</option><option value="yes">Edit live projects</option></select></label><p>For Wingman replies, choose Propose changes. The app can send messages and save private drafts. Review drafts in Bluewing before applying them.</p>' : ''}
+        <p>The app can use every project in ${escape(actor.orgName)}, including new ones. It can read estimates, plan images and text, your Wingman messages and attachments, and the organization’s skills and assembly library. It can request calculations on connected devices or in the cloud.</p>
+        ${canWrite(actor) ? '<label>Access<select name="write"><option value="yes">Edit live projects</option><option value="draft">Propose changes</option><option value="no">Read only</option></select></label><p><strong>Propose changes</strong> lets the app reply in Wingman and save private drafts for you to review. <strong>Edit live projects</strong> also lets it change projects directly, create projects, upload plans and import .bluewing files.</p>' : ''}
         <label><input type="checkbox" name="noCloudJobs" value="yes"> Devices and cached results only<br><small>Block new hosted rendering and calculation jobs. Storage and other online services still apply.</small></label>
         <p><small>Requested scopes · ${escape(details.scope.join(', ') || 'Bluewing')}<br>Revoke this connection in Bluewing at any time.</small></p>
         <button name="decision" value="approve">Allow</button> <button name="decision" value="deny">Deny</button>
@@ -151,7 +143,8 @@ async function authorize(env: Env, req: Request) {
   const approved = await oauth.approveConsent(req, handle);
   const auth = approved.request;
   const details = await oauth.describeConsent(auth);
-  const project = form.get('projectId');
+  // A page opened before connections covered every project can still name one.
+  const project = form.get('projectId') ?? '*';
   requireThat(typeof project === 'string', 400, 'Select a project');
   const writable = form.get('write') === 'yes' && canWrite(actor);
   const label = details.clientName.slice(0, 96) + ' · ' + details.redirectHost;

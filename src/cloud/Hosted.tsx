@@ -896,8 +896,10 @@ function CloudMenu(props: {
               <Show when={section() === 'agents'}>
                 <h3>Connect an AI app</h3>
                 <p>
-                  Add this URL as a remote MCP server in your AI app. Sign in to
-                  Bluewing and choose which projects to share.
+                  Add this URL as a remote MCP server in your AI app, then sign
+                  in to Bluewing. Your AI can open every project, including new
+                  ones. With live edit access it can also create projects,
+                  upload plans and import .bluewing files.
                 </p>
                 <div class="cloud-row cloud-endpoint">
                   <input
@@ -948,7 +950,7 @@ function CloudMenu(props: {
                   <summary>Create a connection key</summary>
                   <p>
                     Create a key for a helper or an AI app that can’t sign in.
-                    Choose one project to limit its access.
+                    It covers every project, including new ones.
                   </p>
                   <form
                     class="cloud-form key-form"
@@ -962,7 +964,7 @@ function CloudMenu(props: {
                           'POST',
                           {
                             label: data.get('label'),
-                            projectId: scope() || null,
+                            projectId: teamKey() ? scope() : null,
                             writable: data.get('access') === 'edit',
                             draftOnly: data.get('access') === 'draft',
                             computeOnly: teamKey(),
@@ -985,40 +987,25 @@ function CloudMenu(props: {
                         />
                       </label>
                       <label>
-                        Project access
-                        <select
-                          value={scope()}
-                          onChange={(e) => {
-                            setScope(e.currentTarget.value);
-                            setTeamKey(false);
-                          }}
+                        Key permission
+                        <Show
+                          when={!teamKey() && user().role !== 'viewer'}
+                          fallback={
+                            <select disabled>
+                              <option>Read only</option>
+                            </select>
+                          }
                         >
-                          <option value="">All projects</option>
-                          <For each={account().projects}>
-                            {(p) => <option value={p.id}>{p.name}</option>}
-                          </For>
-                        </select>
+                          <select name="access">
+                            <option value="edit">Edit live</option>
+                            <option value="draft">Propose changes</option>
+                            <option value="read">Read only</option>
+                          </select>
+                        </Show>
                       </label>
                     </div>
-                    <Show when={scope()}>
-                      <small>
-                        Selected project ·{' '}
-                        {account().projects.find((p) => p.id === scope())?.name}
-                      </small>
-                    </Show>
-                    <div class="cloud-fields">
-                      <label>
-                        Key permission
-                        <select
-                          name="access"
-                          disabled={teamKey() || user().role === 'viewer'}
-                        >
-                          <option value="read">Read only</option>
-                          <option value="draft">Propose changes</option>
-                          <option value="edit">Edit live project</option>
-                        </select>
-                      </label>
-                      <Show when={user().role === 'owner' && scope()}>
+                    <Show when={user().role === 'owner'}>
+                      <div class="cloud-fields">
                         <label class="cloud-check">
                           <input
                             type="checkbox"
@@ -1029,8 +1016,23 @@ function CloudMenu(props: {
                           />
                           Team helper
                         </label>
-                      </Show>
-                    </div>
+                        <Show when={teamKey()}>
+                          <label>
+                            Helper project
+                            <select
+                              required
+                              value={scope()}
+                              onChange={(e) => setScope(e.currentTarget.value)}
+                            >
+                              <option value="">Choose a project</option>
+                              <For each={account().projects}>
+                                {(p) => <option value={p.id}>{p.name}</option>}
+                              </For>
+                            </select>
+                          </label>
+                        </Show>
+                      </div>
+                    </Show>
                     <Show when={!teamKey()}>
                       <label class="cloud-check">
                         <input type="checkbox" name="noCloudJobs" />
@@ -1185,15 +1187,15 @@ function CloudMenu(props: {
                     npm ci --omit=dev
                     <br />
                     node build/device.mjs {location.origin}{' '}
-                    {scope() || 'PROJECT_ID'} key.txt
+                    {projectId() ?? 'PROJECT_ID'} key.txt
                   </code>
                   <p>
-                    Append <strong>--check</strong> to test with a project key
-                    and exit. Start one helper per project. Stop it with Ctrl+C.
-                    For local AI clients, append <strong>--listen=45885</strong>{' '}
-                    and connect to http://127.0.0.1:45885/mcp with the same
-                    project key. Local renders go directly to that client, which
-                    may send them to its AI provider.
+                    Append <strong>--check</strong> to test with a key and exit.
+                    Start one helper per project. Stop it with Ctrl+C. For local
+                    AI clients, append <strong>--listen=45885</strong> and
+                    connect to http://127.0.0.1:45885/mcp with the same key.
+                    Local renders go directly to that client, which may send
+                    them to its AI provider.
                   </p>
                   <p>
                     Already have the plan? Add{' '}

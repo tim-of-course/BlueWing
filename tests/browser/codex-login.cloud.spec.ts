@@ -13,7 +13,7 @@ if (process.env.BLUEWING_CODEX_CHECK === '1') {
         const { verifyCodex } = await import('../../cloud/tests/codex.mjs');
         await verifyCodex({
           relay,
-          async authorize(url, projectId) {
+          async authorize(url) {
             const origin = new URL(String(baseURL)).origin;
             expect(new URL(url).origin).toBe(origin);
             const key = await readFile(
@@ -28,9 +28,6 @@ if (process.env.BLUEWING_CODEX_CHECK === '1') {
             await page
               .getByRole('button', { name: 'Continue', exact: true })
               .click();
-            await page
-              .getByRole('combobox', { name: 'Share', exact: true })
-              .selectOption(projectId);
             await page
               .getByRole('combobox', { name: 'Access', exact: true })
               .selectOption('draft');

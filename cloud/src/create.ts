@@ -4,6 +4,31 @@ import { id, requireThat, requireWrite, str, type Actor } from './common';
 import { room, type Env } from './env';
 import { unwrap } from './ledger';
 
+/** An agent cannot see that a similar job exists, so it never starts a second
+ * project under the same name. */
+export async function newName(
+  env: Env,
+  actor: Actor,
+  projectId: string,
+  title: unknown,
+) {
+  const name = str(title, 'project name', 250);
+  const same = await env.DIRECTORY.prepare(
+    'SELECT id FROM projects WHERE org_id=? AND ready=1 AND id<>? AND lower(name)=lower(?)',
+  )
+    .bind(actor.orgId, projectId, name)
+    .first<{ id: string }>();
+  requireThat(
+    !same,
+    409,
+    actor.projectId
+      ? 'A project with this name already exists. Use its saved connection, or ask the user for a setup prompt from that project.'
+      : 'A project with this name already exists. Use it, or choose another name.',
+    same && !actor.projectId ? { projectId: same.id } : undefined,
+  );
+  return name;
+}
+
 /** Repeating this with the same ID and name returns the same project. A
  * `terminal` key is issued only in the step that publishes a new project, so
  * a repeat can never open an existing project or replace a revoked key. */

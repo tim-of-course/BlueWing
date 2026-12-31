@@ -74,7 +74,8 @@ const handle = form.match(/name="handle" value="([^"]+)"/)?.[1];
 if (!handle) throw new Error('No consent handle on page');
 const member = form.match(/name="member" value="([^"]+)"/)?.[1];
 assert.equal(member, before.user.id);
-assert.ok(form.includes('All current and future organization projects'));
+assert.match(form, /every project/i);
+assert.ok(!form.includes('name="projectId"'));
 assert.ok(!form.includes('<consent>'));
 assert.ok(form.includes('value="draft"'));
 assert.ok(form.includes('name="noCloudJobs"'));
@@ -92,7 +93,6 @@ for (const rejected of ['null', 'https://other.invalid']) {
         handle,
         member,
         decision: 'approve',
-        projectId: '*',
         write: 'yes',
       }),
     },
@@ -108,7 +108,6 @@ const changed = await req(
       handle,
       member: uuid(),
       decision: 'approve',
-      projectId: '*',
       write: 'yes',
     }),
   },
@@ -124,9 +123,9 @@ const consent = await req(
       handle,
       member,
       decision: 'approve',
-      projectId: project.id,
       write: draft ? 'draft' : 'yes',
-      ...(draft ? { noCloudJobs: 'yes' } : {}),
+      // A consent page from before connections covered every project.
+      ...(draft ? { noCloudJobs: 'yes', projectId: project.id } : {}),
     }),
   },
   302,
@@ -166,8 +165,11 @@ assert.deepEqual(
   identity.structuredContent,
 );
 const visible = await call(client, 'project_list');
-assert.equal(visible.projects.length, 1);
-assert.equal(visible.projects[0].id, project.id);
+assert.ok(visible.projects.some((p) => p.id === project.id));
+const { projects } = await user.api(path);
+const all = draft ? [project] : projects;
+assert.equal(visible.projects.length, Math.min(50, all.length));
+assert.equal(visible.next, all.length > 50 ? 50 : null);
 assert.equal(visible.canEdit, !draft);
 assert.equal(visible.cloudJobsAllowed, !draft);
 assert.ok(visible.canPropose);
@@ -176,6 +178,12 @@ assert.equal(
   !draft,
 );
 assert.ok(descriptors.some((t) => t.name === 'work_edit'));
+for (const name of ['project_create', 'plan_upload', 'project_import'])
+  assert.equal(
+    descriptors.some((t) => t.name === name),
+    !draft,
+    name,
+  );
 const worker = await connect(
   token.access_token,
   new URL(endpoint + '?profile=trace'),
@@ -186,12 +194,15 @@ try {
   assert.ok(
     !available.includes('work_submit') && !available.includes('project_edit'),
   );
-  assert.equal((await call(worker, 'project_read')).projectId, project.id);
+  assert.equal(
+    (await call(worker, 'project_read', { projectId: project.id })).projectId,
+    project.id,
+  );
 } finally {
   await worker.close();
 }
 console.log(
-  'OAuth metadata, dynamic registration, consent, PKCE and project scope verified.',
+  'OAuth metadata, dynamic registration, consent, PKCE and access to every project verified.',
 );
 await client.close();
 const refreshed = await (
@@ -216,8 +227,7 @@ assert.deepEqual(
   identity.structuredContent,
 );
 const resumed = await call(reconnected, 'project_list');
-assert.equal(resumed.projects.length, 1);
-assert.equal(resumed.projects[0].id, project.id);
+assert.equal(resumed.projects.length, visible.projects.length);
 assert.equal(resumed.canEdit, !draft);
 assert.equal(resumed.cloudJobsAllowed, !draft);
 assert.ok(resumed.canPropose);

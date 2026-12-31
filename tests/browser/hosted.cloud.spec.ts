@@ -93,7 +93,7 @@ test('signed-in editor, browser device, MCP, live sync and reopen share the same
   await expect(modal.getByLabel('MCP endpoint')).toHaveValue(origin + '/mcp');
   await modal.getByLabel('Use this tab for my agents').check();
   await modal.getByText('Create a connection key', { exact: true }).click();
-  const projectId = await modal.getByLabel('Project access').inputValue();
+  const projectId = new URL(page.url()).searchParams.get('project') ?? '';
   expect(projectId).toMatch(/^[a-f0-9-]{36}$/);
   await modal.getByLabel('Key name').fill(name);
   await modal.getByLabel('Key permission').selectOption('draft');
@@ -594,8 +594,6 @@ test('signed-in editor, browser device, MCP, live sync and reopen share the same
   await expect(canvas).toHaveAttribute('aria-busy', 'false');
   await syncedSettings(page).click();
   await modal.getByRole('button', { name: 'Agents', exact: true }).click();
-  await modal.getByText('Create a connection key', { exact: true }).click();
-  await expect(modal.getByLabel('Project access')).not.toHaveValue(projectId);
   const row = modal
     .locator('.cloud-row')
     .filter({ has: page.getByText(name, { exact: true }) })
