@@ -80,7 +80,12 @@ beforeEach(() => {
   Object.assign(world.env, {
     LOCAL_RENDERER: 'http://renderer',
     CLOUD_LIMIT: { limit: () => Promise.resolve({ success: true }) },
-    RENDER: { getByName: () => host },
+    RENDER: {
+      getByName: (name) =>
+        name === host.ctx.id.name
+          ? host
+          : new RenderHost({ id: { name } }, world.env),
+    },
   });
   renderer = render();
   globalThis.fetch = (...args) => renderer.fetch(...args);
