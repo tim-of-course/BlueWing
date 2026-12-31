@@ -28,7 +28,12 @@ import {
   type RevisionChange,
 } from '../../src/core/session';
 import type { Project, CommandCall } from '../../src/core/types';
-import type { ModelReference, ModelUpdate } from '../../src/cloud/jobs';
+import type {
+  ModelReference,
+  ModelSteps,
+  ModelUpdate,
+  NamedModel,
+} from '../../src/cloud/jobs';
 import type { Edit, EditResult, ProjectSync } from '../../src/cloud/protocol';
 import {
   fields,
@@ -41,6 +46,7 @@ import {
   requireThat,
   requireWrite,
   str,
+  uid,
   type Actor,
 } from './common';
 
@@ -104,6 +110,10 @@ const chunk = 400_000;
 const checkpointInterval = 64;
 const historyLength = 50;
 const historyBudget = 4_000_000;
+/** Saved edits an estimate can step over, and their characters. It can always
+ * step over the latest one. */
+const namedStates = 16;
+const stepLength = 64_000;
 /** The project server has room for one far larger edit, such as a merge. */
 const largeOperation = 24_000_000;
 /** The parts of Durable Object storage a ledger uses. The project server gives
@@ -363,34 +373,49 @@ export class Ledger {
         project && !this.active ? { revision, project } : undefined;
     return text;
   }
-  // The last estimate sent whole to the renderer, on this open session.
-  private sent?: {
-    session: ProjectSession;
-    revision: number;
-    takeoffId: string;
-    model?: string;
-  };
-  sentEstimate(revision: number, takeoffId: string) {
-    this.sent = { session: this.session, revision, takeoffId };
+  /** Names of the latest accepted edits, saved with each one. A name is random,
+   * so an edit that was never saved cannot pass for a later one. */
+  private get names() {
+    return this.kv.get<NamedModel[]>('model-names') ?? [];
   }
-  /** Match Pool.run in the renderer. A difference is only ever a miss. */
-  async estimateModel(revision: number, takeoffId: string) {
-    const { sent } = this;
-    if (
-      sent?.session !== this.session ||
-      sent.revision !== revision ||
-      sent.takeoffId !== takeoffId
-    )
-      return;
-    if (sent.model === undefined) {
-      const text = this.session.serializeProject();
-      // Small projects are as quick to send again.
-      sent.model =
-        text.length < 200_000
-          ? ''
-          : await hash(JSON.stringify(takeoffId) + text);
+  // Names of older revisions, and of a first one. Losing these is only a miss.
+  private issued = new Map<number, string>();
+  /** The renderer's name for one saved revision, without loading it. */
+  modelName(revision: number) {
+    const saved = this.names.find((state) => state.revision === revision);
+    if (saved) return saved.model;
+    const model = this.issued.get(revision) ?? uid();
+    if (this.issued.size >= 64) this.issued.clear();
+    this.issued.set(revision, model);
+    return model;
+  }
+  /** Name the head for the renderer, with the edits that lead to it. A draft
+   * can also start from the live revision it began with. */
+  modelSteps(live?: string): { model: string; from: ModelSteps } {
+    const revision = this.session.observation.expectedRevision;
+    const model = this.modelName(revision);
+    let after = 0;
+    let changes = live === undefined ? undefined : this.modelChanges(0, 2);
+    const base = changes && live;
+    if (!changes) {
+      let count = 0;
+      let length = 0;
+      for (const size of this.sizes.slice(-namedStates).reverse()) {
+        length += size;
+        if (count && length > stepLength) break;
+        count++;
+      }
+      after = revision - count;
+      changes = this.modelChanges(after, 2) ?? [];
     }
-    return sent.model;
+    const held = [
+      ...this.names,
+      ...Array.from(this.issued, ([revision, model]) => ({ model, revision })),
+    ]
+      .filter((state) => state.revision >= after && state.revision < revision)
+      .sort((a, b) => b.revision - a.revision);
+    if (base) held.push({ model: base, revision: 0 });
+    return { model, from: { revision, held, changes } };
   }
   seedWorkspace(base: Project | string, revision: number, link: boolean) {
     const fresh = this.revision === undefined;
@@ -875,6 +900,11 @@ export class Ledger {
         const from = this.pinned ?? this.draftBase;
         if (saved === 0 && from) this.kv.put('baseRevision', from.revision);
         this.kv.put('revision', revision);
+        if (!this.server)
+          this.kv.put('model-names', [
+            ...this.names.slice(1 - namedStates),
+            { revision, model: uid() },
+          ]);
       }
       save(this.kv, op.key, { digest: op.digest, value }, 1_500_000);
       extra?.();

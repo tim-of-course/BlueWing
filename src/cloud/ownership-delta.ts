@@ -1,4 +1,8 @@
-import { applyChanges, type RevisionChange } from '../core/session';
+import {
+  applyChanges,
+  stepProject,
+  type RevisionChange,
+} from '../core/session';
 import { unpackRevision, type JournalChange } from '../core/membership-delta';
 import { sameValue } from '../core/merge';
 import { ownedCollections } from '../core/takeoffs';
@@ -180,6 +184,19 @@ function expand(
     };
   }
   return replaceRecords(change, records);
+}
+/** The project some saved edits later. It shares every untouched record. */
+export function advance(project: Project, updates: WireChange[]) {
+  let next = project;
+  const later = updates.filter((update) => update.revision > project.revision);
+  for (const record of expandOwnership(later, () => project)) {
+    if (record.revision !== next.revision + 1)
+      throw new Error('Missing project revision');
+    const change = unpackRevision(record, next.groups);
+    next = stepProject(next, change.changes, change.direction);
+    next.revision = change.revision;
+  }
+  return next;
 }
 /** Bring a private copy of a project up to date with later saved edits. */
 export function catchUp(project: Project, updates: WireChange[]) {

@@ -70,6 +70,7 @@ import {
   checkWorkArea,
   requireWork,
   type Address,
+  type Quantities,
   type Submission,
   type Submitted,
   type Work,
@@ -467,7 +468,7 @@ export class ProjectRoom extends DurableObject<Env> {
       if (cached) return { cached };
       const { remote } = this.ledger;
       const reference =
-        reuse && !remote && (await estimateReference(this.ledger, args));
+        reuse && !remote && estimateReference(this.ledger, args);
       if (reference) return { reference };
       const jobs = remote
         ? (await this.remote.run('prepare', args, from ?? null, null)).value
@@ -833,13 +834,13 @@ export class ProjectRoom extends DurableObject<Env> {
           ? this.ledger.exportBase(work.baseRevision)
           : this.ledger.snapshot(work.baseRevision)
         : undefined;
-      return { work, base };
+      return { work, base, live: this.ledger.modelName(work.baseRevision) };
     });
   }
   review(
     actor: Actor,
     proposal: Submission,
-    quantities?: { limit: number; offset: number },
+    quantities?: Quantities,
     recordPage?: { limit: number; offset: number },
   ) {
     return this.ledger.run(async () => {
@@ -1093,7 +1094,7 @@ export class WorkRoom extends DurableObject<Env> {
       // saved rows must reload its private journal, including after eviction.
       const first =
         args.kind !== 'calculate' && this.ledger.revision === undefined;
-      const { work, jobs } = await this.open(
+      const { work, jobs, live } = await this.open(
         actor,
         address,
         undefined,
@@ -1106,7 +1107,7 @@ export class WorkRoom extends DurableObject<Env> {
       if (this.ledger.remote)
         return (await this.remote.run('prepare', scoped, from ?? null, work))
           .value;
-      const reference = reuse && (await estimateReference(this.ledger, scoped));
+      const reference = reuse && estimateReference(this.ledger, scoped, live);
       if (reference) return { reference };
       return prepare(this.ledger, scoped, from, work);
     });
@@ -1315,7 +1316,7 @@ export class WorkRoom extends DurableObject<Env> {
     address: Address,
     expectedRevision: number,
     expectedLiveRevision?: number,
-    quantities?: { limit: number; offset: number },
+    quantities?: Quantities,
     recordPage?: { limit: number; offset: number },
   ) {
     return this.ledger.run(async () => {

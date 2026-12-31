@@ -5,6 +5,7 @@ import { SourceReads } from './reads';
 import { smallFile } from '../../../src/pdf/seek-index';
 import type {
   ComputeTask,
+  ModelSteps,
   ModelTask,
   SheetTask,
 } from '../../../src/cloud/jobs';
@@ -13,6 +14,7 @@ export type Read = (begin: number, end: number) => Promise<Uint8Array>;
 type NamedTask = Omit<ModelTask, 'project'> & {
   project: string;
   model: string;
+  from?: ModelSteps;
 };
 export type Work = SheetTask | NamedTask;
 export type Reference = Omit<NamedTask, 'project'>;
@@ -65,10 +67,11 @@ const largeFile = 128 * 1024 * 1024;
 const reuseLimit = 1024 * 1024 * 1024;
 // Repeat a failure in a reused thread only while the caller still waits.
 const retryLimit = 10_000;
+const reaches = ({ models }: Slot, { model, from }: Reference) =>
+  models.includes(model) ||
+  !!from?.held.some((state) => models.includes(state.model));
 const opened = (slot: Slot, { task, key }: Item) =>
-  task.kind === 'calculate'
-    ? slot.models.includes(task.model)
-    : slot.key === key;
+  task.kind === 'calculate' ? reaches(slot, task) : slot.key === key;
 
 const isReference = ({ task, text }: Item) =>
   task.kind === 'calculate' && !task.project && !text;
@@ -96,25 +99,25 @@ export class Pool {
       return Promise.reject<Uint8Array>(
         new RendererBusy('Renderer is busy. Retry shortly.'),
       );
-    // Hash the exact snapshot sent to the thread. Equal revisions can be different drafts.
+    // Without a name, hash the exact snapshot sent to the thread. Equal
+    // revisions can be different drafts.
     let work: Work;
     if (task.kind === 'calculate') {
       const project = JSON.stringify(task.project);
-      const model = createHash('sha256')
-        .update(JSON.stringify(task.takeoffId))
-        .update(project)
-        .digest('hex');
+      const model =
+        task.model ??
+        createHash('sha256')
+          .update(JSON.stringify(task.takeoffId))
+          .update(project)
+          .digest('hex');
       work = { ...task, project, model };
     } else work = task;
     return this.submit(key, size, work, read, directory, undefined, scope);
   }
-  /** Answer from a calculation a thread still has, or fail. */
+  /** Answer from a project a thread still has, or can step to, or fail. */
   reuse(task: Reference) {
     const work = { ...task, kind: 'calculate' as const, project: '' };
-    if (
-      this.queue.length >= 48 ||
-      !this.slots.some((s) => s.models.includes(task.model))
-    )
+    if (this.queue.length >= 48 || !this.slots.some((s) => reaches(s, task)))
       return Promise.reject<Uint8Array>(new Error('Calculation is not open'));
     return this.submit('model', 0, work, () =>
       Promise.reject(new Error('Expected no PDF')),
