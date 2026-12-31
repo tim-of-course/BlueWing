@@ -66,15 +66,51 @@ export function findScans({ fn, mem }: PdfRuntimeModule, page: Ptr): Scan[] {
   return scans;
 }
 
-// PDFium needs about 16 bytes a pixel to decode JPEG 2000. This covers 24 × 36
-// inches at 200 dpi. Zoomed crops of a larger one are drawn at half size.
-const maxJpxPixels = 40_000_000;
+// The most a crop may add, in bytes: as extra rows, or as a JPEG 2000 decode at
+// 4 bytes a pixel, which PDFium needs four times over while it works. That is
+// 24 × 36 inches at 200 dpi. PDFium reads a large JPEG a row at a time.
+const maxBytes = 160_000_000;
 const levels = (ratio: number) => Math.floor(Math.log2(Math.max(1, ratio)));
 
 /** PDFium halves a scan until it only just covers the bitmap, as if the bitmap
  * held the whole scan. A crop is smaller than that, so its scan would be drawn
  * from too few pixels. PDFium goes by the axis that needs more detail, so a
- * taller bitmap is enough. Returns `height` when no scan in view needs it. */
+ * taller bitmap is enough. `across` and `down` are a scan's drawn size in
+ * pixels. Returns `height` when no scan needs more, or none may have it. */
+export function scanRows(
+  scans: (Omit<Scan, 'matrix'> & { across: number; down: number })[],
+  width: number,
+  height: number,
+): number {
+  let rows = height,
+    limit = height + Math.floor(maxBytes / (width * 4));
+  for (const scan of scans) {
+    const most = scan.jpeg ? 3 : 32;
+    const skipped = Math.min(
+      most,
+      levels(
+        Math.min(
+          Math.floor(scan.width / width),
+          Math.floor(scan.height / height),
+        ),
+      ),
+    );
+    // The margin keeps whole pages, whose size is rounded up, as they were.
+    const wanted = levels(
+      1.001 * Math.min(scan.width / scan.across, scan.height / scan.down),
+    );
+    if (wanted < skipped)
+      rows = Math.max(rows, Math.floor(scan.height / 2 ** (wanted + 1)) + 1);
+    if (scan.jpeg) continue;
+    // Rows added for one scan must not take another past its limit.
+    let half = 1;
+    while ((scan.width * scan.height * 4) / half ** 2 > maxBytes) half *= 2;
+    if (half > 1) limit = Math.min(limit, Math.floor(scan.height / half));
+  }
+  return Math.max(height, Math.min(rows, limit));
+}
+
+/** The rows to give a crop's bitmap so its scans are drawn in full detail. */
 export function detailRows(
   { fn, mem }: PdfRuntimeModule,
   page: Ptr,
@@ -84,7 +120,7 @@ export function detailRows(
   height: number,
 ): number {
   if (!scans.length) return height;
-  let rows = height;
+  const seen: Parameters<typeof scanRows>[0] = [];
   const buffer = mem.alloc(8);
   if (!buffer) throw new Error('Not enough memory to read the PDF page');
   const y = (buffer + 4n) as Ptr;
@@ -119,32 +155,10 @@ export function detailRows(
         bottom = f + Math.max(0, b) + Math.max(0, d);
       if (right < -2 || bottom < -2 || left > width + 2 || top > height + 2)
         continue;
-      const most = scan.jpeg ? 3 : 32;
-      const skipped = Math.min(
-        most,
-        levels(
-          Math.min(
-            Math.floor(scan.width / width),
-            Math.floor(scan.height / height),
-          ),
-        ),
-      );
-      // The margin keeps whole pages, whose size is rounded up, as they were.
-      let wanted = levels(
-        1.001 *
-          Math.min(
-            scan.width / Math.hypot(a, b),
-            scan.height / Math.hypot(c, d),
-          ),
-      );
-      if (!scan.jpeg)
-        while ((scan.width * scan.height) / 4 ** wanted > maxJpxPixels)
-          wanted++;
-      if (wanted < skipped)
-        rows = Math.max(rows, Math.floor(scan.height / 2 ** (wanted + 1)) + 1);
+      seen.push({ ...scan, across: Math.hypot(a, b), down: Math.hypot(c, d) });
     }
+    return scanRows(seen, width, height);
   } finally {
     mem.free(buffer);
   }
-  return rows;
 }
