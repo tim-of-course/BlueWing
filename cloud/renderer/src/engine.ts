@@ -1,6 +1,7 @@
 import { parentPort } from 'node:worker_threads';
 import type { Work } from './pool';
 import { Models } from './models';
+import { encodePng } from './png';
 import { createCanvas, ImageData, Path2D } from '@napi-rs/canvas';
 import { PdfiumDocument } from '../../../src/pdf/pdfium-document';
 import { openFile } from '../../../src/pdf/random-file';
@@ -132,7 +133,10 @@ async function perform(task: Work, source: () => Promise<PdfiumDocument>) {
     );
   }
   const quality = task.jpegQuality;
-  if (quality === undefined) return canvas.encode('png');
+  if (quality === undefined) {
+    // Skia can still fit the odd photograph under the result limit.
+    return (await encodePng(canvas, 8_000_000)) ?? canvas.encode('png');
+  }
   return fitJpeg(canvas, task.maxImageBytes, (w, h) => {
     if (w === width && h === height) return canvas.encode('jpeg', quality);
     const scaled = createCanvas(w, h);

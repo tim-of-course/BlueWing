@@ -6,8 +6,9 @@ import { test } from 'node:test';
 import { Buffer } from 'node:buffer';
 import { URL } from 'node:url';
 import { SourceReads } from './src/reads.ts';
+import { encodePng } from './src/png.ts';
 import { fitJpeg, validJpeg } from '../../src/cloud/jpeg.ts';
-import { createCanvas } from '@napi-rs/canvas';
+import { createCanvas, loadImage } from '@napi-rs/canvas';
 
 test('budgeted JPEGs require valid dimensions and byte counts, and bound encoder work', async () => {
   const expected = { width: 200, height: 100 };
@@ -35,6 +36,79 @@ test('budgeted JPEGs require valid dimensions and byte counts, and bound encoder
   for (let i = 1; i < sizes.length; i++) {
     assert.ok(sizes[i][0] < sizes[i - 1][0] && sizes[i][1] < sizes[i - 1][1]);
   }
+});
+
+const pixelsOf = async (bytes) => {
+  const image = await loadImage(bytes);
+  const canvas = createCanvas(image.width, image.height);
+  canvas.getContext('2d').drawImage(image, 0, 0);
+  return canvas.data();
+};
+const gray = 0;
+const rgb = 2;
+test('PNG crops drop color and alpha they do not use, and keep every pixel', async () => {
+  for (const [width, height] of [
+    [1, 1],
+    [1, 7],
+    [2, 3],
+    [7, 1],
+    [333, 101],
+    [4097, 4097],
+  ])
+    for (const type of [gray, rgb]) {
+      const canvas = createCanvas(width, height);
+      const ctx = canvas.getContext('2d');
+      const paint = ctx.createLinearGradient(0, 0, width, height);
+      paint.addColorStop(0, type === rgb ? '#fe0180' : '#fefefe');
+      paint.addColorStop(1, type === rgb ? '#10c0ff' : '#010101');
+      ctx.fillStyle = paint;
+      ctx.fillRect(0, 0, width, height);
+      const png = await encodePng(canvas, Infinity);
+      const name = [width, height, type].join(' ');
+      assert.equal(png.readUInt32BE(16), width, name);
+      assert.equal(png.readUInt32BE(20), height, name);
+      assert.equal(png[25], type, name);
+      assert.ok((await pixelsOf(png)).equals(canvas.data()), name);
+    }
+});
+
+test('one colored pixel keeps color, and one transparent pixel leaves the crop to Skia', async () => {
+  const last = (style) => {
+    const canvas = createCanvas(31, 9);
+    const ctx = canvas.getContext('2d');
+    ctx.fillStyle = '#fff';
+    ctx.fillRect(0, 0, 31, 9);
+    ctx.clearRect(30, 8, 1, 1);
+    ctx.fillStyle = style;
+    ctx.fillRect(30, 8, 1, 1);
+    return canvas;
+  };
+  for (const style of ['#fffffe', '#feffff', '#fffeff']) {
+    const canvas = last(style);
+    const png = await encodePng(canvas, Infinity);
+    assert.equal(png[25], rgb);
+    assert.ok((await pixelsOf(png)).equals(canvas.data()));
+  }
+  assert.equal(await encodePng(last('rgba(0,0,0,.99)'), Infinity), undefined);
+});
+
+test('a grainy photograph stays as small as Skia makes it', async () => {
+  const canvas = createCanvas(900, 600);
+  const ctx = canvas.getContext('2d');
+  const photo = ctx.createImageData(900, 600);
+  let seed = 1;
+  for (let i = 0; i < photo.data.length; i++) {
+    seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+    const x = (i >> 2) % 900;
+    const y = Math.floor((i >> 2) / 900);
+    const wave = Math.sin(x / 180 + y / 200 + (i % 4)) * 90;
+    photo.data[i] = i % 4 === 3 ? 255 : 130 + wave + (seed >>> 29);
+  }
+  ctx.putImageData(photo, 0, 0);
+  const png = await encodePng(canvas, Infinity);
+  assert.ok(png.length < (await canvas.encode('png')).length * 1.05);
+  assert.ok((await encodePng(canvas, png.length)).equals(png));
+  assert.equal(await encodePng(canvas, png.length - 1), undefined);
 });
 
 test('source reads isolate equal-sized PDFs, join in-flight reads and recover from incomplete results', async () => {
@@ -199,6 +273,7 @@ for (const large of [false, true]) {
       const warm = requests;
       assert.equal(cropped.readUInt32BE(16), 1000);
       assert.equal(cropped.readUInt32BE(20), 600);
+      assert.equal(cropped[25], gray);
       assert.deepEqual(await run({ kind: 'image' }), cropped);
       const overlay = await run({
         kind: 'image',
@@ -221,6 +296,7 @@ for (const large of [false, true]) {
         },
       });
       assert.notDeepEqual(overlay, cropped);
+      assert.equal(overlay[25], rgb);
       assert.equal(requests, warm);
       console.log(
         'Rendered 1000 × 600 twice, with text and overlay.',
