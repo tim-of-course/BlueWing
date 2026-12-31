@@ -5,9 +5,10 @@ import { Models } from '../renderer/src/models.ts';
 import { createProject } from '../../src/core/geometry.ts';
 import { createLibrary } from '../../src/core/assemblies.ts';
 import { populate } from './wall-model.mjs';
-import { agent } from './rooms.mjs';
+import { agent, rooms } from './rooms.mjs';
 
 const { compute, RenderHost } = await import('../src/compute.ts');
+const { mcp } = await import('../src/mcp.ts');
 
 test('renderer saturation and queue expiry are retryable without starting another thread', async () => {
   // Zero slots make the queue deterministic. No PDF, worker or real wait.
@@ -195,12 +196,22 @@ const realFetch = globalThis.fetch;
 afterEach(() => {
   globalThis.fetch = realFetch;
 });
-const settle = () => new Promise((resolve) => setTimeout(resolve, 2));
+const patience = 10_000;
+/** Let the hosts get as far as they can. They hash keys on another thread, so
+ * this waits for hashes of its own behind them, however busy the computer is. */
+async function settle() {
+  for (let turn = 0; turn < 5; turn++) {
+    await crypto.subtle.digest('SHA-256', new Uint8Array(1));
+    await new Promise((resolve) => setTimeout(resolve));
+  }
+}
 const input = (key, more) => ({
   key,
   source: null,
   orgId: 'org',
+  member: 'one',
   characters: 1,
+  patience,
   task: { kind: 'calculate', key },
   ...more,
 });
@@ -260,7 +271,7 @@ test('jobs that join another and saved results are free', async () => {
 test('the limit is exact for simultaneous jobs, and a refused job still uses it', async () => {
   const cloud = hosts();
   const jobs = Array.from({ length: 700 }, (_, i) =>
-    cloud.host.admit(input(String(i)), 1),
+    cloud.host.admit(input(String(i), { patience: 0 }), 1),
   );
   assert.equal(await drain(cloud), 32);
   const count = { rendered: 0, full: 0, limited: 0 };
@@ -350,4 +361,225 @@ test('a Worker and a host from either side of a deploy count a job once', async 
       Promise.reject(new Error('The object was reset'));
   await assert.rejects(ask('lost'), /reset/);
   assert.equal(renders, 1);
+});
+
+/** Fill every place on host 0: 16 of its own and 16 on the other host. */
+async function fill(cloud, more) {
+  const jobs = Array.from({ length: 32 }, (_, i) =>
+    cloud.host.admit(input('first ' + i, more), 1),
+  );
+  await settle();
+  assert.equal(cloud.open.length, 32);
+  return jobs;
+}
+const finish = async ({ open }, count = 1) => {
+  for (const job of open.splice(0, count)) job.finish();
+  await settle();
+};
+const started = ({ open }) => open.map(({ task }) => task.key);
+
+test('a burst waits in order for a place, and repeats join a waiting job', async () => {
+  const cloud = hosts();
+  const jobs = await fill(cloud);
+  const names = Array.from({ length: 68 }, (_, i) => String(i));
+  for (const key of [...names, ...names])
+    jobs.push(cloud.host.admit(input(key), 1));
+  await settle();
+  assert.equal(cloud.open.length, 32);
+  assert.deepEqual(cloud.used, { tokens: 100, jobs: 32 });
+  await finish(cloud, 3);
+  assert.deepEqual(started(cloud).slice(-3), ['0', '1', '2']);
+  assert.equal(await drain(cloud), 97);
+  for (const reply of await Promise.all(jobs)) assert.ok(reply.ok);
+  assert.deepEqual(cloud.used, { tokens: 100, jobs: 100 });
+  assert.equal(cloud.host.queuedCharacters, 0);
+});
+
+test('waiting ends on time, and a refused job uses the limit but no allowance', async () => {
+  const cloud = hosts();
+  const jobs = await fill(cloud);
+  for (const more of [{ patience: 20 }, { waited: patience }]) {
+    const reply = await cloud.host.admit(input('late', more), 1);
+    assert.equal(reply.status, 429);
+    assert.equal(reply.details.retryAfterSeconds, 10);
+  }
+  assert.deepEqual(cloud.used, { tokens: 34, jobs: 32 });
+  // A Worker from before the line has charged this job, and expects no wait.
+  const old = { patience: undefined };
+  assert.equal((await cloud.host.render(input('old', old), 1)).status, 429);
+  assert.equal(cloud.used.tokens, 34);
+  assert.equal(cloud.host.queuedCharacters, 32);
+  await drain(cloud);
+  await Promise.all(jobs);
+});
+
+test('a job over the limit leaves the line at once, without a place', async () => {
+  const cloud = hosts(33);
+  const jobs = await fill(cloud);
+  const waits = cloud.host.admit(input('last'), 1);
+  const refused = [1, 2].map(() => cloud.host.admit(input('over'), 1));
+  for (const reply of await Promise.all(refused)) {
+    assert.equal(reply.status, 429);
+    assert.match(reply.message, /Wait a minute/);
+  }
+  assert.deepEqual(cloud.used, { tokens: 34, jobs: 32 });
+  assert.equal(cloud.host.waiting.size, 1);
+  assert.equal(await drain(cloud), 33);
+  for (const reply of await Promise.all([...jobs, waits])) assert.ok(reply.ok);
+});
+
+test('no member or organization can fill the line or hold up another', async () => {
+  const cloud = hosts();
+  const jobs = await fill(cloud);
+  const ask = (key, more) => cloud.host.admit(input(key, more), 1);
+  for (let i = 0; i < 96; i++) jobs.push(ask(String(i)));
+  assert.equal((await ask('over')).status, 429);
+  for (let i = 0; i < 64; i++) jobs.push(ask('two ' + i, { member: 'two' }));
+  assert.equal((await ask('full', { member: 'three' })).status, 429);
+  jobs.push(ask('other', { orgId: 'other' }));
+  await settle();
+  await finish(cloud, 3);
+  // The idle organization, then the idle member, then the two in turn.
+  assert.deepEqual(started(cloud).slice(-3), ['other', 'two 0', 'two 1']);
+  await drain(cloud);
+  for (const reply of await Promise.all(jobs)) assert.ok(reply.ok);
+});
+
+test('waiting models stay within the memory limit of running ones', async () => {
+  const cloud = hosts();
+  const million = 1_000_000;
+  const jobs = await fill(cloud, { characters: 300_000 });
+  const ask = (key, orgId, member) =>
+    cloud.host.admit(input(key, { orgId, member, characters: million }), 1);
+  jobs.push(ask('a0', 'a', 'one'));
+  assert.equal((await ask('a1', 'a', 'one')).status, 429);
+  jobs.push(ask('a2', 'a', 'two'));
+  assert.equal((await ask('a3', 'a', 'three')).status, 429);
+  // The line has room for another model, but the host's memory does not.
+  assert.equal((await ask('b', 'b', 'one')).status, 429);
+  assert.equal(cloud.host.queuedCharacters, 11.6 * million);
+  await drain(cloud);
+  for (const reply of await Promise.all(jobs)) assert.ok(reply.ok);
+  assert.equal(cloud.host.queuedCharacters, 0);
+});
+
+test('a waiting job makes way for one that has a place', async () => {
+  const cloud = hosts();
+  const million = 1_000_000;
+  const { host } = cloud;
+  // Jobs from the other host take 24 places here and the next one waits.
+  const jobs = Array.from({ length: 24 }, (_, i) =>
+    host.render(input(String(i), { characters: 400_000 })),
+  );
+  const waits = host.render(input('waits', { characters: million }));
+  await settle();
+  jobs.push(host.render(input('main accepts', { characters: 2 * million }), 1));
+  assert.equal((await waits).status, 429);
+  await drain(cloud);
+  for (const reply of await Promise.all(jobs)) assert.ok(reply.ok);
+  assert.equal(host.queuedCharacters, 0);
+});
+
+test('callers that left cost at most one job each, and a repeat costs nothing', async () => {
+  const cloud = hosts();
+  void (await fill(cloud));
+  // Nobody listens to these. The same agents then ask again.
+  for (let i = 0; i < 68; i++) void cloud.host.admit(input(String(i)), 1);
+  const again = Array.from({ length: 68 }, (_, i) =>
+    cloud.host.admit(input(String(i)), 1),
+  );
+  assert.equal(await drain(cloud), 100);
+  for (const reply of await Promise.all(again)) assert.ok(reply.ok);
+  assert.deepEqual(cloud.used, { tokens: 100, jobs: 100 });
+});
+
+test('a job waits on a full second host, and a reset there frees its place', async () => {
+  const cloud = hosts();
+  const other = cloud.env.RENDER.getByName('render-1');
+  const jobs = Array.from({ length: 24 }, (_, i) =>
+    other.render(input('other ' + i, { orgId: 'other' })),
+  );
+  for (let i = 0; i < 40; i++) jobs.push(cloud.host.admit(input(String(i)), 1));
+  await settle();
+  assert.equal(cloud.open.length, 40);
+  assert.equal(await drain(cloud), 64);
+  for (const reply of await Promise.all(jobs)) assert.ok(reply.ok);
+  // The first 24 came from a host that had already charged them.
+  assert.deepEqual(cloud.used, { tokens: 40, jobs: 64 });
+
+  const { render } = other;
+  other.render = () => Promise.reject(new Error('reset because of a deploy'));
+  const again = Array.from({ length: 40 }, (_, i) =>
+    cloud.host.admit(input('again ' + i), 1),
+  );
+  await drain(cloud);
+  other.render = render;
+  const lost = (await Promise.all(again)).filter((reply) => !reply.ok);
+  assert.ok(lost.length > 0 && lost.length < 40);
+  assert.equal(cloud.host.inflight.size, 0);
+  assert.equal(cloud.host.forwarded, 0);
+  assert.equal(cloud.used.jobs, 64 + 40 - lost.length);
+});
+
+test('a finished estimate lookup also makes room', async () => {
+  const cloud = hosts();
+  let answer;
+  cloud.host.ask = () => new Promise((resolve) => (answer = resolve));
+  const lookup = cloud.host.reuse('org', { model: 'kept', task: {} });
+  await settle();
+  const jobs = Array.from({ length: 32 }, (_, i) =>
+    cloud.host.admit(input(String(i)), 1),
+  );
+  await settle();
+  assert.equal(cloud.open.length, 31);
+  answer({ source: 'cloud' });
+  await lookup;
+  await settle();
+  assert.equal(cloud.open.length, 32);
+  await drain(cloud);
+  await Promise.all(jobs);
+});
+
+test('agents hear a short retry time for a full queue, and a minute at the limit', async () => {
+  const { env } = rooms();
+  const cloud = hosts(1);
+  const { DIRECTORY, PROJECTS } = env;
+  Object.assign(env, cloud.env, { DIRECTORY, PROJECTS });
+  const project = createProject('Queue', 'job');
+  await env.PROJECTS.getByName('queue:job').initialize(project);
+  const ask = async () => {
+    const message = {
+      jsonrpc: '2.0',
+      id: 1,
+      method: 'tools/call',
+      params: {
+        name: 'estimate',
+        arguments: { projectId: 'job', name: 'pieces', compute: 'cloud' },
+      },
+    };
+    const reply = await mcp(
+      env,
+      { ...agent, orgId: 'queue' },
+      new Request('http://bluewing/mcp', {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          accept: 'application/json, text/event-stream',
+        },
+        body: JSON.stringify(message),
+      }),
+      { waitUntil() {} },
+    );
+    const text = (await reply.text()).replace(/^[^]*?data: (?={)/, '');
+    return JSON.parse(JSON.parse(text).result.content[0].text);
+  };
+  for (const name of ['render-0', 'render-1'])
+    env.RENDER.getByName(name).queuedCharacters = 12_000_000;
+  const full = await ask();
+  assert.equal(full.status, 429, JSON.stringify(full));
+  assert.equal(full.retryAfterSeconds, 10);
+  // The refusal used the only job allowed this minute, as it always has.
+  const limited = await ask();
+  assert.equal(limited.status, 429);
+  assert.equal(limited.retryAfterSeconds, 60);
 });
