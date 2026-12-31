@@ -1,10 +1,8 @@
 import { apiVersion, type Edit } from '../../src/cloud/protocol';
-import { createProject } from '../../src/core/geometry';
 import {
   accountApi,
   authenticate,
   checkProject,
-  library,
   limit,
   login,
   sameSite,
@@ -12,6 +10,7 @@ import {
 } from './access';
 import { assetApi } from './assets';
 import { imageApi } from './chat';
+import { createProject } from './create';
 import { callback, identityApi } from './identity';
 import { copyProject, importProject, storageReport } from './transfers';
 import {
@@ -23,7 +22,6 @@ import {
   Problem,
   requireThat,
   requireWrite,
-  str,
   type Actor,
 } from './common';
 import { room, workspace, type Env } from './env';
@@ -67,40 +65,7 @@ function projectReply(request: Request, sync: object, edit?: object) {
 async function create(env: Env, actor: Actor, request: Request) {
   requireWrite(actor);
   const input = await body(request, 2048);
-  const projectId = id(input.id);
-  requireThat(
-    /^[a-f0-9-]{36}$/.test(projectId),
-    400,
-    'Create a project with a new UUID',
-  );
-  const name = str(input.name, 'project name', 250);
-  const project = createProject(
-    name,
-    projectId,
-    (await library(env, actor)).standardSizes,
-  );
-  const inserted = await env.DIRECTORY.prepare(
-    'INSERT OR IGNORE INTO projects(id,org_id,name,creator) VALUES(?,?,?,?)',
-  )
-    .bind(projectId, actor.orgId, name, actor.id)
-    .run();
-  if (!inserted.meta.changes) {
-    const existing = await env.DIRECTORY.prepare(
-      'SELECT id FROM projects WHERE id=? AND org_id=? AND creator=? AND name=? AND revision>=0 AND copied_from IS NULL AND ready IN (0,1)',
-    )
-      .bind(projectId, actor.orgId, actor.id, name)
-      .first();
-    requireThat(existing, 409, 'This project ID is in use');
-  }
-  const snapshot = unwrap(
-    await room(env, actor, projectId).initialize(project),
-  );
-  await env.DIRECTORY.prepare(
-    'UPDATE projects SET ready=1 WHERE id=? AND org_id=? AND ready=0',
-  )
-    .bind(projectId, actor.orgId)
-    .run();
-  return json(snapshot, 201);
+  return json(await createProject(env, actor, input.id, input.name), 201);
 }
 async function api(request: Request, env: Env, url: URL) {
   const path = url.pathname;

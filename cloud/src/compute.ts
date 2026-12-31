@@ -256,8 +256,9 @@ export async function tryUpdate(
     .catch(() => null);
   if (reply && valid(reply.bytes, update.task)) return reply;
 }
-/** Ask only a running renderer that still has this calculation. Every other
- * outcome returns nothing, and the caller sends the project as usual. */
+/** Ask only a running renderer that has this project or an earlier state of it.
+ * A miss is never charged and returns nothing, so the caller sends the project
+ * as usual. Other failures can follow the charge, so they are final. */
 export async function tryReference(
   env: Env,
   actor: Actor,
@@ -265,8 +266,12 @@ export async function tryReference(
 ) {
   if (actor.noCloudJobs !== 0) return;
   const { host } = await preferred(env, actor.orgId);
-  const reply = await host.reuse(actor.orgId, job).catch(() => undefined);
-  return reply?.ok ? reply.value : undefined;
+  // The recursive RPC type drops a failure with unknown details.
+  const reply = (await host.reuse(
+    actor.orgId,
+    job,
+  )) as unknown as Outcome<Computed>;
+  if (reply.ok || ![404, 500, 503].includes(reply.status)) return unwrap(reply);
 }
 /** Calculate from a project that stays on the project server. A device that
  * already has the exact revision goes first. Nothing is returned if the server
@@ -558,9 +563,12 @@ export class RenderHost extends DurableObject<Env> {
     orgId,
     waited = 0,
   }: RenderInput): Promise<Computed> {
-    const [size, assetKey] = await Promise.all([
+    const [size, assetKey, scope] = await Promise.all([
       source ? this.sizeOf(source) : 0,
       source ? hash(source) : 'model',
+      // Two hosts serve every organization. The renderer uses this to keep
+      // their PDFs in separate threads.
+      hash(orgId),
       reserve(this.env, orgId),
     ]);
     requireThat(size !== undefined, 404, 'PDF no longer available');
@@ -663,7 +671,9 @@ export class RenderHost extends DurableObject<Env> {
       });
       socket.binaryType = 'arraybuffer';
       socket.accept();
-      socket.send(JSON.stringify({ key: assetKey, size, task, indexed: true }));
+      socket.send(
+        JSON.stringify({ key: assetKey, size, task, indexed: true, scope }),
+      );
     });
     requireThat(valid(bytes, task), 502, 'Renderer returned invalid output');
     if (cacheable(task)) {
@@ -734,7 +744,10 @@ export class RenderHost extends DurableObject<Env> {
     }
     throw new Problem(503, 'The project server is starting. Retry shortly.');
   }
-  private async ask(orgId: string, { task, model, large }: ModelReference) {
+  private async ask(
+    orgId: string,
+    { task, model, from, large }: ModelReference,
+  ) {
     const container = this.ctx.container;
     const local = this.env.LOCAL_RENDERER;
     requireThat(
@@ -742,17 +755,25 @@ export class RenderHost extends DurableObject<Env> {
       large ? 404 : 503,
       'Renderer is not running',
     );
-    const request = {
-      method: 'POST',
-      body: JSON.stringify({ ...task, model }),
-      // A hit takes milliseconds, or up to about two seconds behind another
-      // calculation. Giving up sooner repeats work on a busy renderer.
-      // A large project always calculates here, however long that takes.
-      signal: AbortSignal.timeout(large ? 60_000 : 2000),
-    };
+    // This runs the calculation. Giving up sooner would repeat it on a busy
+    // renderer. An older Worker names only finished ones.
+    const signal = AbortSignal.timeout(large || from ? 60_000 : 2000);
+    const body = JSON.stringify({ ...task, model, from });
     await this.start();
     if (large) await this.meter(orgId);
-    const response = await this.send('/model', request);
+    const response = await this.send('/model', {
+      method: 'POST',
+      body,
+      signal,
+    }).catch((error: unknown) => {
+      // It may still be calculating. Do not add the whole project to that.
+      requireThat(
+        !from || !signal.aborted,
+        429,
+        'Renderer is busy. Retry shortly.',
+      );
+      throw error;
+    });
     const bytes = await response.arrayBuffer();
     requireThat(
       response.status !== 422,
@@ -766,7 +787,12 @@ export class RenderHost extends DurableObject<Env> {
       404,
       'Calculation is not available',
     );
-    if (!large) await this.meter(orgId);
+    if (!large)
+      await this.meter(orgId).catch((error: unknown) => {
+        // It may have been counted, so this cannot look like a miss.
+        if (error instanceof Problem) throw error;
+        throw new Problem(502, 'Could not count this job. Retry shortly.');
+      });
     return { source: 'cloud' as const, bytes };
   }
   private async meter(orgId: string) {
@@ -782,7 +808,12 @@ export class RenderHost extends DurableObject<Env> {
       const key = job.model + JSON.stringify(job.task);
       const prior = this.inflight.get(key);
       if (prior) return prior;
-      notBusy(this.inflight.size < 16);
+      // Past this, a project goes the usual way, which can use the spare host.
+      requireThat(
+        this.inflight.size < 16,
+        job.large ? 429 : 503,
+        'Renderer is busy',
+      );
       const result = this.ask(orgId, job).finally(() => {
         this.inflight.delete(key);
         this.advance();
