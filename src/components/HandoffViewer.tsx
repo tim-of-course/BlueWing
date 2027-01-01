@@ -1,4 +1,5 @@
-import { createSignal, onCleanup, onSettled } from 'solid-js';
+import { createSignal, onCleanup, onSettled, Show } from 'solid-js';
+import { writeOutput } from '../app/files';
 import type { HandoffDocument } from '../app/handoff';
 import './handoff-viewer.css';
 
@@ -34,6 +35,20 @@ export default function HandoffViewer(props: {
       <div class="handoff-toolbar">
         <h2 id="handoff-title">{props.document.name}</h2>
         <span role="status">{props.document.status}</span>
+        <Show when={props.document.download}>
+          {(file) => (
+            <button
+              type="button"
+              title="Save a copy to print or send"
+              onClick={() => {
+                const { name, html } = file();
+                void writeOutput(false, name, new TextEncoder().encode(html));
+              }}
+            >
+              Download
+            </button>
+          )}
+        </Show>
         <button
           type="button"
           ref={closeButton}

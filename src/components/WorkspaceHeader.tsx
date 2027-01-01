@@ -1,7 +1,10 @@
-import { For, Show, untrack } from 'solid-js';
+import { createSignal, For, Show, untrack } from 'solid-js';
 import type { JSX } from '@solidjs/web';
 import type { WorkspaceController } from '../app/contracts';
 import type { WorkspaceViewSnapshot } from '../app/wingman-types';
+import StoredHandoffs from '../cloud/StoredHandoffs';
+import type { CloudStorage } from '../cloud/storage';
+import type { Takeoff } from '../core/types';
 import ActionMenu from './ActionMenu';
 import TakeoffControls from './TakeoffControls';
 import Icon from './WorkspaceIcon';
@@ -125,6 +128,8 @@ interface HeaderProps {
   onUpdate(opener: HTMLButtonElement): void;
   handoffLoading: boolean;
   onHandoff(): void;
+  cloud: CloudStorage | undefined;
+  onStoredHandoff(takeoff: Takeoff): void;
   onRecipes(): void;
   onConstruction(): void;
   onReview(): void;
@@ -137,6 +142,7 @@ interface HeaderProps {
 export default function WorkspaceHeader(props: HeaderProps) {
   const c = untrack(() => props.controller);
   let projectButton!: HTMLButtonElement;
+  const [menuOpen, setMenuOpen] = createSignal(false);
   const locked = () => c.busy() || props.hasDraft;
   return (
     <header class="workspace-header" inert={props.blocked}>
@@ -144,6 +150,7 @@ export default function WorkspaceHeader(props: HeaderProps) {
         class="project-menu"
         label={props.reviewing ? 'More' : 'Project menu'}
         title={c.project()?.name ?? 'Project menu'}
+        onOpenChange={setMenuOpen}
         triggerRef={(button) => {
           projectButton = button;
         }}
@@ -260,6 +267,17 @@ export default function WorkspaceHeader(props: HeaderProps) {
           </button>
           <hr />
         </Show>
+        <Show when={props.cloud && c.project()?.id} keyed>
+          <StoredHandoffs
+            open={menuOpen()}
+            takeoffs={Object.values(c.project()?.takeoffs ?? {})}
+            disabled={props.handoffLoading}
+            load={() => props.cloud?.handoffs() ?? Promise.resolve([])}
+            onOpen={(takeoff) => {
+              props.onStoredHandoff(takeoff);
+            }}
+          />
+        </Show>
         <button
           type="button"
           disabled={props.handoffLoading}
@@ -270,7 +288,9 @@ export default function WorkspaceHeader(props: HeaderProps) {
           <Icon name="handoff" />
           {props.handoffLoading
             ? 'Opening handoff document…'
-            : 'Open handoff document'}
+            : props.cloud
+              ? 'Open handoff from a file'
+              : 'Open handoff document'}
         </button>
         <Show when={!props.cloudMenu}>
           <button

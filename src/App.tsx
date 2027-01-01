@@ -355,6 +355,16 @@ export default function App(props: {
       setError(cause instanceof Error ? cause.message : String(cause)),
     );
   };
+  const openHandoff = (load: () => Promise<HandoffDocument | null>) => {
+    setHandoffLoading(true);
+    run(async () => {
+      try {
+        setHandoff(await load());
+      } finally {
+        setHandoffLoading(false);
+      }
+    });
+  };
   const hasDraft = createMemo(
     () =>
       notesDraft() ||
@@ -817,14 +827,27 @@ export default function App(props: {
         }}
         handoffLoading={handoffLoading()}
         onHandoff={() => {
-          setHandoffLoading(true);
-          run(async () => {
-            try {
-              const file = await chooseHandoff(controller.native);
-              if (file) setHandoff(prepareHandoff(file.name, file.html));
-            } finally {
-              setHandoffLoading(false);
-            }
+          openHandoff(async () => {
+            const file = await chooseHandoff(controller.native);
+            return file && prepareHandoff(file.name, file.html);
+          });
+        }}
+        cloud={props.application?.cloud}
+        onStoredHandoff={({ id, name }) => {
+          const project = controller.project();
+          const cloud = props.application?.cloud;
+          if (!project || !cloud) return;
+          openHandoff(async () => {
+            const html = await cloud.readHandoff(id);
+            // Another project may have been opened while this one loaded.
+            if (controller.project()?.id !== project.id) return null;
+            return {
+              ...prepareHandoff(name + ' handoff', html),
+              download: {
+                name: `${project.name} ${name} handoff.html`,
+                html,
+              },
+            };
           });
         }}
         onRecipes={() => setRecipeOpen(true)}

@@ -209,7 +209,7 @@ function StorageDetails(props: {
           <>
             <small>
               Original PDFs {formatBytes(data.totals.originals)} · Wingman
-              attachments {formatBytes(data.totals.attachments)}
+              attachments and handoffs {formatBytes(data.totals.attachments)}
               <br />
               Pending PDF uploads {formatBytes(data.totals.uploading)} ·
               Unfinished imports {formatBytes(data.totals.importing)}

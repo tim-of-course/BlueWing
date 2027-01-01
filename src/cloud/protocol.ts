@@ -117,6 +117,14 @@ export interface SkillInfo {
 export interface Skill extends SkillInfo {
   content: string;
 }
+/** The handoff document stored for one takeoff. */
+export interface HandoffInfo {
+  takeoffId: string;
+  draft: boolean;
+  /** Milliseconds. */
+  updated: number;
+}
+export const handoffLimit = 25 * 1024 * 1024;
 export type JobSource = 'web' | 'helper' | 'team' | 'cloud' | 'cache' | 'local';
 export type Usage = Record<JobSource, number> & { day: string };
 export interface ComputeReport extends Usage {

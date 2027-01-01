@@ -129,6 +129,16 @@
 .action-panel > label {
   cursor: pointer;
 }
+.action-panel > button small {
+  display: block;
+  margin-top: 2px;
+  color: #a4bad5;
+}
+.action-panel > p {
+  margin: 0;
+  padding: 8px 11px;
+  color: #a4bad5;
+}
 .action-panel > label:hover,
 .action-panel > button:not(:disabled):hover {
   background: #2a3c53;

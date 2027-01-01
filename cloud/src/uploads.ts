@@ -26,9 +26,9 @@ export const commandList = z
 
 /** Files are too large for an MCP message, and should not pass through a model.
  * An agent runs the uploader where the files are, with a link that lasts an
- * hour. It can add PDFs and hold edit commands for one project, or import new
- * projects when none is named. It cannot read or edit anything, and ends with
- * the connection that made it. */
+ * hour. It can add PDFs, hold edit commands and store handoff documents for one
+ * project, or import new projects when none is named. It cannot read or edit
+ * anything, and ends with the connection that made it. */
 export async function issueUpload(
   env: Env,
   actor: Actor,
@@ -69,6 +69,8 @@ export async function issueUpload(
       ? {
           edits:
             'For edit commands, pass a .json file with the commands array. Nothing changes yet. Use the returned commandsId in place of commands in estimate preview, project_edit or work_edit.',
+          handoff:
+            'For a handoff document, pass one .html file and --takeoff with its takeoffId, such as --takeoff main. It replaces the one stored for that takeoff.',
         }
       : {}),
     withoutTerminal: projectId
@@ -88,7 +90,8 @@ export function allowsUpload(
   return (
     action.startsWith('assets/') ||
     (actor.projectId
-      ? ['sheets', 'commands'].includes(action)
+      ? ['sheets', 'commands'].includes(action) ||
+        action.startsWith('handoffs/')
       : path.startsWith('/api/imports/'))
   );
 }

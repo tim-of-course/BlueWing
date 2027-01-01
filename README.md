@@ -90,6 +90,12 @@ into the project. It works with no project open. The viewer allows embedded
 scripts, styles, and images in an isolated frame; external resources and native
 access are unavailable. Close the viewer to return to the workspace.
 
+A hosted project also stores one handoff document for each takeoff. An agent
+uploads it with a `plan_upload` link, and a new upload replaces the last one.
+Anyone who can open the project finds it in the project menu with its status and
+can download a copy. Scripts in a document do not run on the hosted site. **Open handoff from a file** still opens one from the
+computer.
+
 Agents write the document. The [takeoff guide](src/app/takeoff-guide.ts) gives
 them a default format and a starter page, which a company skill can change. Its
 readers can show no screenshots, the ones marked necessary for review, or all of

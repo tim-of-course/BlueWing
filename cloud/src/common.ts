@@ -197,6 +197,9 @@ export function failure(error: unknown): Response {
     500,
   );
 }
+export function handoffPrefix(orgId: string, projectId: string) {
+  return `orgs/${orgId}/projects/${projectId}/handoffs/`;
+}
 export function objectKey(orgId: string, projectId: string, assetId: string) {
   return `orgs/${orgId}/projects/${projectId}/sources/${assetId}.pdf`;
 }

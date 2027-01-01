@@ -29,6 +29,7 @@ import { unwrap } from './ledger';
 import { skillApi } from './skills';
 import { terminalApi, pairingApi } from './terminal';
 import { emptyTrash, recoverProject, trashProject } from './trash';
+import { handoffApi } from './handoffs';
 import { addSheets, allowsUpload, checkPaused, holdCommands } from './uploads';
 import { provider } from './oauth';
 export { ProjectRoom, WorkRoom } from './rooms';
@@ -157,6 +158,10 @@ async function api(request: Request, env: Env, url: URL) {
     requireThat(actor.upload, 403, 'Use an upload link.');
     return json(await holdCommands(env, actor, projectId, request));
   }
+  if (action === 'handoffs')
+    return handoffApi(env, actor, projectId, undefined, request);
+  if (action.startsWith('handoffs/'))
+    return handoffApi(env, actor, projectId, id(action.slice(9)), request);
   if (actor.upload && actor.projectId && action.endsWith('/start'))
     await checkPaused(env, actor, projectId);
   const object = room(env, actor, projectId);

@@ -4,13 +4,16 @@ import { createHash } from 'node:crypto';
 import { closeSync, openSync, readFileSync, readSync, statSync } from 'node:fs';
 import { basename, resolve } from 'node:path';
 import process from 'node:process';
+import { parseArgs } from 'node:util';
 import { gunzipSync } from 'node:zlib';
 import {
   createPdfRuntime,
   type PdfRuntimeModule,
 } from '@embedpdf/engine-runtime';
 import wasm from '@embedpdf/engine-runtime-wasm32/wasm-inline';
+import { handoffDraft } from '../../src/app/handoff';
 import { api, connectApi, retry } from '../../src/cloud/api';
+import { handoffLimit } from '../../src/cloud/protocol';
 import { uploadSource } from '../../src/cloud/upload';
 import { customFile } from '../../src/pdf/file-access';
 import { PdfiumDocument } from '../../src/pdf/pdfium-document';
@@ -137,6 +140,32 @@ async function holdCommands(path: string, projectId: string) {
   };
 }
 
+/** Store the handoff document of one takeoff, in place of its last one. */
+async function storeHandoff(path: string, projectId: string, takeoff: string) {
+  const data = readFileSync(path);
+  if (data.length > handoffLimit)
+    throw new Error(
+      'Handoff documents can be up to 25 MB. Crop or compress the screenshots.',
+    );
+  const draft = handoffDraft(
+    /<script\b[^>]*\bid=["']bluewing-handoff["'][^>]*>([^<]*)<\/script>/i.exec(
+      data.toString(),
+    )?.[1],
+  );
+  if (draft === undefined)
+    throw new Error(
+      'This page does not say whether it is a draft. Start from the page in the handoff section of skill_read.',
+    );
+  const { takeoffId } = await retry(() =>
+    api<{ takeoffId: string }>(
+      `projects/${projectId}/handoffs/${encodeURIComponent(takeoff)}?draft=${String(draft)}`,
+      'PUT',
+      data,
+    ),
+  );
+  return { projectId, takeoffId, status: draft ? 'Draft' : 'Complete' };
+}
+
 async function addProject(path: string) {
   const { DatabaseSync } = await import('node:sqlite').catch(() => {
     throw new Error('Importing a .bluewing file needs Node.js 22.13 or later.');
@@ -169,7 +198,11 @@ async function addProject(path: string) {
 }
 
 async function main() {
-  const [link = '', ...files] = process.argv.slice(2);
+  const { values, positionals } = parseArgs({
+    allowPositionals: true,
+    options: { takeoff: { type: 'string' } },
+  });
+  const [link = '', ...files] = positionals;
   const url = URL.canParse(link) ? new URL(link) : undefined;
   const [, projectId, token] =
     /^\/upload\/(?:([a-f0-9-]{36})\/)?(bwu_[\w-]{43})$/.exec(
@@ -185,9 +218,9 @@ async function main() {
     )
   )
     throw new Error(
-      'Usage: node bluewing-upload.mjs <link from plan_upload or project_import> <files>',
+      'Usage: node bluewing-upload.mjs <link from plan_upload or project_import> <files> [--takeoff <takeoffId>]',
     );
-  const kinds = projectId ? ['.pdf', '.json'] : ['.bluewing'];
+  const kinds = projectId ? ['.pdf', '.json', '.html'] : ['.bluewing'];
   // Check every name first, so a typing mistake uploads nothing.
   for (const path of files)
     if (
@@ -195,6 +228,13 @@ async function main() {
       !statSync(path, { throwIfNoEntry: false })?.isFile()
     )
       throw new Error(`Not a ${kinds.join(' or ')} file: ${path}`);
+  const { takeoff = '' } = values;
+  const handoffs = files.filter((path) => path.toLowerCase().endsWith('.html'));
+  // Never guess. A change order would replace the document of Main.
+  if (handoffs.length && (!takeoff || handoffs.length > 1))
+    throw new Error(
+      'Pass one handoff document at a time, with --takeoff and its takeoffId.',
+    );
   connectApi(url.origin, token);
   const added = [];
   const failed = [];
@@ -206,7 +246,9 @@ async function main() {
           ? await addProject(file)
           : file.toLowerCase().endsWith('.json')
             ? await holdCommands(file, projectId)
-            : await addPlan(file, projectId, token)),
+            : file === handoffs[0]
+              ? await storeHandoff(file, projectId, takeoff)
+              : await addPlan(file, projectId, token)),
       });
     } catch (error) {
       failed.push({
