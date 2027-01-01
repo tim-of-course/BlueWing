@@ -36,6 +36,7 @@ import type { DeviceRequest, ReuseRequest } from './jobs';
 import type {
   Directory,
   EditResult,
+  HandoffInfo,
   LiveNotice,
   ProjectSync,
 } from './protocol';
@@ -626,6 +627,13 @@ export class CloudStorage implements ProjectStorage {
       this.reconnect();
       if (probe) this.refresh();
     };
+  }
+  handoffs() {
+    return api<HandoffInfo[]>(this.path() + '/handoffs');
+  }
+  async readHandoff(takeoffId: string) {
+    const query = new URLSearchParams({ takeoffId }).toString();
+    return (await request(this.path() + '/handoffs?' + query)).text();
   }
   private path() {
     if (!this.projectId) throw new Error('No cloud project is open');

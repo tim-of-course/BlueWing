@@ -66,7 +66,7 @@ Record job facts as you find them, with the sheet and detail where each was foun
 
 ## Handoff documents
 
-Write a handoff document when you did a meaningful part of the takeoff: one standalone HTML file per takeoff, named <project>-<takeoffId>-handoff with an .html extension. Save it where your own instructions say, or ask. Bluewing can open it and show whether it is a draft. It does not store the document or link it to the project. A company skill can add to this format or change it.
+Write a handoff document when you did a meaningful part of the takeoff: one standalone HTML file per takeoff, named <project>-<takeoffId>-handoff with an .html extension. Save it where your own instructions say, or ask. A project online also stores it, so that everyone on the job can open it from the project menu: get a link with plan_upload, then pass the file with --takeoff and the takeoffId. Each upload replaces the one stored for that takeoff, so upload it again whenever you change it. Bluewing shows people whether it is a draft. A company skill can add to this format or change it.
 
 Start from this page. Keep its head, status line and screenshot choices as they are:
 

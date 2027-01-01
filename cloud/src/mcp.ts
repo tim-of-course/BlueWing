@@ -683,7 +683,7 @@ function createServer(
     );
     tool(
       'plan_upload',
-      'Add PDF plans to a project, or send a long list of edit commands from a .json file. Returns a private one-hour link and the command to run on the computer that has the files. Each PDF page becomes a sheet after the current ones. If an upload stops, run the same command again: nothing is added twice. A new link, or a moved, renamed or changed file, adds its pages again, so check project_read first. Read the new sheets with project_read. A .json file changes nothing until you pass its commandsId to an edit.',
+      'Add PDF plans to a project, send a long list of edit commands from a .json file, or store the handoff document of a takeoff from an .html file. Returns a private one-hour link and the command to run on the computer that has the files. Each PDF page becomes a sheet after the current ones. If an upload stops, run the same command again: nothing is added twice. A new link, or a moved, renamed or changed file, adds its pages again, so check project_read first. Read the new sheets with project_read. A .json file changes nothing until you pass its commandsId to an edit.',
       project,
       async (args) =>
         result(await issueUpload(env, actor, origin, id(args.projectId))),

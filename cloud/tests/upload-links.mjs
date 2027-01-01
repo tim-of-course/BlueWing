@@ -1,6 +1,6 @@
 // An agent connected once creates a project, uploads its plans, edits from a
-// file and imports a desktop file, all with the downloaded uploader and no
-// browser.
+// file, stores a handoff document and imports a desktop file, all with the
+// downloaded uploader and no browser.
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import {
@@ -46,12 +46,17 @@ const open = async (body, endpoint) => {
 };
 const script = join(root, 'bluewing-upload.mjs');
 /** Run the command a tool returned, on files in this folder. */
-const upload = (issued, files, fail = false) =>
+const upload = (issued, files, fail = false, takeoff) =>
   new Promise((done, reject) => {
     const [, , link] = issued.run.split(' ');
     execFile(
       process.execPath,
-      [script, link, ...files.map((file) => join(root, file))],
+      [
+        script,
+        link,
+        ...files.map((file) => join(root, file)),
+        ...(takeoff ? ['--takeoff', takeoff] : []),
+      ],
       { windowsHide: true, timeout: 60000 },
       (error, stdout, stderr) => {
         try {
@@ -253,6 +258,40 @@ try {
       /either commands or commandsId/,
     );
 
+  // A handoff document belongs to one takeoff and replaces its last version.
+  const handoff = (draft, text) =>
+    `<script type="application/json" id="bluewing-handoff">{"draft": ${draft}}</script><p>${text}</p>`;
+  const { takeoffId } = batchEdit;
+  const file = base + '/handoffs?takeoffId=' + takeoffId;
+  assert.deepEqual(await qa.api(base + '/handoffs'), []);
+  for (const [draft, state] of [
+    [true, 'Draft'],
+    [false, 'Complete'],
+  ]) {
+    const text = handoff(draft, 'Café 10′-0″ ' + state);
+    writeFileSync(join(root, 'handoff.html'), text);
+    const stored = await upload(plans, ['handoff.html'], false, takeoffId);
+    assert.equal(stored.added[0].status, state);
+    const reply = await qa.request(file);
+    assert.match(reply.headers.get('content-disposition'), /^attachment/);
+    assert.equal(await reply.text(), text);
+    const [listed, ...others] = await qa.api(base + '/handoffs');
+    assert.equal(others.length, 0);
+    assert.equal(listed.takeoffId, takeoffId);
+    assert.equal(listed.draft, draft);
+  }
+  assert.match(await upload(plans, ['handoff.html'], true), /--takeoff/);
+  const missing = await upload(plans, ['handoff.html'], true, 'gone');
+  assert.match(missing.failed[0].error, /Takeoff not found/);
+  writeFileSync(join(root, 'plain.html'), '<p>No status</p>');
+  const twice = handoff(true, '') + handoff(false, '');
+  writeFileSync(join(root, 'two.html'), twice);
+  for (const name of ['plain.html', 'two.html']) {
+    const unclear = await upload(plans, [name], true, takeoffId);
+    assert.match(unclear.failed[0].error, /draft/);
+  }
+  assert.equal(await status(token(plans), file), 403);
+
   // Pausing agents stops links that are already open.
   await qa.api(base + '/pause', 'POST', { paused: true });
   const refused = await upload(plans, ['C.pdf'], true);
@@ -344,7 +383,7 @@ try {
   assert.match(ended.failed[0].error, /\w/);
   assert.equal(await status(token(plans), base + '/sheets', 'POST', {}), 401);
   console.log(
-    'One connection created a project, uploaded plans, edited from a file, imported a desktop file, repeated safely and lost its upload links when revoked.',
+    'One connection created a project, uploaded plans, edited from a file, stored a handoff document, imported a desktop file, repeated safely and lost its upload links when revoked.',
   );
 } finally {
   for (const client of clients) await client.close().catch(() => {});

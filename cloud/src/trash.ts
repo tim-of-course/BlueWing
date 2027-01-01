@@ -1,5 +1,12 @@
 import type { TrashedProject } from '../../src/cloud/protocol';
-import { diagnostic, json, objectKey, requireThat, type Actor } from './common';
+import {
+  diagnostic,
+  handoffPrefix,
+  json,
+  objectKey,
+  requireThat,
+  type Actor,
+} from './common';
 import { room, type Env } from './env';
 import { directoryKey, pagesKey } from './pdf-index';
 
@@ -104,6 +111,7 @@ export async function emptyTrash(env: Env) {
 async function erase(env: Env, { id, orgId }: { id: string; orgId: string }) {
   await room(env, { orgId }, id).erase();
   await removeFiles(env, `orgs/${orgId}/projects/${id}/messages/`);
+  await removeFiles(env, handoffPrefix(orgId, id));
   const db = env.DIRECTORY;
   await db.batch([
     ...[

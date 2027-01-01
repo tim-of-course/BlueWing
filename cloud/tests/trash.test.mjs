@@ -149,6 +149,7 @@ test('a project is erased after 14 days, not before', async () => {
     project(id);
     pdf(id, 'plan');
     files.add(`orgs/org/projects/${id}/messages/m/note`);
+    files.add(`orgs/org/projects/${id}/handoffs/main.html`);
     db.exec(`INSERT INTO attachments(id,project_id,owner,bytes) VALUES('n${id}','${id}','m',3);
       INSERT INTO credentials(id,member_id,kind,label,project_id,expires) VALUES('k${id}','m','token','K','${id}',1);
       INSERT INTO credentials(id,member_id,kind,label,project_id,expires,parent_id) VALUES('c${id}','m','token','K','${id}',1,'k${id}');
@@ -163,7 +164,7 @@ test('a project is erased after 14 days, not before', async () => {
 
   assert.deepEqual(calls, ['erase org:due']);
   assert.equal(held('due'), 0);
-  for (const id of ['live', 'early']) assert.equal(held(id), 7);
+  for (const id of ['live', 'early']) assert.equal(held(id), 8);
   for (const table of [
     'assets',
     'attachments',
@@ -182,7 +183,7 @@ test('a project is erased after 14 days, not before', async () => {
   await recoverProject(env, owner, 'early');
   await emptyTrash(env);
   assert.equal(state('early').ready, 1);
-  assert.equal(held('early'), 7);
+  assert.equal(held('early'), 8);
   assert.deepEqual(calls, ['erase org:due']);
 });
 

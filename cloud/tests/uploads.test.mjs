@@ -98,12 +98,15 @@ test('a link reaches one project or its own imports, and dies with its connectio
   assert.ok(!allowed(imports, 'POST', 'sheets'));
   assert.ok(allowed(plans, 'POST', 'commands'));
   assert.ok(!allowed(imports, 'POST', 'commands'));
+  assert.ok(allowed(plans, 'PUT', 'handoffs'));
+  assert.ok(!allowed(imports, 'PUT', 'handoffs'));
   for (const actor of [plans, imports])
     for (const [method, action] of [
       ['GET', 'assets/a'],
       ['HEAD', 'assets/a'],
       ['GET', ''],
       ['GET', 'commands'],
+      ['GET', 'handoffs'],
       ['POST', 'edit'],
       ['POST', 'messages'],
     ])
