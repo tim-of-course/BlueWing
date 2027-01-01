@@ -7,7 +7,12 @@ import { agent, owner, rooms } from './rooms.mjs';
 import { authenticate, checkProject } from '../src/access.ts';
 import { room } from '../src/env.ts';
 import { unwrap } from '../src/ledger.ts';
-import { allowsUpload, issueUpload } from '../src/uploads.ts';
+import {
+  allowsUpload,
+  heldCommands,
+  holdCommands,
+  issueUpload,
+} from '../src/uploads.ts';
 import { projectLines, textStream } from '../../src/cloud/project-stream.ts';
 import { createProject } from '../../src/core/geometry.ts';
 
@@ -91,11 +96,14 @@ test('a link reaches one project or its own imports, and dies with its connectio
   assert.ok(allowed(plans, 'PUT', 'assets/a/1'));
   assert.ok(allowed(plans, 'POST', 'sheets'));
   assert.ok(!allowed(imports, 'POST', 'sheets'));
+  assert.ok(allowed(plans, 'POST', 'commands'));
+  assert.ok(!allowed(imports, 'POST', 'commands'));
   for (const actor of [plans, imports])
     for (const [method, action] of [
       ['GET', 'assets/a'],
       ['HEAD', 'assets/a'],
       ['GET', ''],
+      ['GET', 'commands'],
       ['POST', 'edit'],
       ['POST', 'messages'],
     ])
@@ -103,6 +111,76 @@ test('a link reaches one project or its own imports, and dies with its connectio
 
   db.query("DELETE FROM credentials WHERE id='lead'").run();
   await assert.rejects(authenticate(env, 'token', token));
+});
+
+test('held commands return unchanged to the same member and project only', async () => {
+  const files = new Map();
+  const env = {
+    FILES: {
+      put: async (key, text) => void files.set(key, text),
+      get: async (key) =>
+        files.has(key)
+          ? { json: async () => JSON.parse(files.get(key)) }
+          : null,
+    },
+  };
+  const hold = (commands, actor = agent) => {
+    const text = JSON.stringify({ commands });
+    return holdCommands(
+      env,
+      actor,
+      'job',
+      new Request(origin, {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          'content-length': String(text.length),
+        },
+        body: text,
+      }),
+    );
+  };
+  const commands = Array.from({ length: 300 }, (_, i) => ({
+    name: 'geometry.put',
+    payload: { id: 'g' + i, points: [{ x: i, y: 0.1 }] },
+  }));
+  const { commandsId, ...sent } = await hold(commands);
+  assert.deepEqual(sent, { commands: 300 });
+  assert.equal((await hold(commands)).commandsId, commandsId);
+  assert.ok([...files.keys()].every((key) => key.startsWith('derived/')));
+
+  const args = { projectId: 'job', commandsId };
+  assert.deepEqual(await heldCommands(env, agent, args), {
+    projectId: 'job',
+    commands,
+  });
+  for (const [actor, projectId] of [
+    [agent, 'other'],
+    [{ ...agent, id: 'peer' }, 'job'],
+    [{ ...agent, orgId: 'elsewhere' }, 'job'],
+  ])
+    await assert.rejects(
+      heldCommands(env, actor, { ...args, projectId }),
+      /no longer held/,
+    );
+
+  for (const bad of [
+    undefined,
+    [],
+    [{ payload: {} }],
+    [...commands, commands[0]],
+  ])
+    await assert.rejects(hold(bad), /1 to 300 commands/);
+  await assert.rejects(
+    heldCommands(env, agent, { ...args, commands }),
+    /either/,
+  );
+  await assert.rejects(
+    heldCommands(env, agent, { projectId: 'job' }),
+    /either/,
+  );
+  // Other estimates have no commands at all.
+  await heldCommands(env, agent, { projectId: 'job' }, false);
 });
 
 const page = (id, order = 0) => ({

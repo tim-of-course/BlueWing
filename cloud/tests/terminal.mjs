@@ -195,6 +195,7 @@ try {
   const tools = await run(worker('tools'));
   assert(
     tools.includes('work_edit') &&
+      !tools.includes('skill_edit') &&
       !tools.some((name) => name.startsWith('wingman_')),
   );
   await run(worker('call', 'wingman_read'), {}, true);
@@ -345,7 +346,28 @@ try {
   const { connection: helper } = await run(['worker', '--connection', liveId]);
   const listed = await run(['tools', '--connection', helper]);
   assert.ok(listed.includes('project_edit'));
-  for (const name of ['project_create', 'plan_upload', 'project_import']) {
+  const skill = 'terminal-' + uuid().slice(0, 8);
+  const written = await run(['call', 'skill_edit', '--connection', liveId], {
+    name: skill,
+    revision: 0,
+    description: 'Terminal check',
+    content: 'Use 5% waste.',
+  });
+  assert.equal(
+    (await run(['call', 'skill_read', '--connection', helper], { name: skill }))
+      .result.content,
+    'Use 5% waste.',
+  );
+  await qa.api(
+    `/api/skills/${skill}?revision=${written.result.revision}`,
+    'DELETE',
+  );
+  for (const name of [
+    'project_create',
+    'plan_upload',
+    'project_import',
+    'skill_edit',
+  ]) {
     assert.ok(!listed.includes(name));
     await run(['call', name, '--connection', helper], { name: 'Denied' }, true);
   }

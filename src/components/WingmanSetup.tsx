@@ -110,6 +110,7 @@ export default function WingmanSetup(props: {
     c.messaging.subscribe(() => setExternal(c.messaging.status().chatOnly)),
   );
   const viewer = cloud?.directory.user.role === 'viewer';
+  const owner = cloud?.directory.user.role === 'owner';
   const projects = cloud?.projects ?? untrack(c.recentProjects);
   const [path, setPath] = createSignal(projects[0]?.path ?? '');
   const [name, setName] = createSignal('');
@@ -353,6 +354,7 @@ export default function WingmanSetup(props: {
                 <TerminalSetup
                   projectId={projectId() ?? ''}
                   viewer={viewer}
+                  owner={owner}
                   external={external()}
                   onApproving={() => setBaseline(props.lastReply() ?? 0)}
                   onApprove={() => setTerminalReady(true)}
@@ -418,9 +420,10 @@ export default function WingmanSetup(props: {
                     ) : (
                       <>
                         <b>Edit live projects</b> also lets it create projects,
-                        upload plans and import .bluewing files. Choose{' '}
-                        <b>Propose changes</b> for replies and private drafts
-                        only.
+                        upload plans and import .bluewing files
+                        {owner && ', and change your organization’s skills'}.
+                        Choose <b>Propose changes</b> for replies and private
+                        drafts only.
                       </>
                     )}{' '}
                     Review and <b>Allow</b>.
@@ -467,6 +470,7 @@ export default function WingmanSetup(props: {
 function TerminalSetup(props: {
   projectId: string;
   viewer: boolean;
+  owner: boolean;
   external: boolean;
   onApproving(): void;
   onApprove(): void;
@@ -677,6 +681,8 @@ Keep it running while I approve in Bluewing. ${after}`;
                   {props.viewer
                     ? 'Replies stay in your AI app.'
                     : 'It can reply and suggest changes.'}
+                  {props.owner &&
+                    ' With live edits it can also change your organization’s skills.'}
                 </p>
                 <Show when={!props.viewer}>
                   <label>

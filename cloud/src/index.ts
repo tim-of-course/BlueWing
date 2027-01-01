@@ -29,7 +29,7 @@ import { unwrap } from './ledger';
 import { skillApi } from './skills';
 import { terminalApi, pairingApi } from './terminal';
 import { emptyTrash, recoverProject, trashProject } from './trash';
-import { addSheets, allowsUpload, checkPaused } from './uploads';
+import { addSheets, allowsUpload, checkPaused, holdCommands } from './uploads';
 import { provider } from './oauth';
 export { ProjectRoom, WorkRoom } from './rooms';
 export { RenderHost } from './compute';
@@ -152,6 +152,10 @@ async function api(request: Request, env: Env, url: URL) {
   if (action === 'sheets' && method === 'POST') {
     requireThat(actor.upload, 403, 'Use an upload link.');
     return json(await addSheets(env, actor, projectId, request));
+  }
+  if (action === 'commands' && method === 'POST') {
+    requireThat(actor.upload, 403, 'Use an upload link.');
+    return json(await holdCommands(env, actor, projectId, request));
   }
   if (actor.upload && actor.projectId && action.endsWith('/start'))
     await checkPaused(env, actor, projectId);

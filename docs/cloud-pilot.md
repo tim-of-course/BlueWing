@@ -133,9 +133,11 @@ For the selected project's database, owners can also open **Settings → Agents 
 
 ## Give agents your company's standards
 
-**Settings → Skills** holds instructions that every agent connected to the organization reads: scopes, waste, heights, deliverables and other preferences. Owners write them there or import a `SKILL.md` file. Everyone else can read them. Each skill has a name, a line saying when to use it, and up to 45,000 characters of instructions.
+**Settings → Skills** holds instructions that every agent connected to the organization reads: scopes, waste, heights, deliverables and other preferences. Owners write them there, import a `SKILL.md` file or ask an agent to change them. Everyone else can read them. Each skill has a name, a line saying when to use it, and up to 45,000 characters of instructions.
 
 Agents call `skill_read` before takeoff work. It returns the Bluewing takeoff guide, which is the same for every company, and an index of the organization's skills. Skills win over the guide. Reading a skill needs no project, and a project-scoped connection can read them too. Nothing enforces a skill, so review the result as usual.
+
+An owner's agent can create and change skills with `skill_edit`. It needs a connection with live edit access to the whole organization. Workers, other members' agents and connections for one project cannot. The tool replaces exact passages or the whole text, and refuses a change based on an old version. The earlier text is not kept, so download a copy first if you may want it back. Only an owner can delete a skill, in **Settings → Skills**.
 
 ## Approve agent work without granting live edits
 
