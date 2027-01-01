@@ -3,6 +3,7 @@ import { expect, test } from '@playwright/test';
 import { expectNoDiagnostics, expectNoSilentHolds } from '@solidjs/diagnostics';
 import { captureBrowserArtifact } from '@solidjs/diagnostics/playwright';
 import { handoffWorkflow, openHandoff, storedProject } from './handoff';
+import { takeoffGuide } from '../../src/app/takeoff-guide';
 import { startProject, drawWall } from './takeoff';
 
 test('standalone handoff viewer works without a project and isolates its content', async ({
@@ -37,4 +38,30 @@ test('viewing a handoff leaves accepted project data unchanged', async ({
   await expect(
     page.getByLabel('Drawing canvas', { exact: true }),
   ).toBeVisible();
+});
+
+test('the starter page in the takeoff guide filters its screenshots on screen and in print', async ({
+  page,
+}) => {
+  const starter = /<!doctype html>[^]*<\/html>/.exec(takeoffGuide)?.[0] ?? '';
+  await page.goto('/');
+  await openHandoff(page, starter);
+  await expect(
+    page.getByRole('dialog', { name: 'job-handoff.html' }).getByRole('status'),
+  ).toHaveText('Draft');
+  const frame = page.frameLocator('iframe[title="Handoff document"]');
+  const necessary = frame.locator('[data-screenshot="necessary"]');
+  const supporting = frame.locator('[data-screenshot="supporting"]');
+  await expect(necessary).toBeVisible();
+  await expect(supporting).toBeHidden();
+  await frame.getByRole('radio', { name: 'All' }).check();
+  await expect(supporting).toBeVisible();
+  await frame.getByRole('radio', { name: 'None' }).check();
+  await expect(necessary).toBeHidden();
+  await expect(supporting).toBeHidden();
+  await frame.getByRole('radio', { name: 'Necessary for review' }).check();
+  await page.emulateMedia({ media: 'print' });
+  await expect(necessary).toBeVisible();
+  await expect(supporting).toBeHidden();
+  await expect(frame.getByText('Screenshots:')).toBeHidden();
 });

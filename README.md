@@ -90,8 +90,10 @@ into the project. It works with no project open. The viewer allows embedded
 scripts, styles, and images in an isolated frame; external resources and native
 access are unavailable. Close the viewer to return to the workspace.
 
-An authoring skill owns the document's content, layout, evidence, and visible
-standalone status. Bluewing reads only this optional metadata:
+Agents write the document. The [takeoff guide](src/app/takeoff-guide.ts) gives
+them a default format and a starter page, which a company skill can change. Its
+readers can show no screenshots, the ones marked necessary for review, or all of
+them. Bluewing reads only this optional metadata:
 
 ```html
 <script type="application/json" id="bluewing-handoff">
