@@ -37,8 +37,11 @@ Record job facts as you find them, with the sheet and detail where each was foun
 - Use a separate assembly for each scope, even when scopes share the same line or area. For example, framing and drywall on one wall are two assemblies. This lets each scope be filtered and colored on its own.
 - Trace a wall straight through doors, windows and any other opening with wall above it. Leave an open hall or cased opening out of the trace when it has no frame and nothing above it. Enter each door and window opening once on the framed wall (opening.put). Do not enter the same opening again on other scopes. A formula estimate does not see openings.
 - Trace each continuous ceiling field as one area. Two areas side by side add wall angle along the edge they share.
+- Take wall positions from the PDF's exact line endpoints when it has them, not by eye from an image. The heavier lines on the plan are usually the wall faces. Check one traced length against a printed dimension.
+- A reflected ceiling plan is usually the floor plan shifted on its sheet. When both have the same scale and rotation, measure the shift at one matching wall corner, check it at a second corner, then reuse it for the other coordinates.
 - Inputs on a group's assignment apply to every item in the group. Put a one-off deduction or extra on the single item it belongs to, not on the group.
 - When you change the waste on an assignment, send only the waste. The package size and anything else you leave out stay as the assembly has them.
+- Custom formulas keep their units. ceil, floor and round accept only plain numbers, so divide a length by a length input, for example ceil(perimeter / stockLength), not by a bare number.
 - To price part of an assembly on its own line, give that part its own material name.
 - Bluewing packs the real cut pieces of studs, track and grid members into stock sticks across the whole takeoff, by scope and material, and then adds waste. Use those purchased quantities. Do not build your own stick schedule. Special-order stud lengths can be turned off for a job with project.specialOrderStuds.put.
 - geometry.copy makes another item of the same kind with the same assemblies, so its quantities are added. For a bare trace, use geometry.put with a new id.
