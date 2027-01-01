@@ -83,6 +83,7 @@ table { border-collapse: collapse }
 th, td { border: 1px solid #999; padding: 3px 6px; text-align: left; vertical-align: top }
 .number { text-align: right }
 h2 { scroll-margin-top: 2.5em }
+figure { margin: 12px 0 }
 img { max-width: min(7.5in, 92vw) }
 .screenshots { position: sticky; top: 0; padding: 6px 0; background: #fff }
 body:has(#shots-none:checked) [data-screenshot], body:has(#shots-necessary:checked) [data-screenshot="supporting"] { display: none }
