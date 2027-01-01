@@ -42,9 +42,14 @@ export async function handoffApi(
     );
     return json(handoffs);
   }
-  // A takeoff ID can be any text.
-  const key =
-    prefix + encodeURIComponent(str(takeoffId, 'takeoffId')) + extension;
+  // A takeoff ID can be any text. The project ignores spaces around one, so
+  // accepting them could replace another takeoff's document or count it twice.
+  requireThat(
+    takeoffId === str(takeoffId, 'takeoffId'),
+    400,
+    'Remove the spaces around the takeoffId.',
+  );
+  const key = prefix + encodeURIComponent(takeoffId) + extension;
   if (request.method === 'PUT') {
     requireThat(actor.upload, 403, 'Use an upload link.');
     const draft = query.get('draft');

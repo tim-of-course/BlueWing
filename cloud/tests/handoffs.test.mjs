@@ -64,8 +64,9 @@ function setup() {
     PROJECTS: {
       getByName: () => ({
         contact: async () => ({ stopped: state.stopped }),
+        // The project also ignores spaces around an ID.
         query: async ({ takeoffId }) =>
-          ['main', 'alt', 'CO 01/é'].includes(takeoffId)
+          ['main', 'alt', 'CO 01/é'].includes(takeoffId.trim())
             ? { ok: true, value: {} }
             : { ok: false, status: 404, message: 'Takeoff not found' },
       }),
@@ -191,6 +192,7 @@ test('only an upload link can store one, for a takeoff that exists', async () =>
   await refuse(/read only/, true, 'main', { ...upload, role: 'viewer' });
   await refuse(/draft/, 'yes');
   await refuse(/Takeoff not found/, true, 'gone');
+  await refuse(/spaces around/, true, 'main ');
   state.stopped = true;
   await refuse(/paused/);
   assert.equal(files.size, 0);

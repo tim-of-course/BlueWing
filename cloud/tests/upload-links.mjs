@@ -55,7 +55,7 @@ const upload = (issued, files, fail = false, takeoff) =>
         script,
         link,
         ...files.map((file) => join(root, file)),
-        ...(takeoff ? ['--takeoff', takeoff] : []),
+        ...[takeoff ?? []].flat().flatMap((id) => ['--takeoff', id]),
       ],
       { windowsHide: true, timeout: 60000 },
       (error, stdout, stderr) => {
@@ -280,13 +280,22 @@ try {
     assert.equal(listed.takeoffId, takeoffId);
     assert.equal(listed.draft, draft);
   }
-  assert.match(await upload(plans, ['handoff.html'], true), /--takeoff/);
+  for (const unclear of [undefined, ['gone', takeoffId]])
+    assert.match(
+      await upload(plans, ['handoff.html'], true, unclear),
+      /one --takeoff/,
+    );
   const missing = await upload(plans, ['handoff.html'], true, 'gone');
   assert.match(missing.failed[0].error, /Takeoff not found/);
   writeFileSync(join(root, 'plain.html'), '<p>No status</p>');
   const twice = handoff(true, '') + handoff(false, '');
   writeFileSync(join(root, 'two.html'), twice);
-  for (const name of ['plain.html', 'two.html']) {
+  // HTML also allows spaces around = and no quotes.
+  writeFileSync(
+    join(root, 'spaced.html'),
+    twice.replace('id="bluewing-handoff"', 'id = bluewing-handoff'),
+  );
+  for (const name of ['plain.html', 'two.html', 'spaced.html']) {
     const unclear = await upload(plans, [name], true, takeoffId);
     assert.match(unclear.failed[0].error, /draft/);
   }
