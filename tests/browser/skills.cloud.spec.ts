@@ -2,7 +2,7 @@ import { readFile } from 'node:fs/promises';
 import { expect, test } from '@playwright/test';
 import { accessKey } from './access-key';
 
-test('an owner imports a skill and a connected agent reads it', async ({
+test('an owner imports a skill and a connected agent reads and edits it', async ({
   page,
   baseURL,
   request,
@@ -46,11 +46,11 @@ test('an owner imports a skill and a connected agent reads it', async ({
     const response = await fetch('/api/connections', {
       method: 'POST',
       headers: { 'content-type': 'application/json', 'x-bluewing-api': '1' },
-      body: JSON.stringify({ label: 'Skill check' }),
+      body: JSON.stringify({ label: 'Skill check', writable: true }),
     });
     return (await response.json()) as { token: string; credential: string };
   });
-  const read = async (args: object) => {
+  const call = async (tool: string, args: object) => {
     const response = await request.post('/mcp', {
       headers: {
         authorization: 'Bearer ' + token,
@@ -60,7 +60,7 @@ test('an owner imports a skill and a connected agent reads it', async ({
         jsonrpc: '2.0',
         id: 1,
         method: 'tools/call',
-        params: { name: 'skill_read', arguments: args },
+        params: { name: tool, arguments: args },
       },
     });
     const raw = await response.text();
@@ -70,14 +70,31 @@ test('an owner imports a skill and a connected agent reads it', async ({
     return JSON.parse(message.result.content[0]?.text ?? '{}') as {
       guide?: string;
       content?: string;
+      revision?: number;
       skills?: { name: string }[];
     };
   };
+  const read = (args: object) => call('skill_read', args);
   try {
     const index = await read({});
     expect(index.guide).toContain('# Working in Bluewing');
     expect(index.skills?.map((s) => s.name)).toContain(name);
-    expect((await read({ name })).content).toBe('Use 10% waste.');
+    const saved = await read({ name });
+    expect(saved.content).toBe('Use 10% waste.');
+    await call('skill_edit', {
+      name,
+      revision: saved.revision,
+      replace: [{ find: '10%', with: '12%' }],
+    });
+    // The open copy is now out of date, so it cannot overwrite the agent.
+    await settings.getByRole('button', { name: 'Edit', exact: true }).click();
+    await settings.getByLabel('Instructions').fill('Use 1% waste.');
+    await settings.getByRole('button', { name: 'Save skill' }).click();
+    await expect(settings.getByText(/This skill changed/)).toBeVisible();
+    await settings.getByRole('button', { name: 'Cancel', exact: true }).click();
+    await settings.getByRole('button', { name: 'All skills' }).click();
+    await settings.getByRole('button', { name: 'Open ' + name }).click();
+    await expect(settings.getByText('Use 12% waste.')).toBeVisible();
   } finally {
     await page.evaluate(async (id) => {
       await fetch('/api/connections/' + id, {

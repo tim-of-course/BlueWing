@@ -900,6 +900,8 @@ function CloudMenu(props: {
                   in to Bluewing. Your AI can open every project, including new
                   ones. With live edit access it can also create projects,
                   upload plans and import .bluewing files.
+                  {user().role === 'owner' &&
+                    ' It can change your organization’s skills too, because you are an owner.'}
                 </p>
                 <div class="cloud-row cloud-endpoint">
                   <input

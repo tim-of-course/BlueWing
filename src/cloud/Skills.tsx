@@ -77,7 +77,9 @@ export default function Skills(props: { owner: boolean }) {
           <>
             <p>
               Agents read these before every takeoff.
-              {props.owner ? '' : ' Only owners can change them.'}
+              {props.owner
+                ? ' An AI app you connect with live edit access can change them too.'
+                : ' Only owners and their AI apps can change them.'}
             </p>
             <Show when={props.owner}>
               <div class="cloud-actions">

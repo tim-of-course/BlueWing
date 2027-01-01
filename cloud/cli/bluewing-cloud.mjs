@@ -287,6 +287,7 @@ const unbound = new Set([
   'command_guide',
   'library_read',
   'skill_read',
+  'skill_edit',
 ]);
 const mutations = new Set([
   'project_create',

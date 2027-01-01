@@ -1,6 +1,6 @@
 import { test } from 'bun:test';
 import assert from 'node:assert/strict';
-import { skillApi, listSkills, readSkill } from '../src/skills.ts';
+import { editSkill, skillApi, listSkills, readSkill } from '../src/skills.ts';
 import {
   formatSkill,
   parseSkill,
@@ -35,7 +35,7 @@ test('skills stay inside the organization that wrote them', async () => {
   assert.equal(kept.content, 'Use 5% waste.');
   assert.equal('content' in (await listSkills(env, actor('editor')))[0], false);
 });
-test('only a signed-in owner can change what agents follow', async () => {
+test('the web editor takes changes from a signed-in owner only', async () => {
   const fixture = directory();
   const { actor, env } = fixture;
   for (const caller of [
@@ -48,6 +48,83 @@ test('only a signed-in owner can change what agents follow', async () => {
         status: 403,
       });
   assert.deepEqual(await listSkills(env, actor('owner')), []);
+});
+test('only an owner’s live, organization-wide agent can change skills', async () => {
+  const { env, actor } = directory();
+  const name = 'company-estimating';
+  const agent = (id, extra) => actor(id, { kind: 'token', ...extra });
+  for (const caller of [
+    agent('editor'),
+    agent('owner', { writable: false }),
+    agent('owner', { writable: false, draftOnly: true }),
+    agent('owner', { projectId: 'job' }),
+    agent('owner', { parentId: 'lead' }),
+  ])
+    await assert.rejects(editSkill(env, caller, { name, ...skill }), {
+      status: 403,
+    });
+  assert.deepEqual(await listSkills(env, actor('owner')), []);
+  const saved = await editSkill(env, agent('owner'), { name, ...skill });
+  assert.equal(saved.characters, skill.content.length);
+  await assert.rejects(
+    editSkill(env, agent('other'), {
+      name,
+      ...skill,
+      revision: saved.revision,
+    }),
+    { status: 404 },
+  );
+});
+test('an agent changes exact passages and nothing else', async () => {
+  const { env, actor } = directory();
+  const owner = actor('owner', { kind: 'token' });
+  const name = 'company-estimating';
+  const edit = (args) => editSkill(env, owner, { name, ...args });
+  const content =
+    '# Waste\n\n- Board 5%\n- Studs 5%\n\n# Sheets\n\nNames used.';
+  const { revision } = await edit({ ...skill, content });
+  for (const [find, places] of [
+    ['5%', 2],
+    ['Missing', 0],
+  ])
+    await assert.rejects(
+      edit({
+        revision,
+        replace: [
+          { find: 'Names used.', with: 'Every sheet.' },
+          { find, with: '' },
+        ],
+      }),
+      new RegExp(`Replacement 2 matches ${String(places)} places`),
+    );
+  assert.equal((await readSkill(env, owner, name)).content, content);
+
+  const next = await edit({
+    revision,
+    replace: [
+      {
+        find: '- Board 5%\r\n- Studs 5%',
+        with: '- Board 10%\r\n- Studs $& 5%',
+      },
+      { find: 'Names used.', with: 'Every sheet.' },
+    ],
+  });
+  const saved = await readSkill(env, owner, name);
+  assert.equal(
+    saved.content,
+    '# Waste\n\n- Board 10%\n- Studs $& 5%\n\n# Sheets\n\nEvery sheet.',
+  );
+  assert.equal(saved.description, skill.description);
+  assert.equal(next.revision, revision + 1);
+
+  await assert.rejects(edit({ revision, content: 'Stale' }), { status: 409 });
+  await assert.rejects(edit({ ...skill, content: 'Again' }), { status: 409 });
+  await edit({ revision: next.revision, description: 'New scopes' });
+  const kept = await readSkill(env, owner, name);
+  assert.deepEqual(
+    [kept.description, kept.content],
+    ['New scopes', saved.content],
+  );
 });
 test('a stale edit or duplicate name never overwrites a skill', async () => {
   const fixture = directory();
