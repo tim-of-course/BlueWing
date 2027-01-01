@@ -56,7 +56,7 @@ import {
 import { readImage } from './chat';
 import { attempt, unwrap } from './ledger';
 import { createProject, newName } from './create';
-import { issueUpload } from './uploads';
+import { commandList, heldCommands, issueUpload } from './uploads';
 import { listSkills, readSkill } from './skills';
 import { commandGuide } from './command-guide';
 import { takeoffGuide } from '../../src/app/takeoff-guide';
@@ -89,19 +89,22 @@ const rectangle = z.object({
   width: z.number().positive(),
   height: z.number().positive(),
 });
-const call = z.object({
-  name: key,
-  payload: z.record(z.string(), z.unknown()).optional(),
-});
-const commands = z.array(call).min(1).max(300);
-const draftCommands = commands.describe(
+const held = {
+  commandsId: key
+    .optional()
+    .describe(
+      'Use in place of commands when a long batch is already in a file. Send the file with a plan_upload link to get this ID.',
+    ),
+};
+const draftCommands = commandList.describe(
   'Start new record IDs with workId’s first 8 characters.',
 );
 const edit = {
   ...project,
   expectedRevision: z.int().nonnegative(),
   operationId: key,
-  commands,
+  commands: commandList.optional(),
+  ...held,
 };
 const modes = z.enum(['plan', 'takeoff', 'combined']);
 const region = {
@@ -680,7 +683,7 @@ function createServer(
     );
     tool(
       'plan_upload',
-      'Add PDF plans to a project. Returns a private one-hour link and the command to run on the computer that has the PDFs. Each page becomes a sheet after the current ones. Read the new sheets with project_read.',
+      'Add PDF plans to a project, or send a long list of edit commands from a .json file. Returns a private one-hour link and the command to run on the computer that has the files. Each PDF page becomes a sheet after the current ones. Read the new sheets with project_read. A .json file changes nothing until you pass its commandsId to an edit.',
       project,
       async (args) =>
         result(await issueUpload(env, actor, origin, id(args.projectId))),
@@ -906,7 +909,8 @@ function createServer(
       ...placement,
       ...pagination,
       name: z.enum(modelCommands),
-      commands: commands.optional(),
+      commands: commandList.optional(),
+      ...held,
       filter: z
         .strictObject({
           geometryId: key.optional(),
@@ -935,7 +939,15 @@ function createServer(
         })
         .optional(),
     },
-    (args, offer) => execute({ ...args, kind: 'calculate' }, undefined, offer),
+    async (args, offer) =>
+      execute(
+        {
+          ...(await heldCommands(env, actor, args, false)),
+          kind: 'calculate',
+        },
+        undefined,
+        offer,
+      ),
   );
   tool(
     'construction_render',
@@ -1351,7 +1363,7 @@ function createServer(
       branch
         ? {
             ...edit,
-            commands: draftCommands,
+            commands: draftCommands.optional(),
             workId: key,
             attempt: z.int().positive().optional(),
             review: z.boolean().optional(),
@@ -1359,9 +1371,10 @@ function createServer(
         : { ...edit, takeoffId: key },
       async (args) => {
         const { head, live, address } = objects(args);
+        const { commands } = await heldCommands(env, actor, args);
         const edit = {
           name: 'batch',
-          payload: { commands: args.commands },
+          payload: { commands },
           expectedRevision: integer(args.expectedRevision, 'expectedRevision'),
           operationId: id(args.operationId),
           ...(!branch ? { takeoffId: str(args.takeoffId, 'takeoffId') } : {}),

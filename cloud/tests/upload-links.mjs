@@ -1,5 +1,6 @@
-// An agent connected once creates a project, uploads its plans and imports a
-// desktop file, all with the downloaded uploader and no browser.
+// An agent connected once creates a project, uploads its plans, edits from a
+// file and imports a desktop file, all with the downloaded uploader and no
+// browser.
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import {
@@ -21,6 +22,7 @@ import {
   openLoopback,
   origin,
   sheet,
+  trace,
   uuid,
 } from './pilot.mjs';
 
@@ -177,10 +179,84 @@ try {
   });
   assert.ok(image.image.startsWith('iVBOR'));
 
+  // A long edit goes from a file to a preview and then the project, by ID.
+  const batch = Array.from({ length: 200 }, (_, i) => {
+    const command = trace('wall-' + i, i);
+    command.payload.sheetId = pages[0].id;
+    return command;
+  });
+  writeFileSync(join(root, 'edits.json'), JSON.stringify(batch));
+  writeFileSync(
+    join(root, 'wrapped.json'),
+    JSON.stringify({ commands: batch }),
+  );
+  writeFileSync(join(root, 'bad.json'), '[{');
+  const held = await upload(plans, ['edits.json', 'wrapped.json']);
+  const [{ commandsId, commands }] = held.added;
+  assert.equal(commands, 200);
+  assert.equal(held.added[1].commandsId, commandsId);
+  const invalid = await upload(plans, ['bad.json'], true);
+  assert.match(invalid.failed[0].error, /not valid JSON/);
+  const before = await read(projectId);
+  assert.equal(Object.keys(before.geometries).length, 0);
+  const batchEdit = {
+    projectId,
+    takeoffId: Object.keys(before.takeoffs)[0],
+    expectedRevision: before.revision,
+    operationId: uuid(),
+    commandsId,
+  };
+  await call(lead.client, 'estimate', {
+    projectId,
+    name: 'preview',
+    commandsId,
+    limit: 1,
+  });
+  assert.equal((await read(projectId)).revision, before.revision);
+  await call(lead.client, 'project_edit', batchEdit);
+  const after = await read(projectId);
+  assert.equal(after.revision, before.revision + 1);
+  for (const { payload } of batch)
+    assert.deepEqual(after.geometries[payload.id].points, payload.points);
+  assert.equal(
+    (await call(lead.client, 'project_edit', batchEdit)).replayed,
+    true,
+  );
+  const { work } = await call(lead.client, 'work_start', {
+    projectId,
+    operationId: uuid(),
+    agents: [{ agent: 'A', takeoffId: batchEdit.takeoffId, scope: 'Walls' }],
+  });
+  const { workId } = work[0];
+  const draft = trace(workId.slice(0, 8) + '-wall');
+  draft.payload.sheetId = pages[0].id;
+  writeFileSync(join(root, 'draft.json'), JSON.stringify([draft]));
+  const drafted = await upload(plans, ['draft.json']);
+  const saved = await call(lead.client, 'work_edit', {
+    projectId,
+    workId,
+    expectedRevision: 0,
+    operationId: uuid(),
+    commandsId: drafted.added[0].commandsId,
+  });
+  assert.equal(saved.revision, 1);
+  for (const extra of [
+    { commands: batch.slice(0, 1) },
+    { commandsId: undefined },
+  ])
+    await assert.rejects(
+      call(lead.client, 'project_edit', {
+        ...batchEdit,
+        operationId: uuid(),
+        ...extra,
+      }),
+      /either commands or commandsId/,
+    );
+
   // Pausing agents stops links that are already open.
   await qa.api(base + '/pause', 'POST', { paused: true });
-  const held = await upload(plans, ['C.pdf'], true);
-  assert.match(held.failed[0].error, /paused/);
+  const refused = await upload(plans, ['C.pdf'], true);
+  assert.match(refused.failed[0].error, /paused/);
   await qa.api(base + '/pause', 'POST', { paused: false });
 
   desktop(join(root, 'job.bluewing'), 'Desktop job');
@@ -268,7 +344,7 @@ try {
   assert.match(ended.failed[0].error, /\w/);
   assert.equal(await status(token(plans), base + '/sheets', 'POST', {}), 401);
   console.log(
-    'One connection created a project, uploaded plans, imported a desktop file, repeated safely and lost its upload links when revoked.',
+    'One connection created a project, uploaded plans, edited from a file, imported a desktop file, repeated safely and lost its upload links when revoked.',
   );
 } finally {
   for (const client of clients) await client.close().catch(() => {});

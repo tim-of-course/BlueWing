@@ -27,9 +27,10 @@ With live edits allowed, your AI can also do the following. Workers cannot creat
 
 - Start a job with `project_create`. A name already used by an open project is refused.
 - Add PDF plans with `plan_upload`. Each page becomes a sheet after the current ones.
+- Send a long edit from a `.json` file with a `plan_upload` link. The uploader returns a `commandsId`. Pass it in place of `commands` to preview the edit with `estimate`, then to save it with `project_edit` or `work_edit`. Sending the file changes nothing by itself. Bluewing holds up to 300 commands per file for three days, for your connections only.
 - Bring in desktop files with `project_import`. Each `.bluewing` file becomes a new project.
 
-The Terminal AI program also has shorter [`create` and `upload` commands](#upload-drawings-and-start-projects). The two upload tools work from any AI app and return an uploader and a private link that lasts one hour. The AI runs them on the computer that has the files, with Node.js 22.13 or later. No browser has to be open. The link can only add files, never read them, and it ends when you revoke the connection. If an upload is interrupted, repeat the same command with the same link. Plans that already arrived are not added twice. Pausing agents stops plan uploads to that project. A repeated `.bluewing` import makes another project.
+The Terminal AI program also has shorter [`create` and `upload` commands](#upload-drawings-and-start-projects). The two upload tools work from any AI app and return an uploader and a private link that lasts one hour. The AI runs them on the computer that has the files, with Node.js 22.13 or later. No browser has to be open. The link can only send files, never read them or edit the takeoff, and it ends when you revoke the connection. If an upload is interrupted, repeat the same command with the same link. Plans that already arrived are not added twice. Pausing agents stops plan uploads to that project. A repeated `.bluewing` import makes another project.
 
 An AI app with no terminal can create projects, but it can't run the uploader. It gives you a page to open and drop the files on.
 

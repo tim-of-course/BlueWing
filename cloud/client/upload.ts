@@ -1,7 +1,7 @@
 // Runs on an agent's computer with a link from plan_upload or project_import.
 // Built as one file with no dependencies. Progress goes to stderr.
 import { createHash } from 'node:crypto';
-import { closeSync, openSync, readSync, statSync } from 'node:fs';
+import { closeSync, openSync, readFileSync, readSync, statSync } from 'node:fs';
 import { basename, resolve } from 'node:path';
 import process from 'node:process';
 import { gunzipSync } from 'node:zlib';
@@ -113,6 +113,30 @@ async function addPlan(path: string, projectId: string, token: string) {
   }
 }
 
+/** Hold a file of edit commands. The project does not change until the agent
+ * passes the returned ID to an edit. */
+async function holdCommands(path: string, projectId: string) {
+  let input: unknown;
+  try {
+    input = JSON.parse(readFileSync(path, 'utf8').replace(/^\uFEFF/, ''));
+  } catch {
+    throw new Error('This file is not valid JSON.');
+  }
+  const commands = Array.isArray(input)
+    ? (input as unknown[])
+    : (input as { commands?: unknown } | null)?.commands;
+  return {
+    projectId,
+    ...(await retry(() =>
+      api<{ commandsId: string; commands: number }>(
+        `projects/${projectId}/commands`,
+        'POST',
+        { commands },
+      ),
+    )),
+  };
+}
+
 async function addProject(path: string) {
   const { DatabaseSync } = await import('node:sqlite').catch(() => {
     throw new Error('Importing a .bluewing file needs Node.js 22.13 or later.');
@@ -163,14 +187,14 @@ async function main() {
     throw new Error(
       'Usage: node bluewing-upload.mjs <link from plan_upload or project_import> <files>',
     );
-  const kind = projectId ? '.pdf' : '.bluewing';
+  const kinds = projectId ? ['.pdf', '.json'] : ['.bluewing'];
   // Check every name first, so a typing mistake uploads nothing.
   for (const path of files)
     if (
-      !path.toLowerCase().endsWith(kind) ||
+      !kinds.some((kind) => path.toLowerCase().endsWith(kind)) ||
       !statSync(path, { throwIfNoEntry: false })?.isFile()
     )
-      throw new Error(`Not a ${kind} file: ${path}`);
+      throw new Error(`Not a ${kinds.join(' or ')} file: ${path}`);
   connectApi(url.origin, token);
   const added = [];
   const failed = [];
@@ -178,9 +202,11 @@ async function main() {
     try {
       added.push({
         file,
-        ...(projectId
-          ? await addPlan(file, projectId, token)
-          : await addProject(file)),
+        ...(!projectId
+          ? await addProject(file)
+          : file.toLowerCase().endsWith('.json')
+            ? await holdCommands(file, projectId)
+            : await addPlan(file, projectId, token)),
       });
     } catch (error) {
       failed.push({

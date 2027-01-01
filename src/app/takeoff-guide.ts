@@ -14,6 +14,7 @@ Use decimal feet for construction dimensions, world positions and cut lengths, a
 
 - Read the project notes. Earlier agents and people record job facts there, so use them instead of rediscovering them.
 - Read each sheet's permanent annotations before starting work on it. Leave location-specific information for future estimators and agents with annotation.add. Use notes for project-wide information and review snippets for source-linked review tracking.
+- Account for every sheet in the set. Elevations, sections, details, schedules and structural sheets often change the heights, lengths and counts shown on the floor plans. Record in the project notes whether each sheet was used, has nothing for this work, or was not read.
 - Check the list of takeoffs. Work in Main unless the user names a phase or change order, and pass that takeoffId on every request.
 - In a change order, enter removed work as deductions and new work as additions. For changed work, copy the original from Main as a deduction (takeoff.copyItems) and draw the replacement as an addition.
 - Name sheets from the plan page labels before measuring. Rename them only with sheet.naming.apply: sheet.put replaces the whole sheet record and erases its scale.
@@ -23,6 +24,7 @@ Use decimal feet for construction dimensions, world positions and cut lengths, a
 
 - Before long work, tell the user in one line what you are about to do. Report at real milestones, not after every step.
 - In Wingman, write short plain text with no Markdown, and ask one question at a time.
+- Before you ask a question about the drawings, look for the answer on the other sheets. Say which sheets you checked.
 - When the user points at something ("this wall"), confirm which item they mean before you change it. Show it with a highlighted render if that is quicker than asking.
 
 ## Project notes
@@ -41,6 +43,7 @@ Record job facts as you find them, with the sheet and detail where each was foun
 - Bluewing packs the real cut pieces of studs, track and grid members into stock sticks across the whole takeoff, by scope and material, and then adds waste. Use those purchased quantities. Do not build your own stick schedule. Special-order stud lengths can be turned off for a job with project.specialOrderStuds.put.
 - geometry.copy makes another item of the same kind with the same assemblies, so its quantities are added. For a bare trace, use geometry.put with a new id.
 - Before you finish, read the source coverage. It lists drawn items that are in no quantity. Assign each one, or tell the user why it is reference only.
+- Before you finish, go through the sheets marked not read. Read each one, or tell the user which are left and why.
 - An item missing a dimension, calibration or piece size has no quantity. Fix it or report it as blocking.
 
 ## 3D views
@@ -56,4 +59,6 @@ Bluewing can open an HTML handoff document that you write and show whether it is
 <script type="application/json" id="bluewing-handoff">{"draft": true}</script>
 
 Use {"draft": true} while you are working or waiting on blocking items, and {"draft": false} when it is ready for human review. That never means a person approved it. Bluewing only reads this flag. It does not store the document or link it to the project.
+
+List every sheet in the set, not only the ones you used. Mark each one used, nothing for this work, or not read with the reason. Group similar sheets in ranges. Keep the document a draft while a sheet that could affect the work is not read.
 `;

@@ -1,3 +1,4 @@
+import { z } from 'zod';
 import {
   body,
   hash,
@@ -7,15 +8,27 @@ import {
   secret,
   uid,
   type Actor,
+  type Fields,
 } from './common';
 import { room, type Env } from './env';
 import { unwrap } from './ledger';
 import type { CommandCall } from '../../src/core/types';
 
+export const commandList = z
+  .array(
+    z.object({
+      name: z.string().min(1).max(128),
+      payload: z.record(z.string(), z.unknown()).optional(),
+    }),
+  )
+  .min(1)
+  .max(300);
+
 /** Files are too large for an MCP message, and should not pass through a model.
  * An agent runs the uploader where the files are, with a link that lasts an
- * hour. It can add PDFs to one project, or import new projects when none is
- * named. It cannot read anything, and ends with the connection that made it. */
+ * hour. It can add PDFs and hold edit commands for one project, or import new
+ * projects when none is named. It cannot read or edit anything, and ends with
+ * the connection that made it. */
 export async function issueUpload(
   env: Env,
   actor: Actor,
@@ -52,6 +65,12 @@ export async function issueUpload(
     expiresAt: new Date(issued.expires * 1000).toISOString(),
     instructions:
       'Download the uploader, then run it on the computer that has the files with Node.js 22.13 or later. Pass more files as extra arguments. Keep the link private.',
+    ...(projectId
+      ? {
+          edits:
+            'For edit commands, pass a .json file with the commands array. Nothing changes yet. Use the returned commandsId in place of commands in estimate preview, project_edit or work_edit.',
+        }
+      : {}),
     withoutTerminal: projectId
       ? `Ask the user to open ${origin}/?project=${projectId} and drop the PDFs into the project.`
       : `Ask the user to open ${origin} and use Settings → Projects → Project files and history → Import .bluewing.`,
@@ -68,7 +87,9 @@ export function allowsUpload(
   if (['GET', 'HEAD'].includes(method)) return false;
   return (
     action.startsWith('assets/') ||
-    (actor.projectId ? action === 'sheets' : path.startsWith('/api/imports/'))
+    (actor.projectId
+      ? ['sheets', 'commands'].includes(action)
+      : path.startsWith('/api/imports/'))
   );
 }
 
@@ -105,4 +126,56 @@ export async function addSheets(
     }),
   );
   return { revision: saved.revision, added: saved.result.changed };
+}
+
+/** Only the member who sent the commands can use them, on the same project.
+ * The bucket erases everything under derived/ after three days. */
+function commandsPath(actor: Actor, projectId: string, ref: string) {
+  return `derived/commands/${actor.orgId}/${projectId}/${actor.id}/${ref}`;
+}
+/** Hold a long batch so an agent can edit by ID instead of retyping it. The
+ * same commands always get the same ID. */
+export async function holdCommands(
+  env: Env,
+  actor: Actor,
+  projectId: string,
+  request: Request,
+) {
+  const input = await body(request, 1_500_000);
+  const parsed = commandList.safeParse(input.commands);
+  requireThat(
+    parsed.success,
+    400,
+    'Send 1 to 300 commands, each with a name and payload. Split a longer list.',
+  );
+  const text = JSON.stringify(parsed.data);
+  const commandsId = await hash(text);
+  await env.FILES.put(commandsPath(actor, projectId, commandsId), text);
+  return { commandsId, commands: parsed.data.length };
+}
+/** Replace commandsId with the commands it names. */
+export async function heldCommands(
+  env: Env,
+  actor: Actor,
+  args: Fields,
+  required = true,
+): Promise<Fields> {
+  const { commandsId, ...rest } = args;
+  requireThat(
+    commandsId === undefined
+      ? !required || args.commands !== undefined
+      : args.commands === undefined,
+    400,
+    'Pass either commands or commandsId.',
+  );
+  if (commandsId === undefined) return rest;
+  const file = await env.FILES.get(
+    commandsPath(actor, id(args.projectId), id(commandsId)),
+  );
+  requireThat(
+    file,
+    404,
+    'These commands are no longer held. Send the file again with a plan_upload link.',
+  );
+  return { ...rest, commands: await file.json() };
 }
