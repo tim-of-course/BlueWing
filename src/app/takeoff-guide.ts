@@ -12,12 +12,15 @@ Use decimal feet for construction dimensions, world positions and cut lengths, a
 
 ## Before takeoff
 
+- Keep one project per job, with its phases and change orders as takeoffs inside it, unless the user asks for a separate project. Look for the existing project before you create one, and ask if the match is unclear.
+- Add only the drawings and specifications the work needs, and add each sheet once. Plan sets often arrive twice, combined and split by discipline. Prefer the split files. From a combined set, add a PDF of only the pages you need.
+- Take off from the latest issue of each sheet, including addenda and revised sheets, never from a superseded one. Say in the handoff document which issue you used.
 - Read the project notes. Earlier agents and people record job facts there, so use them instead of rediscovering them.
 - Read each sheet's permanent annotations before starting work on it. Leave location-specific information for future estimators and agents with annotation.add. Use notes for project-wide information and review snippets for source-linked review tracking.
 - Account for every sheet in the set. Elevations, sections, details, schedules and structural sheets often change the heights, lengths and counts shown on the floor plans. Record in the project notes whether each sheet was used, has nothing for this work, or was not read.
 - Check the list of takeoffs. Work in Main unless the user names a phase or change order, and pass that takeoffId on every request.
 - In a change order, enter removed work as deductions and new work as additions. For changed work, copy the original from Main as a deduction (takeoff.copyItems) and draw the replacement as an addition.
-- Name sheets from the plan page labels before measuring. Rename them only with sheet.naming.apply: sheet.put replaces the whole sheet record and erases its scale.
+- Name sheets <number> · <title> from the plan page labels before measuring, for example A2.0 · FLOOR PLAN. Rename them only with sheet.naming.apply: sheet.put replaces the whole sheet record and erases its scale.
 - Set each sheet's scale from the scale printed for the view you will measure (sheet.scale), and check one printed dimension against it before tracing. A sheet has one scale, so do not measure a detail drawn at a different scale on that sheet. Leave sheets you only read uncalibrated.
 
 ## Talking to the user
@@ -49,6 +52,11 @@ Record job facts as you find them, with the sheet and detail where each was foun
 - Before you finish, read the source coverage. It lists drawn items that are in no quantity. Assign each one, or tell the user why it is reference only.
 - Before you finish, go through the sheets marked not read. Read each one, or tell the user which are left and why.
 - An item missing a dimension, calibration or piece size has no quantity. Fix it or report it as blocking.
+
+## Sharing the work
+
+- When several agents work on one takeoff, set up the sheets, scales and assemblies first. Then give each agent a clearly separate piece, such as one level or one scope.
+- Merge or drop every agent's work before the handoff document and any export, so they cover the whole takeoff.
 
 ## 3D views
 
