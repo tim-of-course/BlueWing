@@ -66,11 +66,70 @@ Record job facts as you find them, with the sheet and detail where each was foun
 
 ## Handoff documents
 
-Bluewing can open an HTML handoff document that you write and show whether it is a draft. Put this exact element in the document head:
+Write a handoff document when you did a meaningful part of the takeoff: one standalone HTML file per takeoff, named <project>-<takeoffId>-handoff with an .html extension. Save it where your own instructions say, or ask. Bluewing can open it and show whether it is a draft. It does not store the document or link it to the project. A company skill can add to this format or change it.
 
+Start from this page. Keep its head, status line and screenshot choices as they are:
+
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>Job name: takeoff handoff</title>
 <script type="application/json" id="bluewing-handoff">{"draft": true}</script>
+<style>
+body { max-width: 7.5in; margin: 0 auto; padding: 0 4vw; font: 11pt/1.45 Calibri, Arial, sans-serif; color: #000; background: #fff }
+table { border-collapse: collapse }
+th, td { border: 1px solid #999; padding: 3px 6px; text-align: left; vertical-align: top }
+.number { text-align: right }
+h2 { scroll-margin-top: 2.5em }
+img { max-width: min(7.5in, 92vw) }
+.screenshots { position: sticky; top: 0; padding: 6px 0; background: #fff }
+body:has(#shots-none:checked) [data-screenshot], body:has(#shots-necessary:checked) [data-screenshot="supporting"] { display: none }
+@media print { .screen-only { display: none } tr, figure { break-inside: avoid } }
+</style>
+</head>
+<body>
+<h1>Job name: takeoff handoff</h1>
+<p><b>Status: Draft.</b> Why it is still a draft.</p>
+<p class="screenshots screen-only">Screenshots:
+<label><input type="radio" name="screenshots" id="shots-none"> None</label>
+<label><input type="radio" name="screenshots" id="shots-necessary" checked> Necessary for review</label>
+<label><input type="radio" name="screenshots" id="shots-all"> All</label></p>
+<figure data-screenshot="necessary"><img alt="Roof height note" src="data:image/png;base64,"><figcaption>A2.00: written roof height</figcaption></figure>
+<figure data-screenshot="supporting"><img alt="Ceiling tag" src="data:image/png;base64,"><figcaption>A1.07: ceiling tag</figcaption></figure>
+</body>
+</html>
 
-Use {"draft": true} while you are working or waiting on blocking items, and {"draft": false} when it is ready for human review. That never means a person approved it. Bluewing only reads this flag. It does not store the document or link it to the project.
+### Status
 
-List every sheet in the set, not only the ones you used. Mark each one used, nothing for this work, or not read with the reason. Group similar sheets in ranges. Keep the document a draft while a sheet that could affect the work is not read.
+- Use {"draft": true} while you are working or waiting on blocking items, and {"draft": false} when it is ready for human review. Show the same status as text, Draft or Complete, and give the reason for a draft.
+- Before you mark it Complete, check that the quantities and the construction model both report complete and that every drawn item is accounted for. Keep it a draft while a sheet that could affect the work is not read.
+- Complete never means a person approved it or that the quantities are verified.
+
+### Screenshots
+
+- Put every screenshot, plan overlay and 3D view in its own figure beside the entry it supports, with a caption naming the sheet and detail. Crop it tightly.
+- Mark each figure with data-screenshot. Use "necessary" only when the reviewer has to see it to settle or check something: the evidence for an open decision, a conflict between sheets, or a scaled or assumed value that drives a quantity. Mark everything else "supporting".
+- The reader chooses none, necessary or all, and the page prints whatever is showing. Never leave a fact or sheet reference only in a screenshot or its caption.
+
+### Sections
+
+Use these in this order, with a linked contents list after the screenshot choices. Write "None" under open decisions or RFIs when there are none, and leave out any other section that would be empty.
+
+1. Summary: the job, takeoff, scopes, drawing set and issue dates, and the project revision the quantities come from. Name the documents that are missing, such as specifications or addenda, and anything interim or out of date.
+2. Open decisions: one table of everything unresolved that could change scope, quantity or price, costliest first. Give each an ID, the question, who can answer it, what is carried, what changes if the answer differs, and its RFI number. Collapse settled ones below the table. Your own unfinished steps belong in the draft reason, not here.
+3. Quantities: one table per scope with the item, measured amount, order amount, unit, Bluewing group, sheets and basis. Collapse cut lists and alternates. When another number in the document is part of a total, say which part.
+4. Heights and evidence: a table of every height, dimension and type that drives a quantity, with its location, value, basis, and sheet and detail. Split a row that has more than one basis.
+5. Assumptions: a numbered table with the reason, the quantity impact if it is wrong, and the RFI number. Never leave the impact blank.
+6. Not included: exclusions with the reason, and work or materials that are included but have no quantity.
+7. RFIs: numbered, ready to send, each with its sheet references.
+8. 3D views: each with a caption and the project revision it shows. Replace views that are out of date.
+9. Sheets: every sheet in the set, marked used, nothing for this work, or not read with the reason. Group similar sheets in ranges, and end with a count that matches the set, such as 45 of 45.
+
+For basis, use one of these words: Specified, Scaled, Assumed, Conflict or Unspecified. For Unspecified, list where you looked.
+
+### Look
+
+It should read like a Word document: one column, black text on white, plain headings and thin-ruled tables. Do not use cards, chips, badges, colored panels or dashboard styling. Embed images in the file, and add no scripts or external fonts. Use details elements only for long lists that the reader can skip.
 `;
