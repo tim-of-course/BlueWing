@@ -26,7 +26,8 @@ function setup() {
     INSERT INTO members(id,org_id,name,role) VALUES('m','org','A','owner');
     INSERT INTO projects(id,org_id,name,creator,ready) VALUES('job','org','Job','m',1);`);
   const files = new Map();
-  const state = { stopped: false, broken: false };
+  // Hooks let a test hold one request while another finishes.
+  const state = { stopped: false, putting: () => {}, counting: () => {} };
   const statement = (sql, args = []) => ({
     bind: (...values) => statement(sql, values),
     run: async () => ({
@@ -38,7 +39,7 @@ function setup() {
     FILES: {
       put: async (key, body, { customMetadata }) => {
         const text = await new Response(body).text();
-        if (state.broken) throw new Error('R2 is not available');
+        await state.putting(text);
         files.set(key, {
           key,
           text,
@@ -47,7 +48,11 @@ function setup() {
           customMetadata,
         });
       },
-      head: async (key) => files.get(key) ?? null,
+      head: async (key) => {
+        const file = files.get(key) ?? null;
+        await state.counting(file);
+        return file;
+      },
       get: async (key) =>
         files.has(key) ? { body: files.get(key).text } : null,
       list: async ({ prefix }) => ({
@@ -60,19 +65,24 @@ function setup() {
       getByName: () => ({
         contact: async () => ({ stopped: state.stopped }),
         query: async ({ takeoffId }) =>
-          ['main', 'alt'].includes(takeoffId)
+          ['main', 'alt', 'CO 01/é'].includes(takeoffId)
             ? { ok: true, value: {} }
             : { ok: false, status: 404, message: 'Takeoff not found' },
       }),
     },
   };
+  const address = (takeoffId, init) =>
+    'https://bluewing.test/?' +
+    new URLSearchParams({
+      ...(takeoffId ? { takeoffId } : {}),
+      ...(init ? { draft: init.draft } : {}),
+    });
   const call = (actor, takeoffId, init) =>
     handoffApi(
       env,
       actor,
       'job',
-      takeoffId,
-      new Request('https://bluewing.test/?draft=' + init?.draft, {
+      new Request(address(takeoffId, init), {
         method: init ? 'PUT' : 'GET',
         ...(init
           ? {
@@ -128,6 +138,51 @@ test('each takeoff keeps its latest document, and any member can read it', async
   );
 });
 
+test('a takeoff ID with spaces and slashes keeps its own document', async () => {
+  const { call, put, list } = setup();
+  await put('change order', true, 'CO 01/é');
+  assert.equal((await list())[0].takeoffId, 'CO 01/é');
+  const reply = await call(viewer, 'CO 01/é');
+  assert.equal(await reply.text(), 'change order');
+});
+
+test('uploads at the same moment are charged for the document that stays', async () => {
+  const gate = () => {
+    let open;
+    return { wait: new Promise((done) => (open = done)), open: () => open() };
+  };
+  // A first upload fails and cleans up while a second is still saving.
+  const first = setup();
+  const saving = gate();
+  first.state.putting = (text) => {
+    if (text === 'fails') throw new Error('R2 is not available');
+    return saving.wait;
+  };
+  const slow = first.put('still saving');
+  await assert.rejects(first.put('fails'), /not available/);
+  saving.open();
+  await slow;
+  assert.equal(first.charged(), 12);
+
+  // An upload reads its size, then a newer one replaces it and finishes.
+  const second = setup();
+  const counting = gate();
+  const reached = gate();
+  let held = false;
+  second.state.counting = (file) => {
+    if (held || file?.text !== 'older') return;
+    held = true;
+    reached.open();
+    return counting.wait;
+  };
+  const older = second.put('older');
+  await reached.wait;
+  await second.put('the newer one');
+  counting.open();
+  await older;
+  assert.equal(second.charged(), 13);
+});
+
 test('only an upload link can store one, for a takeoff that exists', async () => {
   const { files, state, put, charged } = setup();
   const refuse = (pattern, ...args) =>
@@ -145,19 +200,22 @@ test('only an upload link can store one, for a takeoff that exists', async () =>
 test('a full organization or a failed save keeps the last document and its size', async () => {
   const { files, state, put, charged, count } = setup();
   const key = 'orgs/org/projects/job/handoffs/main.html';
-  state.broken = true;
+  const outage = () => {
+    throw new Error('R2 is not available');
+  };
+  state.putting = outage;
   await assert.rejects(put('x'.repeat(40)), /not available/);
   assert.equal(charged(), 0);
-  state.broken = false;
+  state.putting = () => {};
   await put('x'.repeat(60));
   count();
   await assert.rejects(put('y'.repeat(41), true, 'alt'), /storage limit/);
   await assert.rejects(put('y'.repeat(101)), /storage limit/);
-  state.broken = true;
+  state.putting = outage;
   await assert.rejects(put('y'.repeat(90)), /not available/);
   assert.equal(charged(), 60);
   assert.equal(files.get(key).text[0], 'x');
-  state.broken = false;
+  state.putting = () => {};
   // Replacing needs only the difference.
   await put('y'.repeat(100));
   assert.equal(charged(), 100);

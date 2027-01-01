@@ -81,7 +81,7 @@ test('an agent stores a handoff document and the project menu opens it', async (
     const link = /bwu_[\w-]{43}/.exec(await reply.text())?.[0] ?? '';
     const store = async (draft: boolean, text: string) => {
       const response = await request.put(
-        `/api/projects/${projectId}/handoffs/main?draft=${String(draft)}`,
+        `/api/projects/${projectId}/handoffs?takeoffId=main&draft=${String(draft)}`,
         {
           headers: { authorization: 'Bearer ' + link, 'x-bluewing-api': '1' },
           data: Buffer.from(handoff(draft, text)),
@@ -125,6 +125,15 @@ test('an agent stores a handoff document and the project menu opens it', async (
     await store(false, 'Second version');
     await menu.click();
     await expect(row).toContainText('Complete');
+    await page.keyboard.press('Escape');
+    // An old status must not look current when the list cannot be read.
+    await page.route('**/handoffs', (route) => route.abort());
+    await menu.click();
+    await expect(
+      page.getByText('Stored handoffs could not be loaded'),
+    ).toBeVisible();
+    await expect(row).toBeHidden();
+    await page.unroute('**/handoffs');
     await page.keyboard.press('Escape');
     await page.setViewportSize({ width: 390, height: 844 });
     await page.getByRole('button', { name: 'More', exact: true }).click();

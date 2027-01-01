@@ -90,8 +90,7 @@ export function allowsUpload(
   return (
     action.startsWith('assets/') ||
     (actor.projectId
-      ? ['sheets', 'commands'].includes(action) ||
-        action.startsWith('handoffs/')
+      ? ['sheets', 'commands', 'handoffs'].includes(action)
       : path.startsWith('/api/imports/'))
   );
 }

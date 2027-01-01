@@ -5,6 +5,7 @@ import {
   json,
   requireThat,
   requireWrite,
+  str,
   type Actor,
 } from './common';
 import { room, type Env } from './env';
@@ -19,11 +20,12 @@ export async function handoffApi(
   env: Env,
   actor: Actor,
   projectId: string,
-  takeoffId: string | undefined,
   request: Request,
 ) {
   const prefix = handoffPrefix(actor.orgId, projectId);
-  if (!takeoffId) {
+  const query = new URL(request.url).searchParams;
+  const takeoffId = query.get('takeoffId');
+  if (takeoffId === null) {
     requireThat(request.method === 'GET', 405, 'Use GET');
     const { objects } = await env.FILES.list({
       prefix,
@@ -31,17 +33,27 @@ export async function handoffApi(
     });
     const handoffs = objects.map(
       ({ key, uploaded, customMetadata }): HandoffInfo => ({
-        takeoffId: key.slice(prefix.length, -extension.length),
+        takeoffId: decodeURIComponent(
+          key.slice(prefix.length, -extension.length),
+        ),
         draft: customMetadata?.draft === 'true',
         updated: uploaded.getTime(),
       }),
     );
     return json(handoffs);
   }
-  const key = prefix + takeoffId + extension;
+  // A takeoff ID can be any text.
+  const key =
+    prefix + encodeURIComponent(str(takeoffId, 'takeoffId')) + extension;
   if (request.method === 'PUT') {
     requireThat(actor.upload, 403, 'Use an upload link.');
-    await store(env, actor, projectId, takeoffId, key, request);
+    const draft = query.get('draft');
+    requireThat(
+      draft === 'true' || draft === 'false',
+      400,
+      'Say whether the handoff document is a draft.',
+    );
+    await store(env, actor, projectId, takeoffId, key, draft, request);
     return json({ takeoffId });
   }
   requireThat(request.method === 'GET', 405, 'Use GET or PUT');
@@ -65,15 +77,10 @@ async function store(
   projectId: string,
   takeoffId: string,
   key: string,
+  draft: string,
   request: Request,
 ) {
   requireWrite(actor);
-  const draft = new URL(request.url).searchParams.get('draft');
-  requireThat(
-    draft === 'true' || draft === 'false',
-    400,
-    'Say whether the handoff document is a draft.',
-  );
   const size = bytes(request, handoffLimit);
   await checkPaused(env, actor, projectId);
   // Fails when the project has no such takeoff.
@@ -102,15 +109,32 @@ async function store(
   try {
     await env.FILES.put(key, request.body, { customMetadata: { draft } });
   } finally {
-    // Count what is stored now, whether this upload, an earlier one or another
-    // at the same moment won.
-    const stored = await env.FILES.head(key);
+    await settle(env, actor, projectId, key, ref);
+  }
+}
+
+/** Count what is stored now, whether this upload, an earlier one or another at
+ * the same moment won. Looking again after counting means the last count made
+ * is always of the file that stayed. */
+async function settle(
+  env: Env,
+  actor: Actor,
+  projectId: string,
+  key: string,
+  ref: string,
+) {
+  let stored = await env.FILES.head(key);
+  for (;;) {
     await (
       stored
         ? env.DIRECTORY.prepare(
-            'UPDATE attachments SET bytes=? WHERE id=?',
-          ).bind(stored.size, ref)
+            `INSERT INTO attachments(id,project_id,owner,bytes) VALUES(?,?,?,?)
+             ON CONFLICT(id) DO UPDATE SET bytes=excluded.bytes`,
+          ).bind(ref, projectId, actor.id, stored.size)
         : env.DIRECTORY.prepare('DELETE FROM attachments WHERE id=?').bind(ref)
     ).run();
+    const latest = await env.FILES.head(key);
+    if (latest?.size === stored?.size) return;
+    stored = latest;
   }
 }

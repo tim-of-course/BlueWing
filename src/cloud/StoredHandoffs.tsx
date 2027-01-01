@@ -18,8 +18,18 @@ export default function StoredHandoffs(props: {
     () => props.open,
     (open) => {
       if (!open) return;
-      setFailed(false);
-      void props.load().then(setStored, () => setFailed(true));
+      let current = true;
+      const show = (list?: HandoffInfo[]) => {
+        if (!current) return;
+        setStored(list);
+        setFailed(!list);
+      };
+      void props.load().then(show, () => {
+        show();
+      });
+      return () => {
+        current = false;
+      };
     },
     { name: 'handoffs.load' },
   );

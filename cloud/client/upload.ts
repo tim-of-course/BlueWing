@@ -147,18 +147,24 @@ async function storeHandoff(path: string, projectId: string, takeoff: string) {
     throw new Error(
       'Handoff documents can be up to 25 MB. Crop or compress the screenshots.',
     );
-  const draft = handoffDraft(
-    /<script\b[^>]*\bid=["']bluewing-handoff["'][^>]*>([^<]*)<\/script>/i.exec(
-      data.toString(),
-    )?.[1],
-  );
+  // The viewer also reads the status only when the page has exactly one.
+  const [metadata, ...others] = data
+    .toString()
+    .matchAll(
+      /<script\b(?=[^>]*\bid=["']bluewing-handoff["'])(?=[^>]*\btype=["']application\/json["'])[^>]*>([^<]*)<\/script>/gi,
+    );
+  const draft = others.length ? undefined : handoffDraft(metadata?.[1]);
   if (draft === undefined)
     throw new Error(
-      'This page does not say whether it is a draft. Start from the page in the handoff section of skill_read.',
+      'This page must say once whether it is a draft. Start from the page in the handoff section of skill_read.',
     );
+  const query = new URLSearchParams({
+    takeoffId: takeoff,
+    draft: String(draft),
+  });
   const { takeoffId } = await retry(() =>
     api<{ takeoffId: string }>(
-      `projects/${projectId}/handoffs/${encodeURIComponent(takeoff)}?draft=${String(draft)}`,
+      `projects/${projectId}/handoffs?${query.toString()}`,
       'PUT',
       data,
     ),

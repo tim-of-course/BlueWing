@@ -262,7 +262,7 @@ try {
   const handoff = (draft, text) =>
     `<script type="application/json" id="bluewing-handoff">{"draft": ${draft}}</script><p>${text}</p>`;
   const { takeoffId } = batchEdit;
-  const file = base + '/handoffs/' + takeoffId;
+  const file = base + '/handoffs?takeoffId=' + takeoffId;
   assert.deepEqual(await qa.api(base + '/handoffs'), []);
   for (const [draft, state] of [
     [true, 'Draft'],
@@ -284,8 +284,12 @@ try {
   const missing = await upload(plans, ['handoff.html'], true, 'gone');
   assert.match(missing.failed[0].error, /Takeoff not found/);
   writeFileSync(join(root, 'plain.html'), '<p>No status</p>');
-  const plain = await upload(plans, ['plain.html'], true, takeoffId);
-  assert.match(plain.failed[0].error, /draft/);
+  const twice = handoff(true, '') + handoff(false, '');
+  writeFileSync(join(root, 'two.html'), twice);
+  for (const name of ['plain.html', 'two.html']) {
+    const unclear = await upload(plans, [name], true, takeoffId);
+    assert.match(unclear.failed[0].error, /draft/);
+  }
   assert.equal(await status(token(plans), file), 403);
 
   // Pausing agents stops links that are already open.
