@@ -147,11 +147,12 @@ async function storeHandoff(path: string, projectId: string, takeoff: string) {
     throw new Error(
       'Handoff documents can be up to 25 MB. Crop or compress the screenshots.',
     );
-  // The viewer also reads the status only when the page has exactly one.
+  // The viewer also reads the status only when the page has exactly one. Match
+  // every way HTML allows to write it, so a second one is never missed.
   const [metadata, ...others] = data
     .toString()
     .matchAll(
-      /<script\b(?=[^>]*\bid=["']bluewing-handoff["'])(?=[^>]*\btype=["']application\/json["'])[^>]*>([^<]*)<\/script>/gi,
+      /<script\b(?=[^>]*\bid\s*=\s*["']?bluewing-handoff\b)(?=[^>]*\btype\s*=\s*["']?application\/json\b)[^>]*>([\s\S]*?)<\/script\b/gi,
     );
   const draft = others.length ? undefined : handoffDraft(metadata?.[1]);
   if (draft === undefined)
@@ -206,7 +207,7 @@ async function addProject(path: string) {
 async function main() {
   const { values, positionals } = parseArgs({
     allowPositionals: true,
-    options: { takeoff: { type: 'string' } },
+    options: { takeoff: { type: 'string', multiple: true } },
   });
   const [link = '', ...files] = positionals;
   const url = URL.canParse(link) ? new URL(link) : undefined;
@@ -234,12 +235,15 @@ async function main() {
       !statSync(path, { throwIfNoEntry: false })?.isFile()
     )
       throw new Error(`Not a ${kinds.join(' or ')} file: ${path}`);
-  const { takeoff = '' } = values;
+  const [takeoff = '', ...otherTakeoffs] = values.takeoff ?? [];
   const handoffs = files.filter((path) => path.toLowerCase().endsWith('.html'));
   // Never guess. A change order would replace the document of Main.
-  if (handoffs.length && (!takeoff || handoffs.length > 1))
+  if (
+    handoffs.length &&
+    (!takeoff || otherTakeoffs.length || handoffs.length > 1)
+  )
     throw new Error(
-      'Pass one handoff document at a time, with --takeoff and its takeoffId.',
+      'Pass one handoff document at a time, with one --takeoff and its takeoffId.',
     );
   connectApi(url.origin, token);
   const added = [];
